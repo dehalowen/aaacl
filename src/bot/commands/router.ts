@@ -1,7 +1,8 @@
-import type {
-  AutocompleteInteraction,
-  ChatInputCommandInteraction,
-  Message,
+import {
+  MessageFlags,
+  type AutocompleteInteraction,
+  type ChatInputCommandInteraction,
+  type Message,
 } from 'discord.js';
 import type { Logger } from 'pino';
 import {
@@ -267,13 +268,31 @@ export class HybridCommandRouter {
 
     let subcommandName: string | undefined;
     let optionSpecs: readonly CommandOptionSpec[] = command.options ?? [];
+    let shouldDeferEphemeral = Boolean(command.sensitiveStaffOnly);
 
     if (command.subcommands && command.subcommands.length > 0) {
       subcommandName = interaction.options.getSubcommand(false) ?? undefined;
       const sub = command.subcommands.find((s) => s.name === subcommandName);
       if (sub) {
         optionSpecs = sub.options ?? [];
+        if (sub.sensitiveStaffOnly) shouldDeferEphemeral = true;
       }
+    }
+
+    // Ephemeral-by-default player commands
+    if (
+      ['verify', 'unlink', 'verification-status', '1vs1-cancel', 'ticket-create'].includes(
+        command.name,
+      )
+    ) {
+      shouldDeferEphemeral = true;
+    }
+
+    // Defer immediately BEFORE any DB/Supabase queries so Discord's 3-second interaction limit is never hit
+    if (!interaction.deferred && !interaction.replied) {
+      await interaction.deferReply(
+        shouldDeferEphemeral ? { flags: MessageFlags.Ephemeral } : undefined,
+      );
     }
 
     const slashArgs: ParsedCommandArgs = {};
@@ -304,6 +323,8 @@ export class HybridCommandRouter {
         ? Array.from(memberRoles.cache.keys())
         : [];
 
+    let hasEditedDeferred = false;
+
     return this.route({
       source: 'slash',
       guildId: interaction.guildId,
@@ -314,16 +335,26 @@ export class HybridCommandRouter {
       subcommandName,
       slashArgs,
       reply: async (payload) => {
-        const replyOptions = {
+        if (interaction.deferred && !hasEditedDeferred) {
+          hasEditedDeferred = true;
+          await interaction.editReply({
+            content: payload.content ?? null,
+            embeds: payload.embeds ?? [],
+            components: payload.components ?? [],
+          });
+          return;
+        }
+
+        const followUpOptions = {
           content: payload.content,
           embeds: payload.embeds,
           components: payload.components,
-          ephemeral: payload.ephemeral ?? false,
+          ...(payload.ephemeral ? { flags: MessageFlags.Ephemeral as const } : {}),
         };
         if (interaction.replied || interaction.deferred) {
-          await interaction.followUp(replyOptions);
+          await interaction.followUp(followUpOptions);
         } else {
-          await interaction.reply(replyOptions);
+          await interaction.reply(followUpOptions);
         }
       },
     });
