@@ -33,96 +33,135 @@ export interface StaffSetupChannelSpec {
     | 'staffAuditLogChannelId'
     | 'staffSecurityAlertsChannelId'
     | 'staffModChatChannelId'
+    | 'messageLogChannelId'
   >;
   name: string;
-  visibility: 'PUBLIC' | 'VERIFIED_ONLY' | 'LOCKED_STAFF' | 'HONEYPOT';
+  slug: string;
+  category: string;
+  visibility: 'PUBLIC' | 'VERIFIED_ONLY' | 'LOCKED_STAFF' | 'FOUNDERS_ONLY' | 'HONEYPOT';
   topic: string;
 }
 
 export const AACL_CHANNEL_SPECS: readonly StaffSetupChannelSpec[] = [
   {
     key: 'welcomeChannelId',
-    name: 'welcome',
+    name: '👋・welcome',
+    slug: 'welcome',
+    category: '📌 INFO & START',
     visibility: 'PUBLIC',
     topic: 'welcome to aacl, verify ur roblox account to start playing',
   },
   {
+    key: 'rulesChannelId',
+    name: '📜・rules',
+    slug: 'rules',
+    category: '📌 INFO & START',
+    visibility: 'PUBLIC',
+    topic: 'aacl 3-round 1v1 rules, neutrality, elo formula, recording and disconnect rules',
+  },
+  {
     key: 'verificationChannelId',
-    name: 'verification',
+    name: '🔐・verification',
+    slug: 'verification',
+    category: '📌 INFO & START',
     visibility: 'PUBLIC',
     topic: 'run /verify to link ur roblox account 1:1',
   },
   {
-    key: 'rulesChannelId',
-    name: 'rules',
-    visibility: 'PUBLIC',
-    topic: 'aacl 3-round 1v1 rules, elo formula, recording and disconnect rules',
+    key: 'honeypotChannelId',
+    name: '🚫・do-not-type',
+    slug: 'do-not-type',
+    category: '📌 INFO & START',
+    visibility: 'HONEYPOT',
+    topic: 'do not type here, anti-raid trap for spam bots',
   },
   {
     key: 'searchChannelId',
-    name: '1vs1-search',
+    name: '⚔️・1vs1-search',
+    slug: '1vs1-search',
+    category: '⚔️ COMPETITIVE 1V1',
     visibility: 'VERIFIED_ONLY',
     topic: 'post or join 1v1 matches with /1vs1-create (verified players only)',
   },
   {
     key: 'resultsChannelId',
-    name: 'match-results',
+    name: '📊・match-results',
+    slug: 'match-results',
+    category: '⚔️ COMPETITIVE 1V1',
     visibility: 'VERIFIED_ONLY',
     topic: 'submit and confirm 3-round results with /1vs1-results',
   },
   {
     key: 'streaksChannelId',
-    name: 'streaks',
+    name: '🔥・streaks',
+    slug: 'streaks',
+    category: '⚔️ COMPETITIVE 1V1',
     visibility: 'PUBLIC',
     topic: 'live win streak milestones and streak breaker announcements',
   },
   {
     key: 'leaderboardChannelId',
-    name: 'leaderboards',
+    name: '🏆・leaderboards',
+    slug: 'leaderboards',
+    category: '⚔️ COMPETITIVE 1V1',
     visibility: 'PUBLIC',
     topic: 'top aacl elo rankings',
   },
   {
     key: 'botCommandsChannelId',
-    name: 'bot-commands',
+    name: '🤖・bot-commands',
+    slug: 'bot-commands',
+    category: '💬 COMMUNITY & SUPPORT',
     visibility: 'PUBLIC',
-    topic: 'check /elo, /ranks, /profile, /streaks, /leaderboard',
+    topic: 'check /elo, /ranks, /profile, /streaks, /leaderboard, /help',
   },
   {
     key: 'ticketsChannelId',
-    name: 'tickets',
+    name: '🎫・tickets',
+    slug: 'tickets',
+    category: '💬 COMMUNITY & SUPPORT',
     visibility: 'PUBLIC',
-    topic: 'open dispute or report tickets with /ticket-create',
-  },
-  {
-    key: 'honeypotChannelId',
-    name: 'do-not-type',
-    visibility: 'HONEYPOT',
-    topic: 'do not type here, anti-raid trap for spam bots',
+    topic: 'open dispute or clan-jumping tickets with /ticket-create',
   },
   {
     key: 'staffAlertsChannelId',
-    name: 'staff-alerts',
+    name: '🚨・staff-alerts',
+    slug: 'staff-alerts',
+    category: '🛡️ STAFF HQ',
     visibility: 'LOCKED_STAFF',
     topic: 'anti-abuse alerts (speed anomaly, pair farming, win-trading, duplicate clips)',
   },
   {
     key: 'staffAuditLogChannelId',
-    name: 'staff-audit-log',
+    name: '📋・staff-audit-log',
+    slug: 'staff-audit-log',
+    category: '🛡️ STAFF HQ',
     visibility: 'LOCKED_STAFF',
     topic: 'immutable audit trail of every staff action and blocked attempt',
   },
   {
     key: 'staffSecurityAlertsChannelId',
-    name: 'staff-security-alerts',
+    name: '🛡️・staff-security-alerts',
+    slug: 'staff-security-alerts',
+    category: '🛡️ STAFF HQ',
     visibility: 'LOCKED_STAFF',
-    topic: 'anti-nuke watchdog and underage/conflict security alerts',
+    topic: 'anti-nuke watchdog, honeypot, raid, and underage security alerts',
   },
   {
     key: 'staffModChatChannelId',
-    name: 'staff-mod-chat',
+    name: '💬・staff-mod-chat',
+    slug: 'staff-mod-chat',
+    category: '🛡️ STAFF HQ',
     visibility: 'LOCKED_STAFF',
     topic: 'private staff coordination channel',
+  },
+  {
+    key: 'messageLogChannelId',
+    name: '🗂️・message-logs',
+    slug: 'message-logs',
+    category: '🛡️ STAFF HQ',
+    visibility: 'FOUNDERS_ONLY',
+    topic: 'silent message, edit, and deleted history archive (founders only)',
   },
 ] as const;
 
@@ -134,8 +173,9 @@ export interface GuildProvisioningAdapter {
   createTextChannel(params: {
     guildId: string;
     name: string;
+    category?: string;
     topic: string;
-    visibility: 'PUBLIC' | 'VERIFIED_ONLY' | 'LOCKED_STAFF' | 'HONEYPOT';
+    visibility: 'PUBLIC' | 'VERIFIED_ONLY' | 'LOCKED_STAFF' | 'FOUNDERS_ONLY' | 'HONEYPOT';
     verifiedRoleId: string | null;
     moderatorRoleIds: readonly string[];
     founderIds: readonly string[];
@@ -250,10 +290,9 @@ export class AdminService {
         continue;
       }
 
-      const existing = await this.provisioning.findChannelByName(
-        params.guildId,
-        spec.name,
-      );
+      const existing =
+        (await this.provisioning.findChannelByName(params.guildId, spec.name)) ??
+        (await this.provisioning.findChannelByName(params.guildId, spec.slug));
 
       if (existing) {
         if (dryRun) {
@@ -283,6 +322,7 @@ export class AdminService {
           const created = await this.provisioning.createTextChannel({
             guildId: params.guildId,
             name: spec.name,
+            category: spec.category,
             topic: spec.topic,
             visibility: spec.visibility,
             verifiedRoleId: config.verifiedRoleId,

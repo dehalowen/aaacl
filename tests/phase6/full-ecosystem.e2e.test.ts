@@ -126,6 +126,7 @@ class FullEcosystemMemoryDb
       staffAuditLogChannelId: null,
       staffSecurityAlertsChannelId: null,
       staffModChatChannelId: null,
+      messageLogChannelId: null,
       minRobloxAccountAgeDays: 30,
       blockUnderageRobloxAccounts: true,
       relinkCooldownHours: 24,
@@ -891,9 +892,10 @@ describe('Phase 6: Full Cross-Module E2E Lifecycle (/staff-setup -> 1v1 -> Strea
     });
     expect(applySetup.dryRun).toBe(false);
     expect(db.guildConfig.welcomeChannelId).toBe('existing_welcome');
-    expect(createdChannels).toContain('1vs1-search');
-    expect(createdChannels).toContain('do-not-type');
-    expect(createdChannels).toContain('staff-security-alerts');
+    expect(createdChannels).toContain('⚔️・1vs1-search');
+    expect(createdChannels).toContain('🚫・do-not-type');
+    expect(createdChannels).toContain('🛡️・staff-security-alerts');
+    expect(createdChannels).toContain('🗂️・message-logs');
     // 10 rank roles + 1 Quarantined role
     expect(createdRoles).toHaveLength(11);
 

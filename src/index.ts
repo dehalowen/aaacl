@@ -21,6 +21,7 @@ import {
   type AntiRaidDiscordActions,
   type AntiRaidGuildPolicy,
 } from './modules/security/anti-raid.service.js';
+import { bindSilentMessageLogger } from './modules/security/message-log.service.js';
 import {
   JobSchedulerService,
   PrismaScheduledJobStore,
@@ -702,6 +703,24 @@ async function bootstrap(): Promise<void> {
     discordClient,
     antiRaidService,
     async (guildId) => loadAntiRaidGuildPolicy(guildId),
+    logger,
+  );
+
+  // Silent no-ping message & deleted history logger (intentionally no commands)
+  const messageLogChannelCache = new Map<string, { channelId: string | null; expiresAt: number }>();
+  bindSilentMessageLogger(
+    discordClient,
+    async (guildId) => {
+      const now = Date.now();
+      const cached = messageLogChannelCache.get(guildId);
+      if (cached && cached.expiresAt > now) {
+        return cached.channelId;
+      }
+      const config = await guildConfigService.findByGuildId(guildId);
+      const channelId = config?.messageLogChannelId ?? null;
+      messageLogChannelCache.set(guildId, { channelId, expiresAt: now + 60_000 });
+      return channelId;
+    },
     logger,
   );
 

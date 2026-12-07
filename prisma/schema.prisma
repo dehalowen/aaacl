@@ -151,6 +151,7 @@ model GuildConfig {
   staffAuditLogChannelId      String?
   staffSecurityAlertsChannelId String?
   staffModChatChannelId       String?
+  messageLogChannelId         String?
 
   // Roblox Verification Gate
   minRobloxAccountAgeDays     Int      @default(30)
