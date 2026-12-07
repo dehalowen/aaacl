@@ -1,0 +1,324 @@
+import type {
+  IntegrityFlagType,
+  IntegritySeverity,
+  OAuthVerificationState,
+  PlayerProfile,
+  Prisma,
+  PrismaClient,
+} from '@prisma/client';
+import {
+  ConflictError,
+  DomainError,
+  ValidationError,
+} from '../../shared/errors.js';
+
+export interface CreateOAuthStateInput {
+  sessionTokenHash: string;
+  stateHash: string;
+  nonceHash: string;
+  codeVerifierEncrypted: string;
+  statePayloadEncrypted: string;
+  guildId: string;
+  discordId: string;
+  expiresAt: Date;
+}
+
+export interface ConsumedOAuthState {
+  id: string;
+  guildId: string;
+  discordId: string;
+  nonceHash: string;
+  codeVerifierEncrypted: string;
+}
+
+export interface BindVerifiedPlayerInput {
+  guildId: string;
+  discordId: string;
+  robloxUserId: string;
+  robloxUsername: string;
+  robloxDisplayName: string;
+  robloxAccountCreatedAt: Date;
+  markUnderageBlocked: boolean;
+  now: Date;
+}
+
+export interface RecordSecurityFlagInput {
+  guildId: string;
+  flagType: IntegrityFlagType;
+  severity: IntegritySeverity;
+  primaryDiscordId: string;
+  secondaryDiscordId?: string | null;
+  summary: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface VerificationStore {
+  createOAuthState(input: CreateOAuthStateInput): Promise<OAuthVerificationState>;
+  findOAuthStateBySessionHash(
+    sessionTokenHash: string,
+  ): Promise<OAuthVerificationState | null>;
+  consumeOAuthStateByStateHash(
+    stateHash: string,
+    now: Date,
+  ): Promise<ConsumedOAuthState>;
+  findPlayerProfile(
+    guildId: string,
+    discordId: string,
+  ): Promise<PlayerProfile | null>;
+  bindRobloxAccountTx(input: BindVerifiedPlayerInput): Promise<
+    | { ok: true; profile: PlayerProfile }
+    | { ok: false; conflictDiscordId: string }
+  >;
+  unlinkPlayerAccount(
+    guildId: string,
+    discordId: string,
+    now: Date,
+    relinkCooldownUntil: Date | null,
+  ): Promise<PlayerProfile>;
+  approveUnderageOverride(
+    guildId: string,
+    discordId: string,
+    founderDiscordId: string,
+    reason: string,
+    now: Date,
+  ): Promise<PlayerProfile>;
+  clearRelinkCooldown(guildId: string, discordId: string): Promise<PlayerProfile>;
+  recordSecurityFlag(input: RecordSecurityFlagInput): Promise<void>;
+}
+
+export class PrismaVerificationStore implements VerificationStore {
+  constructor(private readonly prisma: PrismaClient) {}
+
+  async createOAuthState(
+    input: CreateOAuthStateInput,
+  ): Promise<OAuthVerificationState> {
+    return this.prisma.oAuthVerificationState.create({
+      data: {
+        sessionTokenHash: input.sessionTokenHash,
+        stateHash: input.stateHash,
+        nonceHash: input.nonceHash,
+        codeVerifierEncrypted: input.codeVerifierEncrypted,
+        statePayloadEncrypted: input.statePayloadEncrypted,
+        guildId: input.guildId,
+        discordId: input.discordId,
+        status: 'PENDING',
+        expiresAt: input.expiresAt,
+      },
+    });
+  }
+
+  async findOAuthStateBySessionHash(
+    sessionTokenHash: string,
+  ): Promise<OAuthVerificationState | null> {
+    return this.prisma.oAuthVerificationState.findUnique({
+      where: { sessionTokenHash },
+    });
+  }
+
+  async consumeOAuthStateByStateHash(
+    stateHash: string,
+    now: Date,
+  ): Promise<ConsumedOAuthState> {
+    const existing = await this.prisma.oAuthVerificationState.findUnique({
+      where: { stateHash },
+    });
+
+    if (!existing) {
+      throw new ValidationError('Invalid or unknown OAuth verification state.');
+    }
+
+    if (existing.status === 'CONSUMED' || existing.consumedAt !== null) {
+      throw new ConflictError(
+        'This verification session has already been used.',
+        'OAUTH_STATE_REPLAY',
+      );
+    }
+
+    if (existing.status === 'EXPIRED' || existing.expiresAt <= now) {
+      await this.prisma.oAuthVerificationState.updateMany({
+        where: { id: existing.id, status: 'PENDING' },
+        data: {
+          status: 'EXPIRED',
+          codeVerifierEncrypted: null,
+          statePayloadEncrypted: null,
+        },
+      });
+      throw new DomainError(
+        'OAUTH_STATE_EXPIRED',
+        'This verification session has expired. Please run /verify again.',
+        410,
+      );
+    }
+
+    if (!existing.codeVerifierEncrypted) {
+      throw new ConflictError(
+        'Verification PKCE state was already consumed.',
+        'OAUTH_STATE_REPLAY',
+      );
+    }
+
+    // Atomic conditional consume + wipe PKCE verifier BEFORE token exchange
+    const claimed = await this.prisma.oAuthVerificationState.updateMany({
+      where: {
+        id: existing.id,
+        status: 'PENDING',
+        consumedAt: null,
+        expiresAt: { gt: now },
+      },
+      data: {
+        status: 'CONSUMED',
+        consumedAt: now,
+        codeVerifierEncrypted: null,
+        statePayloadEncrypted: null,
+      },
+    });
+
+    if (claimed.count !== 1) {
+      throw new ConflictError(
+        'This verification callback was already processed (concurrent replay blocked).',
+        'OAUTH_STATE_REPLAY',
+      );
+    }
+
+    return {
+      id: existing.id,
+      guildId: existing.guildId,
+      discordId: existing.discordId,
+      nonceHash: existing.nonceHash,
+      codeVerifierEncrypted: existing.codeVerifierEncrypted,
+    };
+  }
+
+  async findPlayerProfile(
+    guildId: string,
+    discordId: string,
+  ): Promise<PlayerProfile | null> {
+    return this.prisma.playerProfile.findUnique({
+      where: { guildId_discordId: { guildId, discordId } },
+    });
+  }
+
+  async bindRobloxAccountTx(
+    input: BindVerifiedPlayerInput,
+  ): Promise<
+    | { ok: true; profile: PlayerProfile }
+    | { ok: false; conflictDiscordId: string }
+  > {
+    return this.prisma.$transaction(async (tx) => {
+      const conflict = await tx.playerProfile.findFirst({
+        where: {
+          guildId: input.guildId,
+          robloxUserId: input.robloxUserId,
+          NOT: { discordId: input.discordId },
+        },
+        select: { discordId: true },
+      });
+
+      if (conflict) {
+        return { ok: false, conflictDiscordId: conflict.discordId };
+      }
+
+      const profile = await tx.playerProfile.upsert({
+        where: {
+          guildId_discordId: {
+            guildId: input.guildId,
+            discordId: input.discordId,
+          },
+        },
+        create: {
+          guildId: input.guildId,
+          discordId: input.discordId,
+          robloxUserId: input.robloxUserId,
+          robloxUsername: input.robloxUsername,
+          robloxDisplayName: input.robloxDisplayName,
+          robloxAccountCreatedAt: input.robloxAccountCreatedAt,
+          isVerified: !input.markUnderageBlocked,
+          verifiedAt: input.markUnderageBlocked ? null : input.now,
+          underageFlagged: input.markUnderageBlocked,
+          relinkCooldownUntil: null,
+        },
+        update: {
+          robloxUserId: input.robloxUserId,
+          robloxUsername: input.robloxUsername,
+          robloxDisplayName: input.robloxDisplayName,
+          robloxAccountCreatedAt: input.robloxAccountCreatedAt,
+          isVerified: !input.markUnderageBlocked,
+          verifiedAt: input.markUnderageBlocked ? null : input.now,
+          underageFlagged: input.markUnderageBlocked,
+          relinkCooldownUntil: null,
+        },
+      });
+
+      return { ok: true, profile };
+    });
+  }
+
+  async unlinkPlayerAccount(
+    guildId: string,
+    discordId: string,
+    now: Date,
+    relinkCooldownUntil: Date | null,
+  ): Promise<PlayerProfile> {
+    return this.prisma.playerProfile.update({
+      where: { guildId_discordId: { guildId, discordId } },
+      data: {
+        robloxUserId: null,
+        robloxUsername: null,
+        robloxDisplayName: null,
+        robloxAccountCreatedAt: null,
+        isVerified: false,
+        verifiedAt: null,
+        underageFlagged: false,
+        unlinkedAt: now,
+        relinkCooldownUntil,
+        verificationOverriddenBy: null,
+        verificationOverrideReason: null,
+        verificationOverriddenAt: null,
+      },
+    });
+  }
+
+  async approveUnderageOverride(
+    guildId: string,
+    discordId: string,
+    founderDiscordId: string,
+    reason: string,
+    now: Date,
+  ): Promise<PlayerProfile> {
+    return this.prisma.playerProfile.update({
+      where: { guildId_discordId: { guildId, discordId } },
+      data: {
+        isVerified: true,
+        underageFlagged: false,
+        verifiedAt: now,
+        verificationOverriddenBy: founderDiscordId,
+        verificationOverrideReason: reason,
+        verificationOverriddenAt: now,
+      },
+    });
+  }
+
+  async clearRelinkCooldown(
+    guildId: string,
+    discordId: string,
+  ): Promise<PlayerProfile> {
+    return this.prisma.playerProfile.update({
+      where: { guildId_discordId: { guildId, discordId } },
+      data: { relinkCooldownUntil: null },
+    });
+  }
+
+  async recordSecurityFlag(input: RecordSecurityFlagInput): Promise<void> {
+    await this.prisma.integrityFlag.create({
+      data: {
+        guildId: input.guildId,
+        flagType: input.flagType,
+        severity: input.severity,
+        primaryDiscordId: input.primaryDiscordId,
+        secondaryDiscordId: input.secondaryDiscordId ?? null,
+        summary: input.summary,
+        metadataJson: input.metadata as Prisma.InputJsonValue,
+      },
+    });
+  }
+}

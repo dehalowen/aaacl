@@ -1,0 +1,387 @@
+import type {
+  AutocompleteInteraction,
+  ChatInputCommandInteraction,
+  Message,
+} from 'discord.js';
+import type { Logger } from 'pino';
+import {
+  AuthorizationError,
+  DomainError,
+  ValidationError,
+} from '../../shared/errors.js';
+import type { RbacGuildPolicy, RbacService } from '../../modules/security/rbac.service.js';
+import type { CommandRegistry } from './registry.js';
+import {
+  parsePrefixOptionTokens,
+  tokenizePrefixInput,
+} from './prefix-parser.js';
+import type {
+  CommandAccessLevel,
+  CommandContext,
+  CommandOptionSpec,
+  CommandReplyPayload,
+  ParsedCommandArgs,
+} from './types.js';
+
+export interface RouterGuildContext {
+  guildId: string;
+  commandPrefix: string;
+  rbacPolicy: RbacGuildPolicy;
+  staffChannelIds: ReadonlySet<string>;
+}
+
+export interface HybridRouterDependencies {
+  registry: CommandRegistry;
+  rbacService: RbacService;
+  logger: Logger;
+  loadGuildContext: (guildId: string) => Promise<RouterGuildContext>;
+  isPlayerVerified?: (guildId: string, discordId: string) => Promise<boolean>;
+}
+
+export interface RoutedExecutionInput {
+  source: 'slash' | 'prefix';
+  guildId: string;
+  channelId: string;
+  actorDiscordId: string;
+  actorRoleIds: readonly string[];
+  commandName: string;
+  subcommandName?: string;
+  slashArgs?: ParsedCommandArgs;
+  prefixTokens?: readonly string[];
+  reply: (payload: CommandReplyPayload) => Promise<void>;
+}
+
+export interface RoutedExecutionResult {
+  executed: boolean;
+  blockedReason?: string;
+}
+
+export class HybridCommandRouter {
+  constructor(private readonly deps: HybridRouterDependencies) {}
+
+  async route(input: RoutedExecutionInput): Promise<RoutedExecutionResult> {
+    const command = this.deps.registry.resolve(input.commandName);
+    if (!command) {
+      return { executed: false, blockedReason: 'UNKNOWN_COMMAND' };
+    }
+
+    const guildCtx = await this.deps.loadGuildContext(input.guildId);
+
+    // Resolve subcommand if the command defines subcommands
+    let subcommandName = input.subcommandName;
+    let remainingPrefixTokens = [...(input.prefixTokens ?? [])];
+    let targetExecute = command.execute;
+    let optionSpecs: readonly CommandOptionSpec[] = command.options ?? [];
+    let effectiveAccess: CommandAccessLevel = command.accessLevel;
+    let sensitiveStaffOnly = command.sensitiveStaffOnly ?? false;
+
+    if (command.subcommands && command.subcommands.length > 0) {
+      if (input.source === 'prefix' && !subcommandName) {
+        subcommandName = remainingPrefixTokens.shift()?.toLowerCase();
+      }
+      const sub = command.subcommands.find(
+        (s) => s.name.toLowerCase() === subcommandName?.toLowerCase(),
+      );
+      if (!sub) {
+        const subNames = command.subcommands.map((s) => `\`${s.name}\``).join(', ');
+        await input.reply({
+          content: `pick a subcommand for \`${command.name}\`: ${subNames}`,
+          ephemeral: true,
+        });
+        return { executed: false, blockedReason: 'INVALID_SUBCOMMAND' };
+      }
+
+      subcommandName = sub.name;
+      targetExecute = sub.execute;
+      optionSpecs = sub.options ?? [];
+      effectiveAccess = sub.accessLevel ?? command.accessLevel;
+      sensitiveStaffOnly = sub.sensitiveStaffOnly ?? sensitiveStaffOnly;
+    }
+
+    if (!targetExecute) {
+      return { executed: false, blockedReason: 'NO_EXECUTOR' };
+    }
+
+    // CRITICAL SECURITY GUARD:
+    // Block sensitive staff commands via `?` prefix in non-staff public channels
+    if (
+      sensitiveStaffOnly &&
+      input.source === 'prefix' &&
+      !guildCtx.staffChannelIds.has(input.channelId)
+    ) {
+      await input.reply({
+        content:
+          'cant run sensitive staff commands with `?` in public channels, use `/` instead or run it in a staff channel',
+        ephemeral: true,
+      });
+      return {
+        executed: false,
+        blockedReason: 'SENSITIVE_STAFF_PREFIX_PUBLIC_CHANNEL_BLOCKED',
+      };
+    }
+
+    const actionName = subcommandName
+      ? `${command.name}:${subcommandName}`
+      : command.name;
+
+    try {
+      // Zero-Trust RBAC enforcement
+      let actorLevel = this.deps.rbacService.resolveRoleLevel(
+        guildCtx.rbacPolicy,
+        { discordId: input.actorDiscordId, roleIds: input.actorRoleIds },
+      );
+
+      if (effectiveAccess === 'FOUNDER' || effectiveAccess === 'MODERATOR') {
+        actorLevel = await this.deps.rbacService.assertAccessLevel(
+          guildCtx.rbacPolicy,
+          { discordId: input.actorDiscordId, roleIds: input.actorRoleIds },
+          effectiveAccess,
+          actionName,
+        );
+      } else if (effectiveAccess === 'VERIFIED_PLAYER') {
+        const verified = this.deps.isPlayerVerified
+          ? await this.deps.isPlayerVerified(input.guildId, input.actorDiscordId)
+          : false;
+        if (!verified) {
+          throw new AuthorizationError(
+            'verify ur roblox account first with /verify',
+            'VERIFICATION_REQUIRED',
+          );
+        }
+      }
+
+      const args: ParsedCommandArgs =
+        input.source === 'slash'
+          ? { ...(input.slashArgs ?? {}) }
+          : parsePrefixOptionTokens(optionSpecs, remainingPrefixTokens);
+
+      // Force ephemeral on slash replies for sensitiveStaffOnly commands
+      const safeReply = async (payload: CommandReplyPayload): Promise<void> => {
+        await input.reply({
+          ...payload,
+          ephemeral:
+            sensitiveStaffOnly && input.source === 'slash'
+              ? true
+              : payload.ephemeral,
+        });
+      };
+
+      const ctx: CommandContext = {
+        source: input.source,
+        guildId: input.guildId,
+        channelId: input.channelId,
+        actorDiscordId: input.actorDiscordId,
+        actorRoleIds: input.actorRoleIds,
+        actorLevel,
+        commandName: command.name,
+        subcommandName,
+        args,
+        rawPrefixArgs: remainingPrefixTokens,
+        reply: safeReply,
+      };
+
+      await targetExecute(ctx);
+      return { executed: true };
+    } catch (err) {
+      if (err instanceof DomainError) {
+        await input.reply({
+          content: err.message,
+          ephemeral: true,
+        });
+        return { executed: false, blockedReason: err.code };
+      }
+
+      this.deps.logger.error(
+        {
+          err,
+          commandName: actionName,
+          guildId: input.guildId,
+          actorDiscordId: input.actorDiscordId,
+        },
+        'Unhandled hybrid command error',
+      );
+      await input.reply({
+        content: 'something went wrong running that command, try again in a sec',
+        ephemeral: true,
+      });
+      return { executed: false, blockedReason: 'INTERNAL_ERROR' };
+    }
+  }
+
+  async handleAutocompleteInteraction(
+    interaction: AutocompleteInteraction,
+  ): Promise<void> {
+    if (!interaction.guildId) {
+      await interaction.respond([]);
+      return;
+    }
+
+    const command = this.deps.registry.resolve(interaction.commandName);
+    if (!command?.autocomplete) {
+      await interaction.respond([]);
+      return;
+    }
+
+    const focused = interaction.options.getFocused(true);
+    let subcommandName: string | undefined;
+    try {
+      subcommandName = interaction.options.getSubcommand(false) ?? undefined;
+    } catch {
+      subcommandName = undefined;
+    }
+
+    try {
+      const choices = await command.autocomplete({
+        guildId: interaction.guildId,
+        actorDiscordId: interaction.user.id,
+        commandName: command.name,
+        subcommandName,
+        focusedOptionName: focused.name,
+        focusedValue: String(focused.value ?? ''),
+      });
+      await interaction.respond(choices.slice(0, 25));
+    } catch (err) {
+      this.deps.logger.warn(
+        { err, commandName: command.name, option: focused.name },
+        'Autocomplete handler failed',
+      );
+      await interaction.respond([]);
+    }
+  }
+
+  async handleSlashInteraction(
+    interaction: ChatInputCommandInteraction,
+  ): Promise<RoutedExecutionResult> {
+    if (!interaction.guildId || !interaction.channelId) {
+      await interaction.reply({
+        content: '❌ AACL commands can only be used inside a Discord server.',
+        ephemeral: true,
+      });
+      return { executed: false, blockedReason: 'DM_NOT_SUPPORTED' };
+    }
+
+    const command = this.deps.registry.resolve(interaction.commandName);
+    if (!command) {
+      return { executed: false, blockedReason: 'UNKNOWN_COMMAND' };
+    }
+
+    let subcommandName: string | undefined;
+    let optionSpecs: readonly CommandOptionSpec[] = command.options ?? [];
+
+    if (command.subcommands && command.subcommands.length > 0) {
+      subcommandName = interaction.options.getSubcommand(false) ?? undefined;
+      const sub = command.subcommands.find((s) => s.name === subcommandName);
+      if (sub) {
+        optionSpecs = sub.options ?? [];
+      }
+    }
+
+    const slashArgs: ParsedCommandArgs = {};
+    for (const spec of optionSpecs) {
+      switch (spec.type) {
+        case 'string':
+          slashArgs[spec.name] = interaction.options.getString(spec.name) ?? undefined;
+          break;
+        case 'integer':
+          slashArgs[spec.name] = interaction.options.getInteger(spec.name) ?? undefined;
+          break;
+        case 'number':
+          slashArgs[spec.name] = interaction.options.getNumber(spec.name) ?? undefined;
+          break;
+        case 'boolean':
+          slashArgs[spec.name] = interaction.options.getBoolean(spec.name) ?? undefined;
+          break;
+        case 'user':
+          slashArgs[spec.name] = interaction.options.getUser(spec.name)?.id ?? undefined;
+          break;
+      }
+    }
+
+    const memberRoles = interaction.member?.roles;
+    const roleIds = Array.isArray(memberRoles)
+      ? memberRoles
+      : memberRoles
+        ? Array.from(memberRoles.cache.keys())
+        : [];
+
+    return this.route({
+      source: 'slash',
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      actorDiscordId: interaction.user.id,
+      actorRoleIds: roleIds,
+      commandName: interaction.commandName,
+      subcommandName,
+      slashArgs,
+      reply: async (payload) => {
+        const replyOptions = {
+          content: payload.content,
+          embeds: payload.embeds,
+          components: payload.components,
+          ephemeral: payload.ephemeral ?? false,
+        };
+        if (interaction.replied || interaction.deferred) {
+          await interaction.followUp(replyOptions);
+        } else {
+          await interaction.reply(replyOptions);
+        }
+      },
+    });
+  }
+
+  async handlePrefixMessage(message: Message): Promise<RoutedExecutionResult> {
+    if (message.author.bot || !message.guildId) {
+      return { executed: false, blockedReason: 'IGNORED_MESSAGE' };
+    }
+
+    const guildCtx = await this.deps.loadGuildContext(message.guildId);
+    const prefix = guildCtx.commandPrefix;
+
+    if (!message.content.startsWith(prefix)) {
+      return { executed: false, blockedReason: 'NO_PREFIX' };
+    }
+
+    const rawBody = message.content.slice(prefix.length).trim();
+    if (!rawBody) {
+      return { executed: false, blockedReason: 'EMPTY_PREFIX_BODY' };
+    }
+
+    let tokens: string[];
+    try {
+      tokens = tokenizePrefixInput(rawBody);
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        await message.reply(`❌ ${err.message}`);
+        return { executed: false, blockedReason: err.code };
+      }
+      throw err;
+    }
+
+    const commandName = tokens.shift();
+    if (!commandName) {
+      return { executed: false, blockedReason: 'EMPTY_COMMAND' };
+    }
+
+    const roleIds = message.member
+      ? Array.from(message.member.roles.cache.keys())
+      : [];
+
+    return this.route({
+      source: 'prefix',
+      guildId: message.guildId,
+      channelId: message.channelId,
+      actorDiscordId: message.author.id,
+      actorRoleIds: roleIds,
+      commandName,
+      prefixTokens: tokens,
+      reply: async (payload) => {
+        await message.reply({
+          content: payload.content,
+          embeds: payload.embeds,
+          components: payload.components,
+          allowedMentions: { repliedUser: false },
+        });
+      },
+    });
+  }
+}

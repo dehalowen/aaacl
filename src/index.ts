@@ -1,0 +1,810 @@
+import 'dotenv/config';
+import { EmbedBuilder, type TextBasedChannel } from 'discord.js';
+import { parseEnv } from './config/env.js';
+import { createLogger } from './shared/logger.js';
+import { disconnectPrisma, getPrismaClient } from './db/prisma.js';
+import { PrismaGuildConfigService } from './modules/guild/guild-config.service.js';
+import {
+  PrismaAuditLogStore,
+  StaffAuditService,
+} from './modules/security/audit.service.js';
+import { RbacService } from './modules/security/rbac.service.js';
+import {
+  AntiNukeWatchdogService,
+  PrismaSecurityAlertStore,
+  bindAntiNukeListeners,
+} from './modules/security/anti-nuke.service.js';
+import {
+  AntiRaidService,
+  bindAntiRaidListeners,
+  createDiscordAntiRaidActions,
+  type AntiRaidDiscordActions,
+  type AntiRaidGuildPolicy,
+} from './modules/security/anti-raid.service.js';
+import {
+  JobSchedulerService,
+  PrismaScheduledJobStore,
+} from './modules/scheduler/job-scheduler.service.js';
+import { HttpRobloxOAuthClient } from './modules/verification/roblox-oidc.client.js';
+import { PrismaVerificationStore } from './modules/verification/verification.store.js';
+import {
+  RobloxVerificationService,
+  type VerificationRoleSync,
+} from './modules/verification/verification.service.js';
+import {
+  bindWelcomeMemberListener,
+  createDiscordVerificationRoleSync,
+  handleVerificationButtonInteraction,
+} from './modules/verification/verification-discord.handlers.js';
+import {
+  RankSyncService,
+  createDiscordMemberRoleAdapter,
+  type DiscordMemberRoleAdapter,
+} from './modules/elo/rank-sync.service.js';
+import {
+  StreakService,
+  createDiscordStreakPublisher,
+  type StreakChannelPublisher,
+} from './modules/streaks/streak.service.js';
+import { PrismaEloStore } from './modules/elo/elo.store.js';
+import { EloService } from './modules/elo/elo.service.js';
+import { CommandRegistry } from './bot/commands/registry.js';
+import { HybridCommandRouter } from './bot/commands/router.js';
+import { createPingCommand } from './bot/commands/builtins/ping.command.js';
+import { createHelpCommand } from './bot/commands/builtins/help.command.js';
+import { createStaffHealthCommand } from './bot/commands/builtins/staff-health.command.js';
+import { createVerificationCommands } from './bot/commands/verification/verification.commands.js';
+import {
+  createEloCommands,
+  handleLeaderboardButtonInteraction,
+} from './bot/commands/elo/elo.commands.js';
+import { PrismaMatchStore } from './modules/matches/match.store.js';
+import {
+  MatchmakingService,
+  type MatchGuildPolicy,
+} from './modules/matches/matchmaking.service.js';
+import {
+  archiveMatchThreadSafe,
+  handleMatchButtonInteraction,
+  provisionPrivateMatchThread,
+} from './modules/matches/match-discord.handlers.js';
+import { createMatchCommands } from './bot/commands/matches/match.commands.js';
+import { PrismaIntegrityStore } from './modules/integrity/integrity.store.js';
+import {
+  IntegrityService,
+  createDiscordStaffAlertPublisher,
+  type StaffAlertPublisher,
+} from './modules/integrity/integrity.service.js';
+import { PrismaTicketStore } from './modules/tickets/ticket.store.js';
+import {
+  TicketService,
+  type TicketGuildPolicy,
+} from './modules/tickets/ticket.service.js';
+import {
+  handleTicketButtonInteraction,
+  handleTicketProofModalSubmit,
+  provisionPrivateTicketThread,
+} from './modules/tickets/ticket-discord.handlers.js';
+import { PrismaModerationStore } from './modules/moderation/moderation.store.js';
+import { ModerationService } from './modules/moderation/moderation.service.js';
+import { createPhase5Commands } from './bot/commands/moderation/moderation.commands.js';
+import { PrismaAdminStore } from './modules/admin/admin.store.js';
+import {
+  AdminService,
+  type GuildProvisioningAdapter,
+} from './modules/admin/admin.service.js';
+import { createDiscordGuildProvisioningAdapter } from './modules/admin/staff-setup.discord.js';
+import { createPhase6Commands } from './bot/commands/admin/admin.commands.js';
+import {
+  createDiscordAntiNukeNotifier,
+  createDiscordClient,
+} from './bot/client.js';
+import { deploySlashCommands } from './bot/deploy-commands.js';
+import {
+  createHttpServer,
+  type HealthCheckProvider,
+} from './http/server.js';
+import { KeepAliveService } from './http/keep-alive.js';
+
+async function bootstrap(): Promise<void> {
+  const env = parseEnv();
+  const logger = createLogger({
+    level: env.LOG_LEVEL,
+    pretty: env.NODE_ENV === 'development',
+  });
+
+  const prisma = getPrismaClient();
+  const guildConfigService = new PrismaGuildConfigService(
+    prisma,
+    env.FOUNDER_IDS,
+    env.DEFAULT_PREFIX,
+  );
+  const auditStore = new PrismaAuditLogStore(prisma);
+  const auditService = new StaffAuditService(auditStore, logger);
+  const rbacService = new RbacService(auditService, env.FOUNDER_IDS);
+
+  const jobStore = new PrismaScheduledJobStore(prisma);
+  const scheduler = new JobSchedulerService(jobStore, logger, {
+    pollIntervalMs: env.SCHEDULER_POLL_INTERVAL_MS,
+    staleLockMs: env.SCHEDULER_STALE_LOCK_MS,
+  });
+
+  const registry = new CommandRegistry();
+
+  let discordClient: ReturnType<typeof createDiscordClient> | null = null;
+
+  const healthProvider: HealthCheckProvider = {
+    async checkDatabase() {
+      try {
+        await prisma.$queryRaw`SELECT 1`;
+        return 'ok';
+      } catch {
+        return 'unavailable';
+      }
+    },
+    getDiscordStatus() {
+      return {
+        ready: Boolean(discordClient?.isReady()),
+        pingMs: discordClient?.isReady() ? Math.round(discordClient.ws.ping) : null,
+        guilds: discordClient?.guilds.cache.size ?? 0,
+      };
+    },
+    getSchedulerStatus() {
+      return {
+        running: scheduler.isRunning(),
+      };
+    },
+  };
+
+  // Roblox OAuth 2.0 + OIDC + PKCE Verification Service
+  const redirectUri =
+    env.ROBLOX_REDIRECT_URI ??
+    `${env.PUBLIC_BASE_URL.replace(/\/+$/, '')}/api/v1/oauth/roblox/callback`;
+
+  const robloxOAuthClient = new HttpRobloxOAuthClient(
+    {
+      clientId: env.ROBLOX_CLIENT_ID,
+      clientSecret: env.ROBLOX_CLIENT_SECRET,
+      redirectUri,
+    },
+    logger,
+  );
+
+  const verificationStore = new PrismaVerificationStore(prisma);
+  let discordRoleSync: VerificationRoleSync = {
+    grantVerifiedRole: async () => undefined,
+    revokeVerifiedRole: async () => undefined,
+    notifySecurityAlert: async () => undefined,
+  };
+
+  const verificationService = new RobloxVerificationService(
+    verificationStore,
+    robloxOAuthClient,
+    async (guildId) => {
+      const config = await guildConfigService.ensureGuildConfig(guildId);
+      return {
+        guildId,
+        verifiedRoleId: config.verifiedRoleId,
+        minRobloxAccountAgeDays: config.minRobloxAccountAgeDays,
+        blockUnderageRobloxAccounts: config.blockUnderageRobloxAccounts,
+        relinkCooldownHours: config.relinkCooldownHours,
+        staffSecurityAlertsChannelId: config.staffSecurityAlertsChannelId,
+        rbacPolicy: {
+          guildId,
+          founderIds: config.founderIds,
+          moderatorRoleIds: config.moderatorRoleIds,
+          modMaxPenaltiesPerHour: config.modMaxPenaltiesPerHour,
+        },
+      };
+    },
+    rbacService,
+    auditService,
+    {
+      grantVerifiedRole: (g, d, r) => discordRoleSync.grantVerifiedRole(g, d, r),
+      revokeVerifiedRole: (g, d, r) => discordRoleSync.revokeVerifiedRole(g, d, r),
+      notifySecurityAlert: (g, c, m) =>
+        discordRoleSync.notifySecurityAlert
+          ? discordRoleSync.notifySecurityAlert(g, c, m)
+          : Promise.resolve(),
+    },
+    logger,
+    {
+      publicBaseUrl: env.PUBLIC_BASE_URL,
+      oauthStateSecret: env.OAUTH_STATE_SECRET,
+    },
+  );
+
+  // Elo, 10-Rank Sync & #streaks Services (Phase 3)
+  let discordRoleAdapter: DiscordMemberRoleAdapter = {
+    getMemberRoleIds: async () => [],
+    addRole: async () => undefined,
+    removeRole: async () => undefined,
+  };
+  let discordStreakPublisher: StreakChannelPublisher = {
+    sendEmbed: async () => undefined,
+  };
+
+  const rankSyncService = new RankSyncService(
+    {
+      getMemberRoleIds: (g, d) => discordRoleAdapter.getMemberRoleIds(g, d),
+      addRole: (g, d, r, reason) => discordRoleAdapter.addRole(g, d, r, reason),
+      removeRole: (g, d, r, reason) =>
+        discordRoleAdapter.removeRole(g, d, r, reason),
+    },
+    logger,
+  );
+
+  const streakService = new StreakService(
+    {
+      sendEmbed: (g, c, e) => discordStreakPublisher.sendEmbed(g, c, e),
+    },
+    logger,
+  );
+
+  const eloStore = new PrismaEloStore(prisma);
+  const eloService = new EloService(
+    eloStore,
+    rankSyncService,
+    streakService,
+    rbacService,
+    auditService,
+    async (guildId) => {
+      const config = await guildConfigService.ensureGuildConfig(guildId);
+      return {
+        guildId,
+        currentSeasonNumber: config.currentSeasonNumber,
+        leaverPenaltyTotalElo: config.leaverPenaltyTotalElo,
+        streakConfig: {
+          streaksChannelId: config.streaksChannelId,
+          streakMilestones: config.streakMilestones,
+          streakBreakerThreshold: config.streakBreakerThreshold,
+          drawResetsStreak: config.drawResetsStreak,
+        },
+        rbacPolicy: {
+          guildId,
+          founderIds: config.founderIds,
+          moderatorRoleIds: config.moderatorRoleIds,
+          modMaxPenaltiesPerHour: config.modMaxPenaltiesPerHour,
+        },
+      };
+    },
+  );
+
+  // Integrity, Tickets & Zero-Trust Moderation Services (Phase 5)
+  let discordStaffAlertPublisher: StaffAlertPublisher = {
+    sendAlertEmbed: async () => undefined,
+  };
+
+  const integrityStore = new PrismaIntegrityStore(prisma);
+  const integrityService = new IntegrityService(
+    integrityStore,
+    async (guildId) => {
+      const config = await guildConfigService.ensureGuildConfig(guildId);
+      return {
+        guildId,
+        staffAlertsChannelId: config.staffAlertsChannelId,
+        minMatchDurationSeconds: config.minMatchDurationSeconds,
+        pairFarmingDailyThreshold: config.pairFarmingDailyThreshold,
+        pairFarmingConsecutiveDays: config.pairFarmingConsecutiveDays,
+        pairFarmingWindowDays: config.pairFarmingWindowDays,
+        pairFarmingWindowMinDays: config.pairFarmingWindowMinDays,
+        pairLockDurationDays: config.pairLockDurationDays,
+        smallPoolActiveThreshold: config.smallPoolActiveThreshold,
+        activePlayerWindowDays: config.activePlayerWindowDays,
+        autoApplyPairLock: config.autoApplyPairLock,
+      };
+    },
+    {
+      sendAlertEmbed: (g, c, e) =>
+        discordStaffAlertPublisher.sendAlertEmbed(g, c, e),
+    },
+    logger,
+  );
+
+  const loadTicketGuildPolicy = async (
+    guildId: string,
+  ): Promise<TicketGuildPolicy> => {
+    const config = await guildConfigService.ensureGuildConfig(guildId);
+    return {
+      guildId,
+      ticketsChannelId: config.ticketsChannelId,
+      moderatorRoleIds: config.moderatorRoleIds,
+      allowedVideoHosts: config.allowedVideoHosts,
+      rbacPolicy: {
+        guildId,
+        founderIds: config.founderIds,
+        moderatorRoleIds: config.moderatorRoleIds,
+        modMaxPenaltiesPerHour: config.modMaxPenaltiesPerHour,
+      },
+    };
+  };
+
+  const ticketStore = new PrismaTicketStore(prisma);
+  const ticketService = new TicketService(
+    ticketStore,
+    integrityService,
+    scheduler,
+    rbacService,
+    auditService,
+    loadTicketGuildPolicy,
+  );
+
+  const moderationStore = new PrismaModerationStore(prisma);
+  const moderationService = new ModerationService(
+    moderationStore,
+    eloService,
+    integrityService,
+    scheduler,
+    rbacService,
+    auditService,
+    async (guildId) => {
+      const config = await guildConfigService.ensureGuildConfig(guildId);
+      return {
+        guildId,
+        leaverQueueBanMinutes: config.leaverQueueBanMinutes,
+        rbacPolicy: {
+          guildId,
+          founderIds: config.founderIds,
+          moderatorRoleIds: config.moderatorRoleIds,
+          modMaxPenaltiesPerHour: config.modMaxPenaltiesPerHour,
+        },
+      };
+    },
+    async (guildId, discordId) => {
+      return discordRoleAdapter.getMemberRoleIds(guildId, discordId).catch(() => []);
+    },
+  );
+
+  // Matchmaking, Private Threads, Results & Disconnect Redo Service (Phase 4)
+  const loadMatchGuildPolicy = async (
+    guildId: string,
+  ): Promise<MatchGuildPolicy> => {
+    const config = await guildConfigService.ensureGuildConfig(guildId);
+    return {
+      guildId,
+      currentSeasonNumber: config.currentSeasonNumber,
+      searchChannelId: config.searchChannelId,
+      resultsChannelId: config.resultsChannelId,
+      moderatorRoleIds: config.moderatorRoleIds,
+      confirmTimeoutMinutes: config.confirmTimeoutMinutes,
+      leaverPenaltyTotalElo: config.leaverPenaltyTotalElo,
+      leaverQueueBanMinutes: config.leaverQueueBanMinutes,
+      randomAuditPercent: config.randomAuditPercent,
+      requireVideoOnEveryMatch: config.requireVideoOnEveryMatch,
+      allowedVideoHosts: config.allowedVideoHosts,
+    };
+  };
+
+  const matchStore = new PrismaMatchStore(prisma);
+  const matchmakingService = new MatchmakingService(
+    matchStore,
+    eloService,
+    scheduler,
+    loadMatchGuildPolicy,
+    logger,
+    {
+      onConfirmTimeoutForfeited: async (view) => {
+        if (!discordClient?.isReady()) return;
+        const policy = await loadMatchGuildPolicy(view.match.guildId);
+        const channelId = policy.resultsChannelId ?? view.match.threadId;
+        if (!channelId) return;
+        const ch = await discordClient.channels.fetch(channelId);
+        if (!ch || !ch.isTextBased() || !('send' in ch)) return;
+        const banUnix = Math.floor(view.queueBan.expiresAt.getTime() / 1000);
+        await (
+          ch as TextBasedChannel & { send: (m: string) => Promise<unknown> }
+        ).send(
+          `match \`${view.match.matchCode}\` timed out after 30m without confirmation. <@${view.offenderDiscordId}> got an auto 0-3 forfeit penalty and a queue ban until <t:${banUnix}:R>`,
+        );
+      },
+      onMatchArchiveRequested: async (_guildId, threadId) => {
+        if (!discordClient) return;
+        await archiveMatchThreadSafe(discordClient, threadId, logger);
+      },
+    },
+    undefined,
+    integrityService,
+  );
+  matchmakingService.registerSchedulerHandlers();
+
+  // Founder Setup, Live Config & Season Soft-Reset Service (Phase 6)
+  let discordProvisioningAdapter: GuildProvisioningAdapter = {
+    findChannelByName: async () => null,
+    createTextChannel: async () => {
+      throw new Error('discord client not ready');
+    },
+    findRoleByName: async () => null,
+    createRankRole: async () => {
+      throw new Error('discord client not ready');
+    },
+  };
+
+  const adminStore = new PrismaAdminStore(prisma, (guildId) =>
+    guildConfigService.ensureGuildConfig(guildId),
+  );
+  const adminService = new AdminService(
+    adminStore,
+    rankSyncService,
+    rbacService,
+    auditService,
+    {
+      findChannelByName: (g, n) =>
+        discordProvisioningAdapter.findChannelByName(g, n),
+      createTextChannel: (p) => discordProvisioningAdapter.createTextChannel(p),
+      findRoleByName: (g, n) => discordProvisioningAdapter.findRoleByName(g, n),
+      createRankRole: (p) => discordProvisioningAdapter.createRankRole(p),
+    },
+  );
+
+  // Honeypot, Join-Raid Shield, Spam Burst Guard & /lockdown (Phase 7)
+  const securityAlertStore = new PrismaSecurityAlertStore(prisma);
+  let discordAntiRaidActions: AntiRaidDiscordActions = {
+    deleteMessage: async () => undefined,
+    quarantineMember: async () => ({ roleApplied: false, timeoutApplied: false }),
+    setPublicChannelsLockdown: async () => 0,
+    notifySecurityChannel: async () => undefined,
+    dmFounders: async () => undefined,
+    persistLockdownState: async () => undefined,
+  };
+
+  const antiRaidService = new AntiRaidService(
+    securityAlertStore,
+    rbacService,
+    auditService,
+    {
+      deleteMessage: (c, m) => discordAntiRaidActions.deleteMessage(c, m),
+      quarantineMember: (p) => discordAntiRaidActions.quarantineMember(p),
+      setPublicChannelsLockdown: (p) =>
+        discordAntiRaidActions.setPublicChannelsLockdown(p),
+      notifySecurityChannel: (g, c, m) =>
+        discordAntiRaidActions.notifySecurityChannel(g, c, m),
+      dmFounders: (f, m) => discordAntiRaidActions.dmFounders(f, m),
+      persistLockdownState: (g, l) =>
+        discordAntiRaidActions.persistLockdownState
+          ? discordAntiRaidActions.persistLockdownState(g, l)
+          : Promise.resolve(),
+    },
+    logger,
+  );
+
+  const loadAntiRaidGuildPolicy = async (
+    guildId: string,
+  ): Promise<AntiRaidGuildPolicy> => {
+    const config = await guildConfigService.ensureGuildConfig(guildId);
+    const founderIds =
+      config.founderIds.length > 0 ? config.founderIds : env.FOUNDER_IDS;
+    const publicChannelIds = [
+      config.welcomeChannelId,
+      config.verificationChannelId,
+      config.searchChannelId,
+      config.resultsChannelId,
+      config.botCommandsChannelId,
+      config.ticketsChannelId,
+    ].filter((id): id is string => Boolean(id));
+
+    return {
+      guildId,
+      founderIds,
+      moderatorRoleIds: config.moderatorRoleIds,
+      verifiedRoleId: config.verifiedRoleId,
+      quarantineRoleId: config.quarantineRoleId,
+      honeypotChannelId: config.honeypotChannelId,
+      staffSecurityAlertsChannelId: config.staffSecurityAlertsChannelId,
+      publicChannelIds,
+      minDiscordAccountAgeDays: config.minDiscordAccountAgeDays,
+      raidJoinThreshold: config.raidJoinThreshold,
+      raidJoinWindowSeconds: config.raidJoinWindowSeconds,
+      lockdownActive: config.lockdownActive,
+      rbacPolicy: {
+        guildId,
+        founderIds,
+        moderatorRoleIds: config.moderatorRoleIds,
+        modMaxPenaltiesPerHour: config.modMaxPenaltiesPerHour,
+      },
+    };
+  };
+
+  registry.registerMany([
+    createPingCommand(() =>
+      discordClient?.isReady() ? Math.round(discordClient.ws.ping) : null,
+    ),
+    createHelpCommand(),
+    createStaffHealthCommand(healthProvider),
+    ...createVerificationCommands(verificationService),
+    ...createEloCommands(eloService),
+    ...createMatchCommands(matchmakingService, {
+      onMatchJoined: async (joined, channelId) => {
+        if (!discordClient) return null;
+        const policy = await loadMatchGuildPolicy(joined.match.guildId);
+        return provisionPrivateMatchThread({
+          client: discordClient,
+          joined,
+          policy,
+          fallbackChannelId: channelId,
+          matchmakingService,
+          logger,
+        });
+      },
+    }),
+    ...createPhase5Commands({
+      ticketService,
+      moderationService,
+      ticketHooks: {
+        onTicketCreated: async (created, channelId) => {
+          if (!discordClient) return null;
+          const policy = await loadTicketGuildPolicy(created.ticket.guildId);
+          return provisionPrivateTicketThread({
+            client: discordClient,
+            ticket: created.ticket,
+            linkedMatch: created.linkedMatch,
+            policy,
+            fallbackChannelId: channelId,
+            ticketService,
+            logger,
+          });
+        },
+        onTicketClosed: async (threadId) => {
+          if (!discordClient) return;
+          await archiveMatchThreadSafe(discordClient, threadId, logger);
+        },
+      },
+    }),
+    ...createPhase6Commands(adminService, {
+      service: antiRaidService,
+      loadPolicy: loadAntiRaidGuildPolicy,
+    }),
+  ]);
+
+  const router = new HybridCommandRouter({
+    registry,
+    rbacService,
+    logger,
+    loadGuildContext: async (guildId) => {
+      const config = await guildConfigService.ensureGuildConfig(guildId);
+      return {
+        guildId,
+        commandPrefix: config.commandPrefix,
+        rbacPolicy: {
+          guildId,
+          founderIds: config.founderIds,
+          moderatorRoleIds: config.moderatorRoleIds,
+          modMaxPenaltiesPerHour: config.modMaxPenaltiesPerHour,
+        },
+        staffChannelIds: guildConfigService.getStaffChannelIds(config),
+      };
+    },
+    isPlayerVerified: async (guildId, discordId) => {
+      const profile = await prisma.playerProfile.findUnique({
+        where: { guildId_discordId: { guildId, discordId } },
+        select: { isVerified: true, underageFlagged: true },
+      });
+      return Boolean(profile?.isVerified && !profile.underageFlagged);
+    },
+  });
+
+  discordClient = createDiscordClient({
+    router,
+    logger,
+    onComponentInteraction: async (interaction) => {
+      if (interaction.isModalSubmit()) {
+        await handleTicketProofModalSubmit({
+          interaction,
+          ticketService,
+          logger,
+        });
+        return;
+      }
+
+      if (interaction.isButton()) {
+        const handledVerify = await handleVerificationButtonInteraction(
+          interaction,
+          verificationService,
+          logger,
+        );
+        if (handledVerify) return;
+
+        const handledLb = await handleLeaderboardButtonInteraction(
+          interaction,
+          eloService,
+        );
+        if (handledLb) return;
+
+        if (discordClient) {
+          const handledMatch = await handleMatchButtonInteraction({
+            interaction,
+            client: discordClient,
+            matchmakingService,
+            loadGuildPolicy: loadMatchGuildPolicy,
+            logger,
+          });
+          if (handledMatch) return;
+
+          await handleTicketButtonInteraction({
+            interaction,
+            client: discordClient,
+            ticketService,
+            logger,
+          });
+        }
+      }
+    },
+  });
+
+  discordRoleSync = createDiscordVerificationRoleSync(discordClient, logger);
+  discordRoleAdapter = createDiscordMemberRoleAdapter(discordClient);
+  discordStreakPublisher = createDiscordStreakPublisher(discordClient);
+  discordStaffAlertPublisher = createDiscordStaffAlertPublisher(discordClient);
+  discordProvisioningAdapter = createDiscordGuildProvisioningAdapter(discordClient);
+
+  // Welcome embed on guildMemberAdd
+  bindWelcomeMemberListener(
+    discordClient,
+    async (guildId) => {
+      const config = await guildConfigService.findByGuildId(guildId);
+      if (!config) return null;
+      return {
+        welcomeChannelId: config.welcomeChannelId,
+        verificationChannelId: config.verificationChannelId,
+        rulesChannelId: config.rulesChannelId,
+      };
+    },
+    logger,
+  );
+
+  // Dispatch StaffAuditLog entries to #staff-audit-log
+  auditService.addSink(async (entry) => {
+    if (!discordClient?.isReady()) return;
+    const config = await guildConfigService.findByGuildId(entry.guildId);
+    if (!config?.staffAuditLogChannelId) return;
+    const channel = await discordClient.channels.fetch(config.staffAuditLogChannelId);
+    if (!channel || !channel.isTextBased() || !('send' in channel)) return;
+
+    const embed = new EmbedBuilder()
+      .setTitle(
+        entry.allowed
+          ? '📋 Staff Action Logged'
+          : '🚫 Unauthorized Staff Attempt Blocked',
+      )
+      .setColor(entry.allowed ? 0x3498db : 0xe74c3c)
+      .addFields(
+        {
+          name: 'Actor',
+          value: `<@${entry.actorDiscordId}> (\`${entry.actorRoleLevel ?? 'NONE'}\`)`,
+          inline: true,
+        },
+        { name: 'Action', value: `\`${entry.action}\``, inline: true },
+        {
+          name: 'Target',
+          value: entry.targetDiscordId ? `<@${entry.targetDiscordId}>` : 'N/A',
+          inline: true,
+        },
+        { name: 'Reason', value: entry.reason },
+      )
+      .setFooter({ text: `Audit ID: ${entry.id}` })
+      .setTimestamp(entry.createdAt);
+
+    await (
+      channel as TextBasedChannel & {
+        send: (opts: { embeds: EmbedBuilder[] }) => Promise<unknown>;
+      }
+    ).send({ embeds: [embed] });
+  });
+
+  // Bind Anti-Nuke AuditLog Watchdog & Anti-Raid Honeypot/Join-Raid Shield
+  discordAntiRaidActions = createDiscordAntiRaidActions(
+    discordClient,
+    async (guildId, locked) => {
+      await adminStore.updateGuildConfig(guildId, { lockdownActive: locked });
+    },
+    logger,
+  );
+  bindAntiRaidListeners(
+    discordClient,
+    antiRaidService,
+    async (guildId) => loadAntiRaidGuildPolicy(guildId),
+    logger,
+  );
+
+  const antiNukeNotifier = createDiscordAntiNukeNotifier(discordClient, logger);
+  const antiNukeWatchdog = new AntiNukeWatchdogService(
+    securityAlertStore,
+    antiNukeNotifier,
+    logger,
+    env.DISCORD_CLIENT_ID || undefined,
+  );
+
+  bindAntiNukeListeners(
+    discordClient,
+    antiNukeWatchdog,
+    async (guildId) => {
+      const config = await guildConfigService.findByGuildId(guildId);
+      if (!config) return null;
+      return {
+        guildId,
+        founderIds:
+          config.founderIds.length > 0 ? config.founderIds : env.FOUNDER_IDS,
+        staffSecurityAlertsChannelId: config.staffSecurityAlertsChannelId,
+        antiNukeEnabled: config.antiNukeEnabled,
+        antiNukeLockdownEnabled: config.antiNukeLockdownEnabled,
+        antiNukeWindowSeconds: config.antiNukeWindowSeconds,
+        antiNukeDeleteThreshold: config.antiNukeDeleteThreshold,
+        antiNukeBanKickThreshold: config.antiNukeBanKickThreshold,
+        antiNukeWebhookThreshold: config.antiNukeWebhookThreshold,
+      };
+    },
+    logger,
+  );
+
+  // Start HTTP Server (Render keep-alive + Roblox OAuth 2.0 routes)
+  const httpServer = await createHttpServer({
+    logger,
+    rateLimitMax: env.HTTP_RATE_LIMIT_MAX,
+    rateLimitWindowMs: env.HTTP_RATE_LIMIT_WINDOW_MS,
+    healthProvider,
+    verificationService,
+  });
+
+  const listenPort = Number(process.env.PORT) || env.PORT || env.API_PORT;
+  await httpServer.listen({ host: env.HOST, port: listenPort });
+  logger.info({ host: env.HOST, port: listenPort }, 'Fastify HTTP server listening');
+
+  const keepAlive = new KeepAliveService(
+    {
+      enabled: env.KEEP_ALIVE_ENABLED,
+      publicBaseUrl: env.PUBLIC_BASE_URL,
+      intervalMs: env.KEEP_ALIVE_INTERVAL_MS,
+    },
+    logger,
+  );
+  keepAlive.start();
+
+  // Start persistent scheduler (if DB reachable)
+  try {
+    await scheduler.start();
+    logger.info('Persistent JobScheduler started');
+  } catch (err) {
+    logger.warn(
+      { err },
+      'JobScheduler failed to start immediately (DB may be offline)',
+    );
+  }
+
+  // Optionally deploy slash commands and connect Discord bot
+  if (env.DISCORD_BOT_TOKEN) {
+    if (env.AUTO_DEPLOY_COMMANDS_ON_BOOT && env.DISCORD_CLIENT_ID) {
+      try {
+        await deploySlashCommands({
+          token: env.DISCORD_BOT_TOKEN,
+          clientId: env.DISCORD_CLIENT_ID,
+          guildId: env.DISCORD_GUILD_ID || undefined,
+          registry,
+          logger,
+        });
+      } catch (err) {
+        logger.error({ err }, 'AUTO_DEPLOY_COMMANDS_ON_BOOT failed');
+      }
+    }
+
+    await discordClient.login(env.DISCORD_BOT_TOKEN);
+  } else {
+    logger.warn('DISCORD_BOT_TOKEN not set; running in HTTP-only mode');
+  }
+
+  const shutdown = async (signal: string): Promise<void> => {
+    logger.info({ signal }, 'Shutting down AACL bot gracefully');
+    keepAlive.stop();
+    scheduler.stop();
+    await httpServer.close().catch(() => undefined);
+    discordClient?.destroy();
+    await disconnectPrisma();
+    process.exit(0);
+  };
+
+  process.once('SIGINT', () => void shutdown('SIGINT'));
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+}
+
+void bootstrap().catch((err) => {
+  console.error('Fatal startup error:', err);
+  process.exit(1);
+});

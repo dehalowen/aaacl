@@ -1,0 +1,727 @@
+import { randomUUID } from 'node:crypto';
+import type { EloLedger, PlayerProfile } from '@prisma/client';
+import { ValidationError } from '../../shared/errors.js';
+import type { StaffAuditService } from '../security/audit.service.js';
+import type {
+  ActorIdentity,
+  RbacGuildPolicy,
+  RbacService,
+} from '../security/rbac.service.js';
+import {
+  MIN_ELO_FLOOR,
+  PLACEMENT_MATCH_THRESHOLD,
+  calculateAaclMatchElo,
+  calculateForfeitPenalty,
+  getPlayerKFactor,
+  previewMatchStakes,
+  type MatchStakesPreview,
+} from './aacl-elo-calculator.js';
+import {
+  formatRankDisplay,
+  getNextRankProgress,
+  resolveRankForElo,
+  type RankSyncOutcome,
+  type RankSyncService,
+  type RankTierDefinition,
+} from './rank-sync.service.js';
+import {
+  evaluateStreakTransition,
+  type StreakConfig,
+  type StreakService,
+} from '../streaks/streak.service.js';
+import type { EloStore } from './elo.store.js';
+
+export interface EloGuildPolicy {
+  guildId: string;
+  currentSeasonNumber: number;
+  leaverPenaltyTotalElo: number;
+  streakConfig: StreakConfig;
+  rbacPolicy: RbacGuildPolicy;
+}
+
+export interface ApplyRankedMatchOutcomeInput {
+  guildId: string;
+  matchId: string;
+  matchCode: string;
+  playerADiscordId: string;
+  playerBDiscordId: string;
+  pointsA: number;
+  pointsB: number;
+  priorMatches24h?: number;
+  forfeitOffenderDiscordId?: string;
+  actorDiscordId?: string | null;
+  note?: string | null;
+  now?: Date;
+}
+
+export interface ApplyRankedMatchOutcomeResult {
+  alreadyApplied: boolean;
+  matchId: string;
+  matchCode: string;
+  playerADiscordId: string;
+  playerBDiscordId: string;
+  eloBeforeA: number;
+  eloAfterA: number;
+  deltaA: number;
+  burnedPenaltyA: number;
+  eloBeforeB: number;
+  eloAfterB: number;
+  deltaB: number;
+  burnedPenaltyB: number;
+  rankSyncA?: RankSyncOutcome;
+  rankSyncB?: RankSyncOutcome;
+  streakAnnouncement?: { milestonePosted: boolean; breakerPosted: boolean };
+}
+
+export interface PlayerEloSummary {
+  profile: PlayerProfile;
+  currentRank: RankTierDefinition;
+  peakRank: RankTierDefinition;
+  nextRank: RankTierDefinition | null;
+  eloToNextRank: number | null;
+  progressPercent: number;
+  kFactor: number;
+  isPlacement: boolean;
+  winLossRatio: string;
+  eloEarnedToday: number;
+  recentLedger: EloLedger[];
+}
+
+export function getStartOfUtcDay(now: Date): Date {
+  return new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0),
+  );
+}
+
+export function formatWinLossRatio(wins: number, losses: number): string {
+  if (losses === 0) {
+    return wins === 0 ? '0.00' : `${wins.toFixed(2)}`;
+  }
+  return (wins / losses).toFixed(2);
+}
+
+export class EloService {
+  constructor(
+    private readonly store: EloStore,
+    private readonly rankSyncService: RankSyncService,
+    private readonly streakService: StreakService,
+    private readonly rbacService: RbacService,
+    private readonly auditService: StaffAuditService,
+    private readonly loadGuildPolicy: (guildId: string) => Promise<EloGuildPolicy>,
+  ) {}
+
+  async getRankDefinitions(guildId: string): Promise<RankTierDefinition[]> {
+    return this.store.getRankDefinitions(guildId);
+  }
+
+  /**
+   * Computes signed net Elo earned by a player during the current UTC day (00:00:00Z to now).
+   */
+  async getEloEarnedToday(
+    guildId: string,
+    discordId: string,
+    now = new Date(),
+  ): Promise<number> {
+    const startOfDay = getStartOfUtcDay(now);
+    return this.store.sumLedgerDeltaSince(guildId, discordId, startOfDay);
+  }
+
+  async getPriorMatches24h(
+    guildId: string,
+    discordIdA: string,
+    discordIdB: string,
+    now = new Date(),
+  ): Promise<number> {
+    const since = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    return this.store.countCompletedMatchesBetweenSince(
+      guildId,
+      discordIdA,
+      discordIdB,
+      since,
+    );
+  }
+
+  async previewMatchForPlayers(
+    guildId: string,
+    playerADiscordId: string,
+    playerBDiscordId: string,
+    now = new Date(),
+  ): Promise<{
+    playerA: PlayerProfile;
+    playerB: PlayerProfile;
+    rankA: RankTierDefinition;
+    rankB: RankTierDefinition;
+    stakes: MatchStakesPreview;
+  }> {
+    if (playerADiscordId === playerBDiscordId) {
+      throw new ValidationError('You cannot preview a 1v1 match against yourself.');
+    }
+
+    const [playerA, playerB, ranks, priorMatches24h] = await Promise.all([
+      this.store.findOrCreatePlayer(guildId, playerADiscordId),
+      this.store.findOrCreatePlayer(guildId, playerBDiscordId),
+      this.store.getRankDefinitions(guildId),
+      this.getPriorMatches24h(guildId, playerADiscordId, playerBDiscordId, now),
+    ]);
+
+    const stakes = previewMatchStakes(
+      { elo: playerA.elo, rankedMatchesPlayed: playerA.rankedMatchesPlayed },
+      { elo: playerB.elo, rankedMatchesPlayed: playerB.rankedMatchesPlayed },
+      priorMatches24h,
+    );
+
+    return {
+      playerA,
+      playerB,
+      rankA: resolveRankForElo(playerA.elo, ranks),
+      rankB: resolveRankForElo(playerB.elo, ranks),
+      stakes,
+    };
+  }
+
+  async applyRankedMatchOutcome(
+    input: ApplyRankedMatchOutcomeInput,
+  ): Promise<ApplyRankedMatchOutcomeResult> {
+    const now = input.now ?? new Date();
+    const idempotencyKeyA = `match:${input.matchId}:player:${input.playerADiscordId}`;
+    const idempotencyKeyB = `match:${input.matchId}:player:${input.playerBDiscordId}`;
+
+    const [policy, ranks, profileA, profileB] = await Promise.all([
+      this.loadGuildPolicy(input.guildId),
+      this.store.getRankDefinitions(input.guildId),
+      this.store.findOrCreatePlayer(input.guildId, input.playerADiscordId),
+      this.store.findOrCreatePlayer(input.guildId, input.playerBDiscordId),
+    ]);
+
+    const priorMatches24h =
+      input.priorMatches24h ??
+      (await this.getPriorMatches24h(
+        input.guildId,
+        input.playerADiscordId,
+        input.playerBDiscordId,
+        now,
+      ));
+
+    const snapA = {
+      elo: profileA.elo,
+      rankedMatchesPlayed: profileA.rankedMatchesPlayed,
+    };
+    const snapB = {
+      elo: profileB.elo,
+      rankedMatchesPlayed: profileB.rankedMatchesPlayed,
+    };
+
+    let deltaA: number;
+    let deltaB: number;
+    let eloAfterA: number;
+    let eloAfterB: number;
+    let burnedPenaltyA = 0;
+    let burnedPenaltyB = 0;
+    let outcome: 'A_WIN' | 'B_WIN' | 'DRAW';
+    let ledgerReasonA: 'MATCH_RESULT' | 'LEAVER_PENALTY_BURN' = 'MATCH_RESULT';
+    let ledgerReasonB: 'MATCH_RESULT' | 'LEAVER_PENALTY_BURN' = 'MATCH_RESULT';
+
+    if (input.forfeitOffenderDiscordId) {
+      const aIsOffender =
+        input.forfeitOffenderDiscordId === input.playerADiscordId;
+      const bIsOffender =
+        input.forfeitOffenderDiscordId === input.playerBDiscordId;
+      if (!aIsOffender && !bIsOffender) {
+        throw new ValidationError(
+          'forfeitOffenderDiscordId must match Player A or Player B.',
+        );
+      }
+
+      if (aIsOffender) {
+        const forfeit = calculateForfeitPenalty(
+          snapB,
+          snapA,
+          priorMatches24h,
+          policy.leaverPenaltyTotalElo,
+        );
+        deltaA = forfeit.offenderTotalDelta;
+        eloAfterA = forfeit.offenderEloAfter;
+        burnedPenaltyA = forfeit.extraBurnedElo;
+        ledgerReasonA =
+          forfeit.extraBurnedElo > 0 ? 'LEAVER_PENALTY_BURN' : 'MATCH_RESULT';
+
+        deltaB = forfeit.normalWinnerDelta;
+        eloAfterB = forfeit.winnerEloAfter;
+        outcome = 'B_WIN';
+      } else {
+        const forfeit = calculateForfeitPenalty(
+          snapA,
+          snapB,
+          priorMatches24h,
+          policy.leaverPenaltyTotalElo,
+        );
+        deltaA = forfeit.normalWinnerDelta;
+        eloAfterA = forfeit.winnerEloAfter;
+
+        deltaB = forfeit.offenderTotalDelta;
+        eloAfterB = forfeit.offenderEloAfter;
+        burnedPenaltyB = forfeit.extraBurnedElo;
+        ledgerReasonB =
+          forfeit.extraBurnedElo > 0 ? 'LEAVER_PENALTY_BURN' : 'MATCH_RESULT';
+        outcome = 'A_WIN';
+      }
+    } else {
+      const calc = calculateAaclMatchElo(
+        snapA,
+        snapB,
+        input.pointsA,
+        input.pointsB,
+        priorMatches24h,
+      );
+      deltaA = calc.deltaA;
+      deltaB = calc.deltaB;
+      eloAfterA = calc.eloAfterA;
+      eloAfterB = calc.eloAfterB;
+      outcome = calc.outcome;
+    }
+
+    const rankBeforeA = resolveRankForElo(profileA.elo, ranks);
+    const rankAfterA = resolveRankForElo(eloAfterA, ranks);
+    const rankBeforeB = resolveRankForElo(profileB.elo, ranks);
+    const rankAfterB = resolveRankForElo(eloAfterB, ranks);
+
+    const peakEloA = Math.max(profileA.peakElo, eloAfterA);
+    const peakRankA = resolveRankForElo(peakEloA, ranks);
+    const peakEloB = Math.max(profileB.peakElo, eloAfterB);
+    const peakRankB = resolveRankForElo(peakEloB, ranks);
+
+    const streakResultA = evaluateStreakTransition({
+      result: outcome === 'A_WIN' ? 'WIN' : outcome === 'B_WIN' ? 'LOSS' : 'DRAW',
+      previousCurrentStreak: profileA.currentWinStreak,
+      previousBestStreak: profileA.bestWinStreak,
+      previousStreakStartedAt: profileA.streakStartedAt,
+      opponentDiscordId: input.playerBDiscordId,
+      config: policy.streakConfig,
+      now,
+    });
+
+    const streakResultB = evaluateStreakTransition({
+      result: outcome === 'B_WIN' ? 'WIN' : outcome === 'A_WIN' ? 'LOSS' : 'DRAW',
+      previousCurrentStreak: profileB.currentWinStreak,
+      previousBestStreak: profileB.bestWinStreak,
+      previousStreakStartedAt: profileB.streakStartedAt,
+      opponentDiscordId: input.playerADiscordId,
+      config: policy.streakConfig,
+      now,
+    });
+
+    const commit = await this.store.commitMatchOutcomeTx({
+      guildId: input.guildId,
+      playerAMutation: {
+        discordId: input.playerADiscordId,
+        eloAfter: eloAfterA,
+        peakElo: peakEloA,
+        currentRankCode: rankAfterA.code,
+        peakRankCode: peakRankA.code,
+        rankedMatchesPlayed: profileA.rankedMatchesPlayed + 1,
+        wins: profileA.wins + (outcome === 'A_WIN' ? 1 : 0),
+        losses: profileA.losses + (outcome === 'B_WIN' ? 1 : 0),
+        draws: profileA.draws + (outcome === 'DRAW' ? 1 : 0),
+        currentWinStreak: streakResultA.newCurrentWinStreak,
+        bestWinStreak: streakResultA.newBestWinStreak,
+        streakStartedAt: streakResultA.newStreakStartedAt,
+        lastStreakBrokenByDiscordId:
+          streakResultA.lastStreakBrokenByDiscordId ??
+          profileA.lastStreakBrokenByDiscordId,
+        lastMatchAt: now,
+      },
+      playerBMutation: {
+        discordId: input.playerBDiscordId,
+        eloAfter: eloAfterB,
+        peakElo: peakEloB,
+        currentRankCode: rankAfterB.code,
+        peakRankCode: peakRankB.code,
+        rankedMatchesPlayed: profileB.rankedMatchesPlayed + 1,
+        wins: profileB.wins + (outcome === 'B_WIN' ? 1 : 0),
+        losses: profileB.losses + (outcome === 'A_WIN' ? 1 : 0),
+        draws: profileB.draws + (outcome === 'DRAW' ? 1 : 0),
+        currentWinStreak: streakResultB.newCurrentWinStreak,
+        bestWinStreak: streakResultB.newBestWinStreak,
+        streakStartedAt: streakResultB.newStreakStartedAt,
+        lastStreakBrokenByDiscordId:
+          streakResultB.lastStreakBrokenByDiscordId ??
+          profileB.lastStreakBrokenByDiscordId,
+        lastMatchAt: now,
+      },
+      ledgerA: {
+        idempotencyKey: idempotencyKeyA,
+        guildId: input.guildId,
+        seasonNumber: policy.currentSeasonNumber,
+        discordId: input.playerADiscordId,
+        matchId: input.matchId,
+        reason: ledgerReasonA,
+        eloBefore: profileA.elo,
+        delta: deltaA,
+        eloAfter: eloAfterA,
+        burnedPenaltyDelta: burnedPenaltyA,
+        rankBefore: rankBeforeA.code,
+        rankAfter: rankAfterA.code,
+        actorDiscordId: input.actorDiscordId ?? null,
+        note: input.note ?? `Match ${input.matchCode} (${input.pointsA}-${input.pointsB})`,
+      },
+      ledgerB: {
+        idempotencyKey: idempotencyKeyB,
+        guildId: input.guildId,
+        seasonNumber: policy.currentSeasonNumber,
+        discordId: input.playerBDiscordId,
+        matchId: input.matchId,
+        reason: ledgerReasonB,
+        eloBefore: profileB.elo,
+        delta: deltaB,
+        eloAfter: eloAfterB,
+        burnedPenaltyDelta: burnedPenaltyB,
+        rankBefore: rankBeforeB.code,
+        rankAfter: rankAfterB.code,
+        actorDiscordId: input.actorDiscordId ?? null,
+        note: input.note ?? `Match ${input.matchCode} (${input.pointsB}-${input.pointsA})`,
+      },
+    });
+
+    if (commit.alreadyApplied) {
+      return {
+        alreadyApplied: true,
+        matchId: input.matchId,
+        matchCode: input.matchCode,
+        playerADiscordId: input.playerADiscordId,
+        playerBDiscordId: input.playerBDiscordId,
+        eloBeforeA: commit.ledgerA?.eloBefore ?? profileA.elo,
+        eloAfterA: commit.ledgerA?.eloAfter ?? profileA.elo,
+        deltaA: commit.ledgerA?.delta ?? 0,
+        burnedPenaltyA: commit.ledgerA?.burnedPenaltyDelta ?? 0,
+        eloBeforeB: commit.ledgerB?.eloBefore ?? profileB.elo,
+        eloAfterB: commit.ledgerB?.eloAfter ?? profileB.elo,
+        deltaB: commit.ledgerB?.delta ?? 0,
+        burnedPenaltyB: commit.ledgerB?.burnedPenaltyDelta ?? 0,
+      };
+    }
+
+    const [rankSyncA, rankSyncB] = await Promise.all([
+      this.rankSyncService.syncPlayerRankRole({
+        guildId: input.guildId,
+        discordId: input.playerADiscordId,
+        previousElo: profileA.elo,
+        newElo: eloAfterA,
+        ranks,
+      }),
+      this.rankSyncService.syncPlayerRankRole({
+        guildId: input.guildId,
+        discordId: input.playerBDiscordId,
+        previousElo: profileB.elo,
+        newElo: eloAfterB,
+        ranks,
+      }),
+    ]);
+
+    let streakAnnouncement:
+      | { milestonePosted: boolean; breakerPosted: boolean }
+      | undefined;
+
+    if (outcome !== 'DRAW') {
+      const aWon = outcome === 'A_WIN';
+      const winnerProfile = aWon ? commit.profileA : commit.profileB;
+      const loserProfile = aWon ? commit.profileB : commit.profileA;
+      const winnerRank = aWon ? rankAfterA : rankAfterB;
+      const winnerStreakResult = aWon ? streakResultA : streakResultB;
+      const loserStreakResult = aWon ? streakResultB : streakResultA;
+
+      streakAnnouncement = await this.streakService.publishMatchStreakEvents({
+        guildId: input.guildId,
+        config: policy.streakConfig,
+        matchCode: input.matchCode,
+        winner: {
+          discordId: winnerProfile.discordId,
+          robloxUsername: winnerProfile.robloxUsername,
+          currentWinStreak: winnerProfile.currentWinStreak,
+          bestWinStreak: winnerProfile.bestWinStreak,
+          streakStartedAt: winnerProfile.streakStartedAt,
+          eloAfter: winnerProfile.elo,
+          rankDisplay: formatRankDisplay(winnerRank),
+        },
+        loser: {
+          discordId: loserProfile.discordId,
+          robloxUsername: loserProfile.robloxUsername,
+          brokenStreakCount: loserStreakResult.brokenStreakCount,
+        },
+        winnerMilestoneHit: winnerStreakResult.milestoneHit,
+      });
+    }
+
+    return {
+      alreadyApplied: false,
+      matchId: input.matchId,
+      matchCode: input.matchCode,
+      playerADiscordId: input.playerADiscordId,
+      playerBDiscordId: input.playerBDiscordId,
+      eloBeforeA: profileA.elo,
+      eloAfterA,
+      deltaA,
+      burnedPenaltyA,
+      eloBeforeB: profileB.elo,
+      eloAfterB,
+      deltaB,
+      burnedPenaltyB,
+      rankSyncA,
+      rankSyncB,
+      streakAnnouncement,
+    };
+  }
+
+  async adjustPlayerElo(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    targetDiscordId: string;
+    delta: number;
+    reason: string;
+  }): Promise<{
+    profile: PlayerProfile;
+    ledger: EloLedger;
+    rankSync: RankSyncOutcome;
+  }> {
+    if (!Number.isInteger(params.delta) || params.delta === 0) {
+      throw new ValidationError('Elo adjustment delta must be a non-zero integer.');
+    }
+    if (Math.abs(params.delta) > 2000) {
+      throw new ValidationError(
+        'Elo adjustment delta must be between -2000 and +2000.',
+      );
+    }
+
+    const policy = await this.loadGuildPolicy(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      policy.rbacPolicy,
+      params.actor,
+      'FOUNDER',
+      'elo-adjust',
+    );
+    const sanitizedReason = this.rbacService.assertMandatoryReason(params.reason);
+
+    const [profile, ranks] = await Promise.all([
+      this.store.findOrCreatePlayer(params.guildId, params.targetDiscordId),
+      this.store.getRankDefinitions(params.guildId),
+    ]);
+
+    const eloBefore = profile.elo;
+    const eloAfter = Math.max(MIN_ELO_FLOOR, eloBefore + params.delta);
+    const actualDelta = eloAfter - eloBefore;
+    const rankBefore = resolveRankForElo(eloBefore, ranks);
+    const rankAfter = resolveRankForElo(eloAfter, ranks);
+    const peakElo = Math.max(profile.peakElo, eloAfter);
+    const peakRank = resolveRankForElo(peakElo, ranks);
+
+    const { profile: updatedProfile, ledger } =
+      await this.store.commitStaffAdjustmentTx({
+        guildId: params.guildId,
+        discordId: params.targetDiscordId,
+        eloAfter,
+        peakElo,
+        currentRankCode: rankAfter.code,
+        peakRankCode: peakRank.code,
+        ledger: {
+          idempotencyKey: `staff-adjust:${randomUUID()}`,
+          guildId: params.guildId,
+          seasonNumber: policy.currentSeasonNumber,
+          discordId: params.targetDiscordId,
+          matchId: null,
+          reason: 'STAFF_ADJUSTMENT',
+          eloBefore,
+          delta: actualDelta,
+          eloAfter,
+          burnedPenaltyDelta: 0,
+          rankBefore: rankBefore.code,
+          rankAfter: rankAfter.code,
+          actorDiscordId: params.actor.discordId,
+          note: sanitizedReason,
+        },
+      });
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: 'FOUNDER',
+      action: 'elo-adjust',
+      targetDiscordId: params.targetDiscordId,
+      targetEntityId: ledger.id,
+      reason: sanitizedReason,
+      allowed: true,
+      metadata: {
+        requestedDelta: params.delta,
+        actualDelta,
+        eloBefore,
+        eloAfter,
+        rankBefore: rankBefore.code,
+        rankAfter: rankAfter.code,
+      },
+    });
+
+    const rankSync = await this.rankSyncService.syncPlayerRankRole({
+      guildId: params.guildId,
+      discordId: params.targetDiscordId,
+      previousElo: eloBefore,
+      newElo: eloAfter,
+      ranks,
+    });
+
+    return { profile: updatedProfile, ledger, rankSync };
+  }
+
+  /**
+   * Internal penalty helper (called by ModerationService AFTER Zero-Trust RBAC + rate limit checks).
+   */
+  async applyPenaltyEloDelta(params: {
+    guildId: string;
+    actorDiscordId: string;
+    targetDiscordId: string;
+    delta: number;
+    reason: string;
+  }): Promise<{
+    profile: PlayerProfile;
+    ledger: EloLedger;
+    rankSync: RankSyncOutcome;
+  }> {
+    const policy = await this.loadGuildPolicy(params.guildId);
+    const [profile, ranks] = await Promise.all([
+      this.store.findOrCreatePlayer(params.guildId, params.targetDiscordId),
+      this.store.getRankDefinitions(params.guildId),
+    ]);
+
+    const eloBefore = profile.elo;
+    const eloAfter = Math.max(MIN_ELO_FLOOR, eloBefore + params.delta);
+    const actualDelta = eloAfter - eloBefore;
+    const rankBefore = resolveRankForElo(eloBefore, ranks);
+    const rankAfter = resolveRankForElo(eloAfter, ranks);
+    const peakElo = Math.max(profile.peakElo, eloAfter);
+    const peakRank = resolveRankForElo(peakElo, ranks);
+
+    const { profile: updatedProfile, ledger } =
+      await this.store.commitStaffAdjustmentTx({
+        guildId: params.guildId,
+        discordId: params.targetDiscordId,
+        eloAfter,
+        peakElo,
+        currentRankCode: rankAfter.code,
+        peakRankCode: peakRank.code,
+        ledger: {
+          idempotencyKey: `penalty-adjust:${randomUUID()}`,
+          guildId: params.guildId,
+          seasonNumber: policy.currentSeasonNumber,
+          discordId: params.targetDiscordId,
+          matchId: null,
+          reason: 'STAFF_ADJUSTMENT',
+          eloBefore,
+          delta: actualDelta,
+          eloAfter,
+          burnedPenaltyDelta: actualDelta < 0 ? Math.abs(actualDelta) : 0,
+          rankBefore: rankBefore.code,
+          rankAfter: rankAfter.code,
+          actorDiscordId: params.actorDiscordId,
+          note: params.reason,
+        },
+      });
+
+    const rankSync = await this.rankSyncService.syncPlayerRankRole({
+      guildId: params.guildId,
+      discordId: params.targetDiscordId,
+      previousElo: eloBefore,
+      newElo: eloAfter,
+      ranks,
+    });
+
+    return { profile: updatedProfile, ledger, rankSync };
+  }
+
+  async getPlayerEloSummary(
+    guildId: string,
+    discordId: string,
+    now = new Date(),
+  ): Promise<PlayerEloSummary> {
+    const [profile, ranks, eloEarnedToday, recent] = await Promise.all([
+      this.store.findOrCreatePlayer(guildId, discordId),
+      this.store.getRankDefinitions(guildId),
+      this.getEloEarnedToday(guildId, discordId, now),
+      this.store.listLedgerEntries(guildId, discordId, 0, 5),
+    ]);
+
+    const progress = getNextRankProgress(profile.elo, ranks);
+    const peakRank = resolveRankForElo(profile.peakElo, ranks);
+    const kFactor = getPlayerKFactor(profile.rankedMatchesPlayed);
+
+    return {
+      profile,
+      currentRank: progress.currentRank,
+      peakRank,
+      nextRank: progress.nextRank,
+      eloToNextRank: progress.eloToNextRank,
+      progressPercent: progress.progressPercent,
+      kFactor,
+      isPlacement: profile.rankedMatchesPlayed < PLACEMENT_MATCH_THRESHOLD,
+      winLossRatio: formatWinLossRatio(profile.wins, profile.losses),
+      eloEarnedToday,
+      recentLedger: recent.items,
+    };
+  }
+
+  async getEloHistoryPage(
+    guildId: string,
+    discordId: string,
+    page = 1,
+    pageSize = 10,
+  ): Promise<{
+    items: EloLedger[];
+    page: number;
+    totalPages: number;
+    total: number;
+  }> {
+    const safePage = Math.max(1, page);
+    const offset = (safePage - 1) * pageSize;
+    const { items, total } = await this.store.listLedgerEntries(
+      guildId,
+      discordId,
+      offset,
+      pageSize,
+    );
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    return { items, page: safePage, totalPages, total };
+  }
+
+  async getLeaderboardPage(
+    guildId: string,
+    page = 1,
+    pageSize = 10,
+  ): Promise<{
+    items: PlayerProfile[];
+    ranks: RankTierDefinition[];
+    page: number;
+    totalPages: number;
+    total: number;
+  }> {
+    const safePage = Math.max(1, page);
+    const offset = (safePage - 1) * pageSize;
+    const [{ items, total }, ranks] = await Promise.all([
+      this.store.listLeaderboard(guildId, offset, pageSize),
+      this.store.getRankDefinitions(guildId),
+    ]);
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    return { items, ranks, page: safePage, totalPages, total };
+  }
+
+  async getStreaksOverview(
+    guildId: string,
+    limit = 10,
+  ): Promise<{
+    activeHotStreaks: PlayerProfile[];
+    allTimeBestStreaks: PlayerProfile[];
+    ranks: RankTierDefinition[];
+  }> {
+    const [activeHotStreaks, allTimeBestStreaks, ranks] = await Promise.all([
+      this.store.listActiveStreaks(guildId, 2, limit),
+      this.store.listBestStreaks(guildId, limit),
+      this.store.getRankDefinitions(guildId),
+    ]);
+    return { activeHotStreaks, allTimeBestStreaks, ranks };
+  }
+}

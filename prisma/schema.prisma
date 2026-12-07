@@ -1,0 +1,617 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// ENUMS
+// ============================================================
+
+enum StaffRoleLevel {
+  FOUNDER
+  MODERATOR
+}
+
+enum VerificationStateStatus {
+  PENDING
+  CONSUMED
+  EXPIRED
+}
+
+enum MatchStatus {
+  OPEN
+  IN_PROGRESS
+  PENDING_CONFIRMATION
+  DISPUTED
+  UNDER_REVIEW
+  COMPLETED
+  CANCELLED
+  FORFEITED
+}
+
+enum MatchResultSource {
+  PLAYER_CONFIRMED
+  CONFIRM_TIMEOUT_FORFEIT
+  REFEREE_RESOLVED
+  DISCONNECT_FORFEIT
+}
+
+enum EloLedgerReason {
+  MATCH_RESULT
+  LEAVER_PENALTY_BURN
+  STAFF_ADJUSTMENT
+  SEASON_SOFT_RESET
+  MATCH_VOID_REVERSAL
+}
+
+enum TicketCategory {
+  MATCH_DISPUTE
+  LEAVER_REPORT
+  WRONG_ABILITY
+  DISCONNECT_PROOF
+  EXPLOIT_REPORT
+  WIN_TRADING
+  CLAN_JUMPING
+  OTHER
+}
+
+enum TicketStatus {
+  OPEN
+  CLAIMED
+  RESOLVED
+  CLOSED
+}
+
+enum IntegrityFlagType {
+  TOO_FAST_MATCH
+  CONSTANT_DAILY_PAIR_FARMING
+  LOW_POPULATION_POOL_EXEMPTION
+  ONE_SIDED_BOOST_SUSPECT
+  DUPLICATE_VIDEO_PROOF
+  UNDERAGE_ROBLOX_ACCOUNT
+  ROBLOX_LINK_CONFLICT
+  CLAN_JUMPING
+}
+
+enum IntegritySeverity {
+  INFO
+  WARNING
+  HIGH
+  CRITICAL
+}
+
+enum IntegrityFlagStatus {
+  OPEN
+  REVIEWED
+  DISMISSED
+  ACTIONED
+}
+
+enum ScheduledJobType {
+  MATCH_CONFIRM_TIMEOUT
+  MATCH_THREAD_ARCHIVE
+  QUEUE_BAN_EXPIRE
+  PAIR_LOCK_EXPIRE
+  ANTI_NUKE_UNLOCK
+}
+
+enum ScheduledJobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  CANCELLED
+  FAILED
+}
+
+enum AntiNukeEventType {
+  CHANNEL_DELETE
+  ROLE_DELETE
+  WEBHOOK_CREATE
+  MEMBER_BAN
+  MEMBER_KICK
+  MASS_ACTION_THRESHOLD
+  HONEYPOT_TRIGGERED
+  FRESH_DISCORD_ACCOUNT
+  JOIN_RAID_BURST
+  SPAM_BURST
+  LOCKDOWN_TOGGLED
+}
+
+// ============================================================
+// GUILD CONFIGURATION, RANKS & ABILITY POOL
+// ============================================================
+
+model GuildConfig {
+  id                          String   @id @default(cuid())
+  guildId                     String   @unique
+  commandPrefix               String   @default("?")
+  founderIds                  String[] @default([])
+  moderatorRoleIds            String[] @default([])
+  verifiedRoleId              String?
+  quarantineRoleId            String?
+
+  // Public & Competitive Channels
+  welcomeChannelId            String?
+  verificationChannelId       String?
+  rulesChannelId              String?
+  searchChannelId             String?
+  resultsChannelId            String?
+  streaksChannelId            String?
+  leaderboardChannelId        String?
+  botCommandsChannelId        String?
+  ticketsChannelId            String?
+  honeypotChannelId           String?
+
+  // Locked Staff Channels
+  staffAlertsChannelId        String?
+  staffAuditLogChannelId      String?
+  staffSecurityAlertsChannelId String?
+  staffModChatChannelId       String?
+
+  // Roblox Verification Gate
+  minRobloxAccountAgeDays     Int      @default(30)
+  blockUnderageRobloxAccounts Boolean  @default(true)
+  relinkCooldownHours         Int      @default(24)
+
+  // Matchmaking, Timers & Penalties
+  confirmTimeoutMinutes       Int      @default(30)
+  leaverPenaltyTotalElo       Int      @default(25)
+  leaverQueueBanMinutes       Int      @default(120)
+  randomAuditPercent          Int      @default(10)
+  requireVideoOnEveryMatch    Boolean  @default(false)
+  allowedVideoHosts           String[] @default(["medal.tv", "youtube.com", "youtu.be"])
+
+  // Streak Configuration
+  streakMilestones            Int[]    @default([3, 5, 7, 10, 15, 20, 25])
+  streakBreakerThreshold      Int      @default(5)
+  drawResetsStreak            Boolean  @default(false)
+
+  // Integrity & Rank-Aware Pair Lock Configuration
+  minMatchDurationSeconds     Int      @default(90)
+  pairFarmingDailyThreshold   Int      @default(3)
+  pairFarmingConsecutiveDays  Int      @default(3)
+  pairFarmingWindowDays       Int      @default(7)
+  pairFarmingWindowMinDays    Int      @default(4)
+  pairLockDurationDays        Int      @default(7)
+  smallPoolActiveThreshold    Int      @default(8)
+  activePlayerWindowDays      Int      @default(14)
+  autoApplyPairLock           Boolean  @default(true)
+
+  // Zero-Trust RBAC, Anti-Raid & Anti-Nuke Watchdog Configuration
+  modMaxPenaltiesPerHour      Int      @default(5)
+  minDiscordAccountAgeDays    Int      @default(7)
+  raidJoinThreshold           Int      @default(6)
+  raidJoinWindowSeconds       Int      @default(15)
+  lockdownActive              Boolean  @default(false)
+  antiNukeEnabled             Boolean  @default(true)
+  antiNukeLockdownEnabled     Boolean  @default(false)
+  antiNukeWindowSeconds       Int      @default(60)
+  antiNukeDeleteThreshold     Int      @default(3)
+  antiNukeBanKickThreshold    Int      @default(3)
+  antiNukeWebhookThreshold    Int      @default(2)
+
+  // Season State
+  currentSeasonNumber         Int      @default(1)
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
+
+  ranks                       EloRankDefinition[]
+  abilities                   AbilityOption[]
+}
+
+model EloRankDefinition {
+  id            String      @id @default(cuid())
+  guildId       String
+  rankNumber    Int
+  code          String
+  name          String
+  minElo        Int
+  maxElo        Int?
+  discordRoleId String?
+  colorHex      String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  guild         GuildConfig @relation(fields: [guildId], references: [guildId], onDelete: Cascade)
+
+  @@unique([guildId, rankNumber])
+  @@unique([guildId, code])
+  @@index([guildId, minElo])
+}
+
+model AbilityOption {
+  id          String      @id @default(cuid())
+  guildId     String
+  code        String
+  name        String
+  isEnabled   Boolean     @default(true)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  guild       GuildConfig @relation(fields: [guildId], references: [guildId], onDelete: Cascade)
+
+  @@unique([guildId, code])
+  @@unique([guildId, name])
+  @@index([guildId, isEnabled])
+}
+
+// ============================================================
+// PLAYERS & ROBLOX VERIFICATION (STRICT 1:1)
+// ============================================================
+
+model PlayerProfile {
+  id                        String    @id @default(cuid())
+  guildId                   String
+  discordId                 String
+
+  // Strict 1:1 Roblox Binding (tokens are NEVER persisted)
+  robloxUserId               String?
+  robloxUsername             String?
+  robloxDisplayName          String?
+  robloxAccountCreatedAt     DateTime?
+  isVerified                 Boolean   @default(false)
+  verifiedAt                 DateTime?
+  underageFlagged            Boolean   @default(false)
+  unlinkedAt                 DateTime?
+  relinkCooldownUntil        DateTime?
+  verificationOverriddenBy   String?
+  verificationOverrideReason String?
+  verificationOverriddenAt   DateTime?
+
+  // Pure Elo Competitive State
+  elo                       Int       @default(1000)
+  peakElo                   Int       @default(1000)
+  currentRankCode           String    @default("RANK_4_IMPROVING")
+  peakRankCode              String    @default("RANK_4_IMPROVING")
+  rankedMatchesPlayed       Int       @default(0)
+  wins                      Int       @default(0)
+  losses                    Int       @default(0)
+  draws                     Int       @default(0)
+
+  // Streaks
+  currentWinStreak          Int       @default(0)
+  bestWinStreak             Int       @default(0)
+  streakStartedAt           DateTime?
+  lastStreakBrokenByDiscordId String?
+  lastMatchAt               DateTime?
+
+  createdAt                 DateTime  @default(now())
+  updatedAt                 DateTime  @updatedAt
+
+  @@unique([guildId, discordId])
+  @@unique([guildId, robloxUserId])
+  @@index([guildId, elo])
+  @@index([guildId, currentWinStreak])
+  @@index([guildId, bestWinStreak])
+  @@index([guildId, lastMatchAt])
+}
+
+model OAuthVerificationState {
+  id                    String                  @id @default(cuid())
+  sessionTokenHash      String                  @unique
+  stateHash             String                  @unique
+  nonceHash             String                  @unique
+  codeVerifierEncrypted String?
+  statePayloadEncrypted String?
+  guildId               String
+  discordId             String
+  status                VerificationStateStatus @default(PENDING)
+  expiresAt             DateTime
+  consumedAt            DateTime?
+  createdAt             DateTime                @default(now())
+
+  @@index([guildId, discordId, status])
+  @@index([expiresAt])
+}
+
+// ============================================================
+// 1v1 MATCHES, DISCONNECT REDOS, PROOFS & ELO LEDGER
+// ============================================================
+
+model Match {
+  id                     String             @id @default(cuid())
+  matchCode              String             @unique
+  guildId                String
+  seasonNumber           Int                @default(1)
+  status                 MatchStatus        @default(OPEN)
+
+  abilityCode            String
+  abilityName            String
+
+  creatorDiscordId       String
+  playerADiscordId       String
+  playerBDiscordId       String?
+
+  playerAEloBefore       Int?
+  playerBEloBefore       Int?
+  playerAEloAfter        Int?
+  playerBEloAfter        Int?
+  playerAEloDelta        Int?
+  playerBEloDelta        Int?
+
+  sameOpponentMultiplier Float              @default(1.0)
+  priorMatches24h        Int                @default(0)
+
+  searchChannelId        String?
+  searchMessageId        String?
+  threadId               String?
+  resultMessageId        String?
+
+  submittedByDiscordId   String?
+  confirmedByDiscordId   String?
+  pointsA                Float?
+  pointsB                Float?
+  winnerDiscordId        String?
+  resultSource           MatchResultSource?
+
+  requiresVideoAudit     Boolean            @default(false)
+  playerAVideoUrl        String?
+  playerBVideoUrl        String?
+
+  playerADisconnectRedos Int                @default(0)
+  playerBDisconnectRedos Int                @default(0)
+  cancelRequestedByA     Boolean            @default(false)
+  cancelRequestedByB     Boolean            @default(false)
+
+  confirmDeadlineAt      DateTime?
+  confirmTimerPaused     Boolean            @default(false)
+
+  startedAt              DateTime?
+  submittedAt            DateTime?
+  completedAt            DateTime?
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+
+  disconnectRedos        MatchDisconnectRedo[]
+  proofs                 MatchProofSubmission[]
+  ledgerEntries          EloLedger[]
+  tickets                Ticket[]
+  integrityFlags         IntegrityFlag[]
+
+  @@index([guildId, status])
+  @@index([guildId, playerADiscordId, completedAt])
+  @@index([guildId, playerBDiscordId, completedAt])
+  @@index([guildId, creatorDiscordId, status])
+}
+
+model MatchDisconnectRedo {
+  id                 String   @id @default(cuid())
+  matchId            String
+  guildId            String
+  claimedByDiscordId String
+  roundNumber        Int
+  videoUrl           String
+  videoUrlNormalized String
+  countedAsForfeit   Boolean  @default(false)
+  createdAt          DateTime @default(now())
+
+  match              Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@index([matchId])
+  @@index([guildId, videoUrlNormalized])
+}
+
+model MatchProofSubmission {
+  id                   String   @id @default(cuid())
+  matchId              String
+  guildId              String
+  submittedByDiscordId String
+  videoUrl             String
+  videoUrlNormalized   String
+  host                 String
+  createdAt            DateTime @default(now())
+
+  match                Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@index([matchId])
+  @@index([guildId, videoUrlNormalized])
+}
+
+model EloLedger {
+  id                 String          @id @default(cuid())
+  idempotencyKey     String          @unique
+  guildId            String
+  seasonNumber       Int             @default(1)
+  discordId          String
+  matchId            String?
+  reason             EloLedgerReason
+  eloBefore          Int
+  delta              Int
+  eloAfter           Int
+  burnedPenaltyDelta Int             @default(0)
+  rankBefore         String
+  rankAfter          String
+  actorDiscordId     String?
+  note               String?
+  createdAt          DateTime        @default(now())
+
+  match              Match?          @relation(fields: [matchId], references: [id], onDelete: SetNull)
+
+  @@index([guildId, discordId, createdAt])
+  @@index([matchId])
+}
+
+// ============================================================
+// PENALTIES, PAIR FARMING HISTORY, PAIR LOCKS, TICKETS & FLAGS
+// ============================================================
+
+model QueueBan {
+  id                 String    @id @default(cuid())
+  guildId            String
+  targetDiscordId    String
+  issuedByDiscordId  String?
+  isSystemAuto       Boolean   @default(false)
+  reason             String
+  matchId            String?
+  expiresAt          DateTime
+  revokedAt          DateTime?
+  revokedByDiscordId String?
+  revokeReason       String?
+  createdAt          DateTime  @default(now())
+
+  @@index([guildId, targetDiscordId, expiresAt])
+  @@index([guildId, revokedAt, expiresAt])
+}
+
+model PairMatchHistory {
+  id                  String   @id @default(cuid())
+  guildId             String
+  playerLowDiscordId  String
+  playerHighDiscordId String
+  utcDate             String
+  matchCount          Int      @default(0)
+  lowWins             Int      @default(0)
+  highWins            Int      @default(0)
+  draws               Int      @default(0)
+  lastMatchAt         DateTime @default(now())
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@unique([guildId, playerLowDiscordId, playerHighDiscordId, utcDate])
+  @@index([guildId, playerLowDiscordId, playerHighDiscordId])
+}
+
+model PairLock {
+  id                  String    @id @default(cuid())
+  guildId             String
+  playerLowDiscordId  String
+  playerHighDiscordId String
+  reason              String
+  isAutoApplied       Boolean   @default(false)
+  issuedByDiscordId   String?
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  revokedByDiscordId  String?
+  revokeReason        String?
+  createdAt           DateTime  @default(now())
+
+  @@index([guildId, playerLowDiscordId, playerHighDiscordId, expiresAt])
+  @@index([guildId, revokedAt, expiresAt])
+}
+
+model Ticket {
+  id                  String         @id @default(cuid())
+  ticketCode          String         @unique
+  guildId             String
+  matchId             String?
+  openerDiscordId     String
+  againstDiscordId    String?
+  category            TicketCategory
+  status              TicketStatus   @default(OPEN)
+  threadId            String?
+  claimedByDiscordId  String?
+  description         String
+  resolutionSummary   String?
+  resolvedByDiscordId String?
+  resolvedAt          DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  match               Match?         @relation(fields: [matchId], references: [id], onDelete: SetNull)
+
+  @@index([guildId, status])
+  @@index([matchId])
+}
+
+model IntegrityFlag {
+  id                  String              @id @default(cuid())
+  guildId             String
+  matchId             String?
+  flagType            IntegrityFlagType
+  severity            IntegritySeverity
+  status              IntegrityFlagStatus @default(OPEN)
+  primaryDiscordId    String
+  secondaryDiscordId  String?
+  summary             String
+  metadataJson        Json
+  reviewedByDiscordId String?
+  reviewedAt          DateTime?
+  createdAt           DateTime            @default(now())
+
+  match               Match?              @relation(fields: [matchId], references: [id], onDelete: SetNull)
+
+  @@index([guildId, status, createdAt])
+  @@index([matchId])
+}
+
+// ============================================================
+// ZERO-TRUST SECURITY AUDIT, ANTI-NUKE & PERSISTENT SCHEDULER
+// ============================================================
+
+model StaffAuditLog {
+  id              String          @id @default(cuid())
+  guildId         String
+  actorDiscordId  String
+  actorRoleLevel  StaffRoleLevel?
+  action          String
+  isPenaltyAction Boolean         @default(false)
+  targetDiscordId String?
+  targetEntityId  String?
+  reason          String
+  allowed         Boolean         @default(true)
+  metadataJson    Json?
+  createdAt       DateTime        @default(now())
+
+  @@index([guildId, actorDiscordId, createdAt])
+  @@index([guildId, actorDiscordId, isPenaltyAction, createdAt])
+  @@index([guildId, action, createdAt])
+}
+
+model SecurityAlertEvent {
+  id                String            @id @default(cuid())
+  guildId           String
+  eventType         AntiNukeEventType
+  executorDiscordId String?
+  targetId          String?
+  details           String
+  countInWindow     Int               @default(1)
+  lockdownTriggered Boolean           @default(false)
+  createdAt         DateTime          @default(now())
+
+  @@index([guildId, eventType, createdAt])
+  @@index([guildId, executorDiscordId, createdAt])
+}
+
+model ScheduledJob {
+  id          String             @id @default(cuid())
+  dedupeKey   String             @unique
+  guildId     String
+  jobType     ScheduledJobType
+  status      ScheduledJobStatus @default(PENDING)
+  runAt       DateTime
+  payloadJson Json
+  attempts    Int                @default(0)
+  maxAttempts Int                @default(5)
+  lastError   String?
+  lockedAt    DateTime?
+  completedAt DateTime?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  @@index([status, runAt])
+  @@index([guildId, jobType, status])
+}
+
+model SeasonSnapshot {
+  id                  String   @id @default(cuid())
+  guildId             String
+  seasonNumber        Int
+  discordId           String
+  finalElo            Int
+  peakElo             Int
+  finalRankCode       String
+  peakRankCode        String
+  rankedMatchesPlayed Int
+  wins                Int
+  losses              Int
+  draws               Int
+  bestWinStreak       Int
+  createdAt           DateTime @default(now())
+
+  @@unique([guildId, seasonNumber, discordId])
+  @@index([guildId, seasonNumber, finalElo])
+}

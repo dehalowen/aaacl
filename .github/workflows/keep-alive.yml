@@ -1,0 +1,23 @@
+name: Keep AACL Bot Alive
+
+on:
+  schedule:
+    # Pings /health every 5 minutes to keep Render Free Web Service awake and Supabase active
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-health:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Render /health endpoint
+        env:
+          RENDER_HEALTH_URL: ${{ secrets.RENDER_HEALTH_URL }}
+        run: |
+          if [ -z "$RENDER_HEALTH_URL" ]; then
+            echo "RENDER_HEALTH_URL secret is not set yet; skipping."
+            exit 0
+          fi
+          curl -fsS --max-time 15 "$RENDER_HEALTH_URL"
+          echo ""
+          echo "Health ping OK"

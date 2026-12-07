@@ -1,0 +1,436 @@
+import type { HybridCommandDefinition } from '../types.js';
+import {
+  buildMatchResultButtons,
+  buildMatchResultEmbed,
+  buildSearchRequestButtons,
+  buildSearchRequestEmbed,
+} from '../../../modules/matches/match-embeds.js';
+import type {
+  MatchJoinedResult,
+  MatchmakingService,
+} from '../../../modules/matches/matchmaking.service.js';
+
+export interface MatchCommandHooks {
+  onMatchJoined?: (
+    joined: MatchJoinedResult,
+    channelId: string,
+  ) => Promise<string | null>;
+}
+
+export function createMatchCommands(
+  matchmakingService: MatchmakingService,
+  hooks: MatchCommandHooks = {},
+): HybridCommandDefinition[] {
+  const createMatchCommand: HybridCommandDefinition = {
+    name: '1vs1-create',
+    aliases: ['1v1', 'play'],
+    description: 'open a new 1v1 match',
+    accessLevel: 'VERIFIED_PLAYER',
+    options: [
+      {
+        name: 'ability',
+        description: 'mirror ability for all 3 rounds',
+        type: 'string',
+        required: true,
+        autocomplete: true,
+      },
+    ],
+    async autocomplete(ctx) {
+      if (ctx.focusedOptionName === 'ability') {
+        return matchmakingService.autocompleteAbilities(
+          ctx.guildId,
+          ctx.focusedValue,
+        );
+      }
+      return [];
+    },
+    async execute(ctx) {
+      const abilityInput = String(ctx.args.ability ?? '');
+      const created = await matchmakingService.createMatchRequest({
+        guildId: ctx.guildId,
+        creatorDiscordId: ctx.actorDiscordId,
+        abilityInput,
+      });
+
+      await ctx.reply({
+        embeds: [
+          buildSearchRequestEmbed({
+            match: created.match,
+            creator: created.creatorStats,
+          }),
+        ],
+        components: buildSearchRequestButtons(created.match.matchCode, false),
+      });
+    },
+  };
+
+  const joinMatchCommand: HybridCommandDefinition = {
+    name: '1vs1-join',
+    aliases: ['join'],
+    description: 'join an open 1v1 match',
+    accessLevel: 'VERIFIED_PLAYER',
+    options: [
+      {
+        name: 'match_id',
+        description: '10-digit match id',
+        type: 'string',
+        required: true,
+      },
+    ],
+    async execute(ctx) {
+      const matchCode = String(ctx.args.match_id ?? '').trim();
+      const joined = await matchmakingService.joinMatch({
+        guildId: ctx.guildId,
+        matchCode,
+        joinerDiscordId: ctx.actorDiscordId,
+      });
+
+      const threadId = hooks.onMatchJoined
+        ? await hooks.onMatchJoined(joined, ctx.channelId)
+        : null;
+
+      await ctx.reply({
+        content: threadId
+          ? `joined match \`${joined.match.matchCode}\` vs <@${joined.match.playerADiscordId}>, head into <#${threadId}>`
+          : `joined match \`${joined.match.matchCode}\` vs <@${joined.match.playerADiscordId}> (ability: **${joined.match.abilityName}**)`,
+      });
+    },
+  };
+
+  const cancelMatchCommand: HybridCommandDefinition = {
+    name: '1vs1-cancel',
+    aliases: ['cancel'],
+    description: 'cancel your open 1v1',
+    accessLevel: 'VERIFIED_PLAYER',
+    options: [
+      {
+        name: 'match_id',
+        description: 'optional 10-digit match id',
+        type: 'string',
+        required: false,
+      },
+    ],
+    async execute(ctx) {
+      const matchCode =
+        typeof ctx.args.match_id === 'string' && ctx.args.match_id.trim().length > 0
+          ? ctx.args.match_id.trim()
+          : undefined;
+      const cancelled = await matchmakingService.leaveOpenMatch({
+        guildId: ctx.guildId,
+        matchCode,
+        actorDiscordId: ctx.actorDiscordId,
+      });
+
+      await ctx.reply({
+        content: `cancelled open match \`${cancelled.matchCode}\``,
+        ephemeral: true,
+      });
+    },
+  };
+
+  const resultsCommand: HybridCommandDefinition = {
+    name: '1vs1-results',
+    aliases: ['results', 'res', 'score'],
+    description: 'post your 1v1 score',
+    accessLevel: 'VERIFIED_PLAYER',
+    options: [
+      {
+        name: 'match_id',
+        description: '10-digit match id',
+        type: 'string',
+        required: true,
+        autocomplete: true,
+      },
+      {
+        name: 'score',
+        description: '3-round score (3-0, 2.5-0.5, 2-1, or 1.5-1.5)',
+        type: 'string',
+        required: true,
+        choices: [
+          { name: '3-0', value: '3-0' },
+          { name: '2.5-0.5', value: '2.5-0.5' },
+          { name: '2-1', value: '2-1' },
+          { name: '1.5-1.5 (Draw)', value: '1.5-1.5' },
+        ],
+      },
+      {
+        name: 'winner',
+        description: 'who won (leave empty for a 1.5-1.5 draw)',
+        type: 'user',
+        required: false,
+      },
+      {
+        name: 'video_url',
+        description: 'optional medal.tv or youtube clip link',
+        type: 'string',
+        required: false,
+      },
+    ],
+    async autocomplete(ctx) {
+      if (ctx.focusedOptionName === 'match_id') {
+        return matchmakingService.autocompleteActiveMatches(
+          ctx.guildId,
+          ctx.actorDiscordId,
+          ctx.focusedValue,
+        );
+      }
+      return [];
+    },
+    async execute(ctx) {
+      const matchCode = String(ctx.args.match_id ?? '').trim();
+      const scoreInput = String(ctx.args.score ?? '').trim();
+      const winnerDiscordId =
+        typeof ctx.args.winner === 'string' && ctx.args.winner.length > 0
+          ? ctx.args.winner
+          : null;
+      const videoUrl =
+        typeof ctx.args.video_url === 'string' && ctx.args.video_url.length > 0
+          ? ctx.args.video_url
+          : null;
+
+      const submitted = await matchmakingService.submitResult({
+        guildId: ctx.guildId,
+        matchCode,
+        submitterDiscordId: ctx.actorDiscordId,
+        scoreInput,
+        winnerDiscordId,
+        videoUrl,
+      });
+
+      if (submitted.frozenUnderReview) {
+        await ctx.reply({
+          content: `match \`${submitted.match.matchCode}\` frozen for review, took under 90s (${submitted.speedDurationSeconds ?? 0}s). keep ur clips ready for a mod`,
+          embeds: [
+            buildMatchResultEmbed({
+              match: submitted.match,
+              playerA: submitted.playerA,
+              playerB: submitted.playerB,
+              deltaA: submitted.previewDeltaA,
+              deltaB: submitted.previewDeltaB,
+              eloAfterA: submitted.previewEloAfterA,
+              eloAfterB: submitted.previewEloAfterB,
+              rankAfterA: submitted.previewRankAfterA,
+              rankAfterB: submitted.previewRankAfterB,
+              state: 'DISPUTED',
+            }),
+          ],
+          components: buildMatchResultButtons(submitted.match.matchCode, true),
+        });
+        return;
+      }
+
+      const unixDeadline = submitted.confirmDeadlineAt
+        ? Math.floor(submitted.confirmDeadlineAt.getTime() / 1000)
+        : Math.floor(Date.now() / 1000);
+
+      await ctx.reply({
+        content: `results posted, waiting on <@${submitted.opponentDiscordId}> to confirm (<t:${unixDeadline}:R>)`,
+        embeds: [
+          buildMatchResultEmbed({
+            match: submitted.match,
+            playerA: submitted.playerA,
+            playerB: submitted.playerB,
+            deltaA: submitted.previewDeltaA,
+            deltaB: submitted.previewDeltaB,
+            eloAfterA: submitted.previewEloAfterA,
+            eloAfterB: submitted.previewEloAfterB,
+            rankAfterA: submitted.previewRankAfterA,
+            rankAfterB: submitted.previewRankAfterB,
+            state: 'PENDING',
+            confirmDeadlineAt: submitted.confirmDeadlineAt,
+            opponentDiscordId: submitted.opponentDiscordId,
+          }),
+        ],
+        components: buildMatchResultButtons(submitted.match.matchCode, false),
+      });
+    },
+  };
+
+  const confirmResultCommand: HybridCommandDefinition = {
+    name: '1vs1-confirm',
+    aliases: ['confirm'],
+    description: 'confirm pending 1v1 score',
+    accessLevel: 'VERIFIED_PLAYER',
+    options: [
+      {
+        name: 'match_id',
+        description: '10-digit match id',
+        type: 'string',
+        required: true,
+        autocomplete: true,
+      },
+      {
+        name: 'video_url',
+        description: 'optional medal.tv or youtube clip (needed if video check triggered)',
+        type: 'string',
+        required: false,
+      },
+    ],
+    async autocomplete(ctx) {
+      if (ctx.focusedOptionName === 'match_id') {
+        return matchmakingService.autocompleteActiveMatches(
+          ctx.guildId,
+          ctx.actorDiscordId,
+          ctx.focusedValue,
+        );
+      }
+      return [];
+    },
+    async execute(ctx) {
+      const matchCode = String(ctx.args.match_id ?? '').trim();
+      const videoUrl =
+        typeof ctx.args.video_url === 'string' && ctx.args.video_url.length > 0
+          ? ctx.args.video_url
+          : null;
+
+      const confirmed = await matchmakingService.confirmResult({
+        guildId: ctx.guildId,
+        matchCode,
+        confirmerDiscordId: ctx.actorDiscordId,
+        videoUrl,
+      });
+
+      await ctx.reply({
+        content: `match \`${confirmed.match.matchCode}\` confirmed and elo updated`,
+        embeds: [
+          buildMatchResultEmbed({
+            match: confirmed.match,
+            playerA: confirmed.playerA,
+            playerB: confirmed.playerB,
+            deltaA: confirmed.eloOutcome.deltaA,
+            deltaB: confirmed.eloOutcome.deltaB,
+            eloAfterA: confirmed.eloOutcome.eloAfterA,
+            eloAfterB: confirmed.eloOutcome.eloAfterB,
+            rankAfterA: confirmed.playerA.rank,
+            rankAfterB: confirmed.playerB.rank,
+            state: 'CONFIRMED',
+          }),
+        ],
+        components: buildMatchResultButtons(confirmed.match.matchCode, true),
+      });
+    },
+  };
+
+  const reportMatchCommand: HybridCommandDefinition = {
+    name: '1vs1-report',
+    description: 'dispute a 1v1 and pause timer',
+    accessLevel: 'VERIFIED_PLAYER',
+    options: [
+      {
+        name: 'match_id',
+        description: '10-digit match id',
+        type: 'string',
+        required: true,
+        autocomplete: true,
+      },
+      {
+        name: 'reason',
+        description: 'short note on what happened',
+        type: 'string',
+        required: false,
+        rest: true,
+      },
+    ],
+    async autocomplete(ctx) {
+      if (ctx.focusedOptionName === 'match_id') {
+        return matchmakingService.autocompleteActiveMatches(
+          ctx.guildId,
+          ctx.actorDiscordId,
+          ctx.focusedValue,
+        );
+      }
+      return [];
+    },
+    async execute(ctx) {
+      const matchCode = String(ctx.args.match_id ?? '').trim();
+      const reason =
+        typeof ctx.args.reason === 'string' ? ctx.args.reason : undefined;
+
+      const reported = await matchmakingService.reportMatch({
+        guildId: ctx.guildId,
+        matchCode,
+        reporterDiscordId: ctx.actorDiscordId,
+        reason,
+      });
+
+      await ctx.reply({
+        content: `match \`${reported.match.matchCode}\` frozen as disputed (30m timer paused, ticket \`${reported.ticket.ticketCode}\` created). keep ur medal/yt clips ready for a mod`,
+      });
+    },
+  };
+
+  const disconnectRedoCommand: HybridCommandDefinition = {
+    name: 'match-disconnect',
+    aliases: ['dc'],
+    description: 'report a disconnect with clip',
+    accessLevel: 'VERIFIED_PLAYER',
+    options: [
+      {
+        name: 'match_id',
+        description: '10-digit match id',
+        type: 'string',
+        required: true,
+        autocomplete: true,
+      },
+      {
+        name: 'round',
+        description: 'round number that disconnected (1, 2, or 3)',
+        type: 'integer',
+        required: true,
+      },
+      {
+        name: 'video_url',
+        description: 'medal.tv or youtube clip showing the disconnect',
+        type: 'string',
+        required: true,
+      },
+    ],
+    async autocomplete(ctx) {
+      if (ctx.focusedOptionName === 'match_id') {
+        return matchmakingService.autocompleteActiveMatches(
+          ctx.guildId,
+          ctx.actorDiscordId,
+          ctx.focusedValue,
+        );
+      }
+      return [];
+    },
+    async execute(ctx) {
+      const matchCode = String(ctx.args.match_id ?? '').trim();
+      const roundNumber = Number(ctx.args.round);
+      const videoUrl = String(ctx.args.video_url ?? '').trim();
+
+      const res = await matchmakingService.claimDisconnectRedo({
+        guildId: ctx.guildId,
+        matchCode,
+        claimedByDiscordId: ctx.actorDiscordId,
+        roundNumber,
+        videoUrl,
+      });
+
+      if (res.triggeredForfeit && res.forfeit) {
+        const banUnix = Math.floor(
+          res.forfeit.queueBan.expiresAt.getTime() / 1000,
+        );
+        await ctx.reply({
+          content: `2nd disconnect by <@${ctx.actorDiscordId}> in match \`${res.match.matchCode}\` -> auto forfeit (0-3) to <@${res.forfeit.winnerDiscordId}>. offender queue banned until <t:${banUnix}:R>`,
+        });
+        return;
+      }
+
+      await ctx.reply({
+        content: `disconnect redo logged for <@${ctx.actorDiscordId}> on **round ${res.roundNumber}** of match \`${res.match.matchCode}\` (1/1 used). replay only round ${res.roundNumber}, earlier rounds stay locked\nproof: ${res.videoUrl}`,
+      });
+    },
+  };
+
+  return [
+    createMatchCommand,
+    joinMatchCommand,
+    cancelMatchCommand,
+    resultsCommand,
+    confirmResultCommand,
+    reportMatchCommand,
+    disconnectRedoCommand,
+  ];
+}

@@ -1,0 +1,730 @@
+import type {
+  AbilityOption,
+  Match,
+  MatchDisconnectRedo,
+  MatchResultSource,
+  PairLock,
+  PrismaClient,
+  QueueBan,
+  Ticket,
+} from '@prisma/client';
+import {
+  canonicalPair,
+  generateTenDigitMatchCode,
+  generateTicketCode,
+} from './match-utils.js';
+
+export interface CreateOpenMatchInput {
+  guildId: string;
+  seasonNumber: number;
+  abilityCode: string;
+  abilityName: string;
+  creatorDiscordId: string;
+  creatorElo: number;
+}
+
+export interface JoinMatchAtomicInput {
+  matchId: string;
+  joinerDiscordId: string;
+  joinerElo: number;
+  priorMatches24h: number;
+  sameOpponentMultiplier: number;
+  now: Date;
+}
+
+export interface SubmitResultAtomicInput {
+  matchId: string;
+  guildId: string;
+  submittedByDiscordId: string;
+  pointsA: number;
+  pointsB: number;
+  winnerDiscordId: string | null;
+  requiresVideoAudit: boolean;
+  submitterIsPlayerA: boolean;
+  videoProof?: {
+    rawUrl: string;
+    normalizedUrl: string;
+    host: string;
+  };
+  confirmDeadlineAt: Date;
+  now: Date;
+}
+
+export interface RecordDisconnectRedoInput {
+  matchId: string;
+  guildId: string;
+  claimedByDiscordId: string;
+  isPlayerA: boolean;
+  roundNumber: number;
+  videoUrl: string;
+  videoUrlNormalized: string;
+}
+
+export interface ForfeitTransitionInput {
+  matchId: string;
+  guildId: string;
+  offenderDiscordId: string;
+  winnerDiscordId: string;
+  pointsA: number;
+  pointsB: number;
+  resultSource: MatchResultSource;
+  queueBanMinutes: number;
+  queueBanReason: string;
+  now: Date;
+}
+
+export interface MatchStore {
+  listEnabledAbilities(guildId: string): Promise<AbilityOption[]>;
+  findAbilityByInput(
+    guildId: string,
+    input: string,
+  ): Promise<AbilityOption | null>;
+  findMatchByCode(guildId: string, matchCode: string): Promise<Match | null>;
+  findMatchById(matchId: string): Promise<Match | null>;
+  findActiveMatchForPlayer(
+    guildId: string,
+    discordId: string,
+  ): Promise<Match | null>;
+  listActiveMatchesForPlayer(
+    guildId: string,
+    discordId: string,
+  ): Promise<Match[]>;
+  findActiveQueueBan(
+    guildId: string,
+    discordId: string,
+    now: Date,
+  ): Promise<QueueBan | null>;
+  findActivePairLock(
+    guildId: string,
+    discordIdA: string,
+    discordIdB: string,
+    now: Date,
+  ): Promise<PairLock | null>;
+  createOpenMatch(input: CreateOpenMatchInput): Promise<Match>;
+  attachSearchMessage(
+    matchId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<Match>;
+  joinOpenMatchAtomically(
+    input: JoinMatchAtomicInput,
+  ): Promise<{ joined: true; match: Match } | { joined: false }>;
+  attachThreadId(matchId: string, threadId: string): Promise<Match>;
+  cancelOpenMatchAtomically(
+    matchId: string,
+    creatorDiscordId: string,
+  ): Promise<{ cancelled: true; match: Match } | { cancelled: false }>;
+  requestMutualCancelTx(
+    matchId: string,
+    discordId: string,
+  ): Promise<{
+    bothAgreed: boolean;
+    match: Match;
+  }>;
+  submitResultAtomically(
+    input: SubmitResultAtomicInput,
+  ): Promise<{ submitted: true; match: Match } | { submitted: false }>;
+  freezeMatchUnderReviewAtomically(
+    input: SubmitResultAtomicInput,
+  ): Promise<{ frozen: true; match: Match } | { frozen: false }>;
+  attachResultMessage(matchId: string, messageId: string): Promise<Match>;
+  saveAdditionalProof(params: {
+    matchId: string;
+    guildId: string;
+    discordId: string;
+    isPlayerA: boolean;
+    videoUrl: string;
+    videoUrlNormalized: string;
+    host: string;
+  }): Promise<Match>;
+  claimConfirmTransition(
+    matchId: string,
+    confirmerDiscordId: string,
+    now: Date,
+  ): Promise<{ claimed: true; match: Match } | { claimed: false }>;
+  updateMatchFinalElo(
+    matchId: string,
+    data: {
+      playerAEloAfter: number;
+      playerBEloAfter: number;
+      playerAEloDelta: number;
+      playerBEloDelta: number;
+    },
+  ): Promise<Match>;
+  freezeMatchAsDisputedTx(params: {
+    matchId: string;
+    guildId: string;
+    reporterDiscordId: string;
+    againstDiscordId: string | null;
+    reason: string;
+    now: Date;
+  }): Promise<{ match: Match; ticket: Ticket }>;
+  claimForfeitAndBanTx(
+    input: ForfeitTransitionInput,
+  ): Promise<{ claimed: true; match: Match; queueBan: QueueBan } | { claimed: false }>;
+  recordDisconnectRedoTx(input: RecordDisconnectRedoInput): Promise<{
+    redo: MatchDisconnectRedo;
+    redoCount: number;
+    triggeredForfeit: boolean;
+    match: Match;
+  }>;
+}
+
+export class PrismaMatchStore implements MatchStore {
+  constructor(private readonly prisma: PrismaClient) {}
+
+  async listEnabledAbilities(guildId: string): Promise<AbilityOption[]> {
+    return this.prisma.abilityOption.findMany({
+      where: { guildId, isEnabled: true },
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  async findAbilityByInput(
+    guildId: string,
+    input: string,
+  ): Promise<AbilityOption | null> {
+    const cleaned = input.trim();
+    if (!cleaned) return null;
+    return this.prisma.abilityOption.findFirst({
+      where: {
+        guildId,
+        isEnabled: true,
+        OR: [
+          { code: { equals: cleaned, mode: 'insensitive' } },
+          { name: { equals: cleaned, mode: 'insensitive' } },
+        ],
+      },
+    });
+  }
+
+  async findMatchByCode(
+    guildId: string,
+    matchCode: string,
+  ): Promise<Match | null> {
+    return this.prisma.match.findFirst({
+      where: { guildId, matchCode: matchCode.trim() },
+    });
+  }
+
+  async findMatchById(matchId: string): Promise<Match | null> {
+    return this.prisma.match.findUnique({ where: { id: matchId } });
+  }
+
+  async findActiveMatchForPlayer(
+    guildId: string,
+    discordId: string,
+  ): Promise<Match | null> {
+    return this.prisma.match.findFirst({
+      where: {
+        guildId,
+        status: { in: ['OPEN', 'IN_PROGRESS', 'PENDING_CONFIRMATION'] },
+        OR: [
+          { playerADiscordId: discordId },
+          { playerBDiscordId: discordId },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async listActiveMatchesForPlayer(
+    guildId: string,
+    discordId: string,
+  ): Promise<Match[]> {
+    return this.prisma.match.findMany({
+      where: {
+        guildId,
+        status: { in: ['IN_PROGRESS', 'PENDING_CONFIRMATION', 'OPEN'] },
+        OR: [
+          { playerADiscordId: discordId },
+          { playerBDiscordId: discordId },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 15,
+    });
+  }
+
+  async findActiveQueueBan(
+    guildId: string,
+    discordId: string,
+    now: Date,
+  ): Promise<QueueBan | null> {
+    return this.prisma.queueBan.findFirst({
+      where: {
+        guildId,
+        targetDiscordId: discordId,
+        revokedAt: null,
+        expiresAt: { gt: now },
+      },
+      orderBy: { expiresAt: 'desc' },
+    });
+  }
+
+  async findActivePairLock(
+    guildId: string,
+    discordIdA: string,
+    discordIdB: string,
+    now: Date,
+  ): Promise<PairLock | null> {
+    const [low, high] = canonicalPair(discordIdA, discordIdB);
+    return this.prisma.pairLock.findFirst({
+      where: {
+        guildId,
+        playerLowDiscordId: low,
+        playerHighDiscordId: high,
+        revokedAt: null,
+        expiresAt: { gt: now },
+      },
+      orderBy: { expiresAt: 'desc' },
+    });
+  }
+
+  async createOpenMatch(input: CreateOpenMatchInput): Promise<Match> {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const matchCode = generateTenDigitMatchCode();
+      try {
+        return await this.prisma.match.create({
+          data: {
+            matchCode,
+            guildId: input.guildId,
+            seasonNumber: input.seasonNumber,
+            status: 'OPEN',
+            abilityCode: input.abilityCode,
+            abilityName: input.abilityName,
+            creatorDiscordId: input.creatorDiscordId,
+            playerADiscordId: input.creatorDiscordId,
+            playerAEloBefore: input.creatorElo,
+          },
+        });
+      } catch (err) {
+        const code = (err as { code?: string }).code;
+        if (code === 'P2002' && attempt < 4) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('Failed to generate unique 10-digit match code');
+  }
+
+  async attachSearchMessage(
+    matchId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<Match> {
+    return this.prisma.match.update({
+      where: { id: matchId },
+      data: { searchChannelId: channelId, searchMessageId: messageId },
+    });
+  }
+
+  async joinOpenMatchAtomically(
+    input: JoinMatchAtomicInput,
+  ): Promise<{ joined: true; match: Match } | { joined: false }> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.match.updateMany({
+        where: {
+          id: input.matchId,
+          status: 'OPEN',
+          playerBDiscordId: null,
+        },
+        data: {
+          status: 'IN_PROGRESS',
+          playerBDiscordId: input.joinerDiscordId,
+          playerBEloBefore: input.joinerElo,
+          priorMatches24h: input.priorMatches24h,
+          sameOpponentMultiplier: input.sameOpponentMultiplier,
+          startedAt: input.now,
+        },
+      });
+
+      if (updated.count !== 1) {
+        return { joined: false };
+      }
+
+      const match = await tx.match.findUniqueOrThrow({
+        where: { id: input.matchId },
+      });
+      return { joined: true, match };
+    });
+  }
+
+  async attachThreadId(matchId: string, threadId: string): Promise<Match> {
+    return this.prisma.match.update({
+      where: { id: matchId },
+      data: { threadId },
+    });
+  }
+
+  async cancelOpenMatchAtomically(
+    matchId: string,
+    creatorDiscordId: string,
+  ): Promise<{ cancelled: true; match: Match } | { cancelled: false }> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.match.updateMany({
+        where: {
+          id: matchId,
+          status: 'OPEN',
+          creatorDiscordId,
+          playerBDiscordId: null,
+        },
+        data: {
+          status: 'CANCELLED',
+          completedAt: new Date(),
+        },
+      });
+
+      if (updated.count !== 1) {
+        return { cancelled: false };
+      }
+
+      const match = await tx.match.findUniqueOrThrow({ where: { id: matchId } });
+      return { cancelled: true, match };
+    });
+  }
+
+  async requestMutualCancelTx(
+    matchId: string,
+    discordId: string,
+  ): Promise<{ bothAgreed: boolean; match: Match }> {
+    return this.prisma.$transaction(async (tx) => {
+      const current = await tx.match.findUniqueOrThrow({
+        where: { id: matchId },
+      });
+
+      const isA = current.playerADiscordId === discordId;
+      const nextA = isA ? true : current.cancelRequestedByA;
+      const nextB = !isA ? true : current.cancelRequestedByB;
+      const bothAgreed = nextA && nextB;
+
+      const updated = await tx.match.update({
+        where: { id: matchId },
+        data: {
+          cancelRequestedByA: nextA,
+          cancelRequestedByB: nextB,
+          ...(bothAgreed
+            ? { status: 'CANCELLED', completedAt: new Date() }
+            : {}),
+        },
+      });
+
+      return { bothAgreed, match: updated };
+    });
+  }
+
+  async submitResultAtomically(
+    input: SubmitResultAtomicInput,
+  ): Promise<{ submitted: true; match: Match } | { submitted: false }> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.match.updateMany({
+        where: {
+          id: input.matchId,
+          status: 'IN_PROGRESS',
+        },
+        data: {
+          status: 'PENDING_CONFIRMATION',
+          submittedByDiscordId: input.submittedByDiscordId,
+          pointsA: input.pointsA,
+          pointsB: input.pointsB,
+          winnerDiscordId: input.winnerDiscordId,
+          requiresVideoAudit: input.requiresVideoAudit,
+          ...(input.videoProof
+            ? input.submitterIsPlayerA
+              ? { playerAVideoUrl: input.videoProof.rawUrl }
+              : { playerBVideoUrl: input.videoProof.rawUrl }
+            : {}),
+          confirmDeadlineAt: input.confirmDeadlineAt,
+          confirmTimerPaused: false,
+          submittedAt: input.now,
+        },
+      });
+
+      if (updated.count !== 1) {
+        return { submitted: false };
+      }
+
+      if (input.videoProof) {
+        await tx.matchProofSubmission.create({
+          data: {
+            matchId: input.matchId,
+            guildId: input.guildId,
+            submittedByDiscordId: input.submittedByDiscordId,
+            videoUrl: input.videoProof.rawUrl,
+            videoUrlNormalized: input.videoProof.normalizedUrl,
+            host: input.videoProof.host,
+          },
+        });
+      }
+
+      const match = await tx.match.findUniqueOrThrow({
+        where: { id: input.matchId },
+      });
+      return { submitted: true, match };
+    });
+  }
+
+  async freezeMatchUnderReviewAtomically(
+    input: SubmitResultAtomicInput,
+  ): Promise<{ frozen: true; match: Match } | { frozen: false }> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.match.updateMany({
+        where: {
+          id: input.matchId,
+          status: 'IN_PROGRESS',
+        },
+        data: {
+          status: 'UNDER_REVIEW',
+          submittedByDiscordId: input.submittedByDiscordId,
+          pointsA: input.pointsA,
+          pointsB: input.pointsB,
+          winnerDiscordId: input.winnerDiscordId,
+          requiresVideoAudit: true,
+          ...(input.videoProof
+            ? input.submitterIsPlayerA
+              ? { playerAVideoUrl: input.videoProof.rawUrl }
+              : { playerBVideoUrl: input.videoProof.rawUrl }
+            : {}),
+          confirmDeadlineAt: null,
+          confirmTimerPaused: true,
+          submittedAt: input.now,
+        },
+      });
+
+      if (updated.count !== 1) {
+        return { frozen: false };
+      }
+
+      if (input.videoProof) {
+        await tx.matchProofSubmission.create({
+          data: {
+            matchId: input.matchId,
+            guildId: input.guildId,
+            submittedByDiscordId: input.submittedByDiscordId,
+            videoUrl: input.videoProof.rawUrl,
+            videoUrlNormalized: input.videoProof.normalizedUrl,
+            host: input.videoProof.host,
+          },
+        });
+      }
+
+      const match = await tx.match.findUniqueOrThrow({
+        where: { id: input.matchId },
+      });
+      return { frozen: true, match };
+    });
+  }
+
+  async attachResultMessage(matchId: string, messageId: string): Promise<Match> {
+    return this.prisma.match.update({
+      where: { id: matchId },
+      data: { resultMessageId: messageId },
+    });
+  }
+
+  async saveAdditionalProof(params: {
+    matchId: string;
+    guildId: string;
+    discordId: string;
+    isPlayerA: boolean;
+    videoUrl: string;
+    videoUrlNormalized: string;
+    host: string;
+  }): Promise<Match> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.matchProofSubmission.create({
+        data: {
+          matchId: params.matchId,
+          guildId: params.guildId,
+          submittedByDiscordId: params.discordId,
+          videoUrl: params.videoUrl,
+          videoUrlNormalized: params.videoUrlNormalized,
+          host: params.host,
+        },
+      });
+
+      return tx.match.update({
+        where: { id: params.matchId },
+        data: params.isPlayerA
+          ? { playerAVideoUrl: params.videoUrl }
+          : { playerBVideoUrl: params.videoUrl },
+      });
+    });
+  }
+
+  async claimConfirmTransition(
+    matchId: string,
+    confirmerDiscordId: string,
+    now: Date,
+  ): Promise<{ claimed: true; match: Match } | { claimed: false }> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.match.updateMany({
+        where: {
+          id: matchId,
+          status: 'PENDING_CONFIRMATION',
+        },
+        data: {
+          status: 'COMPLETED',
+          confirmedByDiscordId: confirmerDiscordId,
+          resultSource: 'PLAYER_CONFIRMED',
+          completedAt: now,
+        },
+      });
+
+      if (updated.count !== 1) {
+        return { claimed: false };
+      }
+
+      const match = await tx.match.findUniqueOrThrow({ where: { id: matchId } });
+      return { claimed: true, match };
+    });
+  }
+
+  async updateMatchFinalElo(
+    matchId: string,
+    data: {
+      playerAEloAfter: number;
+      playerBEloAfter: number;
+      playerAEloDelta: number;
+      playerBEloDelta: number;
+    },
+  ): Promise<Match> {
+    return this.prisma.match.update({
+      where: { id: matchId },
+      data,
+    });
+  }
+
+  async freezeMatchAsDisputedTx(params: {
+    matchId: string;
+    guildId: string;
+    reporterDiscordId: string;
+    againstDiscordId: string | null;
+    reason: string;
+    now: Date;
+  }): Promise<{ match: Match; ticket: Ticket }> {
+    return this.prisma.$transaction(async (tx) => {
+      const match = await tx.match.update({
+        where: { id: params.matchId },
+        data: {
+          status: 'DISPUTED',
+          confirmTimerPaused: true,
+        },
+      });
+
+      const existingTicket = await tx.ticket.findFirst({
+        where: {
+          matchId: params.matchId,
+          status: { in: ['OPEN', 'CLAIMED'] },
+        },
+      });
+
+      if (existingTicket) {
+        return { match, ticket: existingTicket };
+      }
+
+      const ticket = await tx.ticket.create({
+        data: {
+          ticketCode: generateTicketCode(),
+          guildId: params.guildId,
+          matchId: params.matchId,
+          openerDiscordId: params.reporterDiscordId,
+          againstDiscordId: params.againstDiscordId,
+          category: 'MATCH_DISPUTE',
+          status: 'OPEN',
+          description: params.reason,
+        },
+      });
+
+      return { match, ticket };
+    });
+  }
+
+  async claimForfeitAndBanTx(
+    input: ForfeitTransitionInput,
+  ): Promise<{ claimed: true; match: Match; queueBan: QueueBan } | { claimed: false }> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.match.updateMany({
+        where: {
+          id: input.matchId,
+          status: { in: ['IN_PROGRESS', 'PENDING_CONFIRMATION'] },
+        },
+        data: {
+          status: 'FORFEITED',
+          pointsA: input.pointsA,
+          pointsB: input.pointsB,
+          winnerDiscordId: input.winnerDiscordId,
+          resultSource: input.resultSource,
+          confirmTimerPaused: false,
+          completedAt: input.now,
+        },
+      });
+
+      if (updated.count !== 1) {
+        return { claimed: false };
+      }
+
+      const expiresAt = new Date(
+        input.now.getTime() + input.queueBanMinutes * 60_000,
+      );
+
+      const queueBan = await tx.queueBan.create({
+        data: {
+          guildId: input.guildId,
+          targetDiscordId: input.offenderDiscordId,
+          issuedByDiscordId: null,
+          isSystemAuto: true,
+          reason: input.queueBanReason,
+          matchId: input.matchId,
+          expiresAt,
+        },
+      });
+
+      const match = await tx.match.findUniqueOrThrow({
+        where: { id: input.matchId },
+      });
+
+      return { claimed: true, match, queueBan };
+    });
+  }
+
+  async recordDisconnectRedoTx(input: RecordDisconnectRedoInput): Promise<{
+    redo: MatchDisconnectRedo;
+    redoCount: number;
+    triggeredForfeit: boolean;
+    match: Match;
+  }> {
+    return this.prisma.$transaction(async (tx) => {
+      const current = await tx.match.findUniqueOrThrow({
+        where: { id: input.matchId },
+      });
+
+      const nextCount = input.isPlayerA
+        ? current.playerADisconnectRedos + 1
+        : current.playerBDisconnectRedos + 1;
+      const triggeredForfeit = nextCount >= 2;
+
+      const match = await tx.match.update({
+        where: { id: input.matchId },
+        data: input.isPlayerA
+          ? { playerADisconnectRedos: nextCount }
+          : { playerBDisconnectRedos: nextCount },
+      });
+
+      const redo = await tx.matchDisconnectRedo.create({
+        data: {
+          matchId: input.matchId,
+          guildId: input.guildId,
+          claimedByDiscordId: input.claimedByDiscordId,
+          roundNumber: input.roundNumber,
+          videoUrl: input.videoUrl,
+          videoUrlNormalized: input.videoUrlNormalized,
+          countedAsForfeit: triggeredForfeit,
+        },
+      });
+
+      return { redo, redoCount: nextCount, triggeredForfeit, match };
+    });
+  }
+}

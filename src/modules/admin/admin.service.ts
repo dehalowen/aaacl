@@ -1,0 +1,958 @@
+import type { AbilityOption, GuildConfig, Prisma } from '@prisma/client';
+import { NotFoundError, ValidationError } from '../../shared/errors.js';
+import type { StaffAuditService } from '../security/audit.service.js';
+import type {
+  ActorIdentity,
+  RbacGuildPolicy,
+  RbacService,
+} from '../security/rbac.service.js';
+import {
+  resolveRankForElo,
+  type RankSyncService,
+  type RankTierDefinition,
+} from '../elo/rank-sync.service.js';
+import type {
+  AdminStore,
+  SeasonRolloverPlayerMutation,
+} from './admin.store.js';
+
+export interface StaffSetupChannelSpec {
+  key: keyof Pick<
+    GuildConfig,
+    | 'welcomeChannelId'
+    | 'verificationChannelId'
+    | 'rulesChannelId'
+    | 'searchChannelId'
+    | 'resultsChannelId'
+    | 'streaksChannelId'
+    | 'leaderboardChannelId'
+    | 'botCommandsChannelId'
+    | 'ticketsChannelId'
+    | 'honeypotChannelId'
+    | 'staffAlertsChannelId'
+    | 'staffAuditLogChannelId'
+    | 'staffSecurityAlertsChannelId'
+    | 'staffModChatChannelId'
+  >;
+  name: string;
+  visibility: 'PUBLIC' | 'VERIFIED_ONLY' | 'LOCKED_STAFF' | 'HONEYPOT';
+  topic: string;
+}
+
+export const AACL_CHANNEL_SPECS: readonly StaffSetupChannelSpec[] = [
+  {
+    key: 'welcomeChannelId',
+    name: 'welcome',
+    visibility: 'PUBLIC',
+    topic: 'welcome to aacl, verify ur roblox account to start playing',
+  },
+  {
+    key: 'verificationChannelId',
+    name: 'verification',
+    visibility: 'PUBLIC',
+    topic: 'run /verify to link ur roblox account 1:1',
+  },
+  {
+    key: 'rulesChannelId',
+    name: 'rules',
+    visibility: 'PUBLIC',
+    topic: 'aacl 3-round 1v1 rules, elo formula, recording and disconnect rules',
+  },
+  {
+    key: 'searchChannelId',
+    name: '1vs1-search',
+    visibility: 'VERIFIED_ONLY',
+    topic: 'post or join 1v1 matches with /1vs1-create (verified players only)',
+  },
+  {
+    key: 'resultsChannelId',
+    name: 'match-results',
+    visibility: 'VERIFIED_ONLY',
+    topic: 'submit and confirm 3-round results with /1vs1-results',
+  },
+  {
+    key: 'streaksChannelId',
+    name: 'streaks',
+    visibility: 'PUBLIC',
+    topic: 'live win streak milestones and streak breaker announcements',
+  },
+  {
+    key: 'leaderboardChannelId',
+    name: 'leaderboards',
+    visibility: 'PUBLIC',
+    topic: 'top aacl elo rankings',
+  },
+  {
+    key: 'botCommandsChannelId',
+    name: 'bot-commands',
+    visibility: 'PUBLIC',
+    topic: 'check /elo, /ranks, /profile, /streaks, /leaderboard',
+  },
+  {
+    key: 'ticketsChannelId',
+    name: 'tickets',
+    visibility: 'PUBLIC',
+    topic: 'open dispute or report tickets with /ticket-create',
+  },
+  {
+    key: 'honeypotChannelId',
+    name: 'do-not-type',
+    visibility: 'HONEYPOT',
+    topic: 'do not type here, anti-raid trap for spam bots',
+  },
+  {
+    key: 'staffAlertsChannelId',
+    name: 'staff-alerts',
+    visibility: 'LOCKED_STAFF',
+    topic: 'anti-abuse alerts (speed anomaly, pair farming, win-trading, duplicate clips)',
+  },
+  {
+    key: 'staffAuditLogChannelId',
+    name: 'staff-audit-log',
+    visibility: 'LOCKED_STAFF',
+    topic: 'immutable audit trail of every staff action and blocked attempt',
+  },
+  {
+    key: 'staffSecurityAlertsChannelId',
+    name: 'staff-security-alerts',
+    visibility: 'LOCKED_STAFF',
+    topic: 'anti-nuke watchdog and underage/conflict security alerts',
+  },
+  {
+    key: 'staffModChatChannelId',
+    name: 'staff-mod-chat',
+    visibility: 'LOCKED_STAFF',
+    topic: 'private staff coordination channel',
+  },
+] as const;
+
+export interface GuildProvisioningAdapter {
+  findChannelByName(
+    guildId: string,
+    name: string,
+  ): Promise<{ id: string; name: string } | null>;
+  createTextChannel(params: {
+    guildId: string;
+    name: string;
+    topic: string;
+    visibility: 'PUBLIC' | 'VERIFIED_ONLY' | 'LOCKED_STAFF' | 'HONEYPOT';
+    verifiedRoleId: string | null;
+    moderatorRoleIds: readonly string[];
+    founderIds: readonly string[];
+  }): Promise<{ id: string; name: string }>;
+  findRoleByName(
+    guildId: string,
+    name: string,
+  ): Promise<{ id: string; name: string } | null>;
+  createRankRole(params: {
+    guildId: string;
+    name: string;
+    colorHex: string | null;
+  }): Promise<{ id: string; name: string }>;
+}
+
+export interface StaffSetupActionItem {
+  kind: 'CHANNEL' | 'RANK_ROLE' | 'SYSTEM_ROLE';
+  name: string;
+  action: 'WOULD_CREATE' | 'WOULD_BIND' | 'CREATED' | 'BOUND' | 'ALREADY_BOUND';
+  id?: string;
+}
+
+export interface StaffSetupResult {
+  dryRun: boolean;
+  items: StaffSetupActionItem[];
+}
+
+export interface SeasonRolloverPreviewRow {
+  discordId: string;
+  robloxUsername: string | null;
+  oldElo: number;
+  newElo: number;
+  delta: number;
+  peakEloPreserved: number;
+}
+
+export interface SeasonRolloverResult {
+  dryRun: boolean;
+  closingSeasonNumber: number;
+  nextSeasonNumber: number;
+  seasonName: string;
+  totalPlayersAffected: number;
+  topPreview: SeasonRolloverPreviewRow[];
+  snapshotsCreated: number;
+  rolesSynced: number;
+}
+
+/**
+ * Pure soft-reset formula: newElo = Math.max(0, Math.round(1000 + 0.5 * (oldElo - 1000)))
+ */
+export function computeSeasonSoftResetElo(oldElo: number): number {
+  return Math.max(0, Math.round(1000 + 0.5 * (oldElo - 1000)));
+}
+
+function buildRbacPolicy(config: GuildConfig): RbacGuildPolicy {
+  return {
+    guildId: config.guildId,
+    founderIds: config.founderIds,
+    moderatorRoleIds: config.moderatorRoleIds,
+    modMaxPenaltiesPerHour: config.modMaxPenaltiesPerHour,
+  };
+}
+
+export class AdminService {
+  constructor(
+    private readonly store: AdminStore,
+    private readonly rankSyncService: RankSyncService,
+    private readonly rbacService: RbacService,
+    private readonly auditService: StaffAuditService,
+    private readonly provisioning?: GuildProvisioningAdapter,
+  ) {}
+
+  async getPublicGuildConfig(guildId: string): Promise<GuildConfig> {
+    return this.store.getGuildConfig(guildId);
+  }
+
+  async runStaffSetup(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    dryRun?: boolean;
+    setupRankRoles?: boolean;
+  }): Promise<StaffSetupResult> {
+    const dryRun = params.dryRun ?? true; // Default strictly dry_run: true
+    const setupRankRoles = params.setupRankRoles ?? false;
+
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'staff-setup',
+    );
+
+    if (!this.provisioning) {
+      throw new ValidationError(
+        'discord client isnt connected, cant inspect guild channels right now',
+      );
+    }
+
+    const items: StaffSetupActionItem[] = [];
+    const configPatch: Prisma.GuildConfigUpdateInput = {};
+
+    for (const spec of AACL_CHANNEL_SPECS) {
+      const currentBoundId = config[spec.key];
+      if (currentBoundId) {
+        items.push({
+          kind: 'CHANNEL',
+          name: `#${spec.name}`,
+          action: 'ALREADY_BOUND',
+          id: currentBoundId,
+        });
+        continue;
+      }
+
+      const existing = await this.provisioning.findChannelByName(
+        params.guildId,
+        spec.name,
+      );
+
+      if (existing) {
+        if (dryRun) {
+          items.push({
+            kind: 'CHANNEL',
+            name: `#${spec.name}`,
+            action: 'WOULD_BIND',
+            id: existing.id,
+          });
+        } else {
+          configPatch[spec.key] = existing.id;
+          items.push({
+            kind: 'CHANNEL',
+            name: `#${spec.name}`,
+            action: 'BOUND',
+            id: existing.id,
+          });
+        }
+      } else {
+        if (dryRun) {
+          items.push({
+            kind: 'CHANNEL',
+            name: `#${spec.name}`,
+            action: 'WOULD_CREATE',
+          });
+        } else {
+          const created = await this.provisioning.createTextChannel({
+            guildId: params.guildId,
+            name: spec.name,
+            topic: spec.topic,
+            visibility: spec.visibility,
+            verifiedRoleId: config.verifiedRoleId,
+            moderatorRoleIds: config.moderatorRoleIds,
+            founderIds: config.founderIds,
+          });
+          configPatch[spec.key] = created.id;
+          items.push({
+            kind: 'CHANNEL',
+            name: `#${spec.name}`,
+            action: 'CREATED',
+            id: created.id,
+          });
+        }
+      }
+    }
+
+    // Bind or create Quarantined role (zero destructive perms)
+    if (config.quarantineRoleId) {
+      items.push({
+        kind: 'SYSTEM_ROLE',
+        name: 'Quarantined',
+        action: 'ALREADY_BOUND',
+        id: config.quarantineRoleId,
+      });
+    } else {
+      const existingQuarantine = await this.provisioning.findRoleByName(
+        params.guildId,
+        'Quarantined',
+      );
+      if (existingQuarantine) {
+        if (dryRun) {
+          items.push({
+            kind: 'SYSTEM_ROLE',
+            name: 'Quarantined',
+            action: 'WOULD_BIND',
+            id: existingQuarantine.id,
+          });
+        } else {
+          configPatch.quarantineRoleId = existingQuarantine.id;
+          items.push({
+            kind: 'SYSTEM_ROLE',
+            name: 'Quarantined',
+            action: 'BOUND',
+            id: existingQuarantine.id,
+          });
+        }
+      } else if (dryRun) {
+        items.push({
+          kind: 'SYSTEM_ROLE',
+          name: 'Quarantined',
+          action: 'WOULD_CREATE',
+        });
+      } else {
+        const createdQ = await this.provisioning.createRankRole({
+          guildId: params.guildId,
+          name: 'Quarantined',
+          colorHex: '#607D8B',
+        });
+        configPatch.quarantineRoleId = createdQ.id;
+        items.push({
+          kind: 'SYSTEM_ROLE',
+          name: 'Quarantined',
+          action: 'CREATED',
+          id: createdQ.id,
+        });
+      }
+    }
+
+    if (!dryRun && Object.keys(configPatch).length > 0) {
+      await this.store.updateGuildConfig(params.guildId, configPatch);
+    }
+
+    if (setupRankRoles) {
+      const ranks = await this.store.listRanks(params.guildId);
+      for (const rank of ranks) {
+        if (rank.discordRoleId) {
+          items.push({
+            kind: 'RANK_ROLE',
+            name: rank.name,
+            action: 'ALREADY_BOUND',
+            id: rank.discordRoleId,
+          });
+          continue;
+        }
+
+        const existingRole = await this.provisioning.findRoleByName(
+          params.guildId,
+          rank.name,
+        );
+        if (existingRole) {
+          if (dryRun) {
+            items.push({
+              kind: 'RANK_ROLE',
+              name: rank.name,
+              action: 'WOULD_BIND',
+              id: existingRole.id,
+            });
+          } else {
+            await this.store.updateRank(params.guildId, rank.rankNumber, {
+              discordRoleId: existingRole.id,
+            });
+            items.push({
+              kind: 'RANK_ROLE',
+              name: rank.name,
+              action: 'BOUND',
+              id: existingRole.id,
+            });
+          }
+        } else {
+          if (dryRun) {
+            items.push({
+              kind: 'RANK_ROLE',
+              name: rank.name,
+              action: 'WOULD_CREATE',
+            });
+          } else {
+            const createdRole = await this.provisioning.createRankRole({
+              guildId: params.guildId,
+              name: rank.name,
+              colorHex: rank.colorHex,
+            });
+            await this.store.updateRank(params.guildId, rank.rankNumber, {
+              discordRoleId: createdRole.id,
+            });
+            items.push({
+              kind: 'RANK_ROLE',
+              name: rank.name,
+              action: 'CREATED',
+              id: createdRole.id,
+            });
+          }
+        }
+      }
+    }
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: 'FOUNDER',
+      action: dryRun ? 'staff-setup:dry_run' : 'staff-setup:apply',
+      reason: dryRun
+        ? 'Founder ran staff-setup dry-run preview'
+        : 'Founder executed staff-setup channel/role provisioning',
+      allowed: true,
+      metadata: {
+        dryRun,
+        setupRankRoles,
+        totalItems: items.length,
+      },
+    });
+
+    return { dryRun, items };
+  }
+
+  async viewGuildConfig(params: {
+    guildId: string;
+    actor: ActorIdentity;
+  }): Promise<GuildConfig> {
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'guild-config:view',
+    );
+    return config;
+  }
+
+  async setGuildConfigValue(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    key: string;
+    value: string;
+  }): Promise<{ config: GuildConfig; normalizedKey: string; parsedValue: unknown }> {
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'guild-config:set',
+    );
+
+    const rawKey = params.key.trim();
+    const rawVal = params.value.trim();
+
+    const intFieldMap: Record<
+      string,
+      { dbKey: keyof Prisma.GuildConfigUpdateInput; min: number; max: number }
+    > = {
+      minRobloxAccountAgeDays: { dbKey: 'minRobloxAccountAgeDays', min: 0, max: 3650 },
+      confirmTimeoutMinutes: { dbKey: 'confirmTimeoutMinutes', min: 5, max: 1440 },
+      leaverPenaltyMinElo: { dbKey: 'leaverPenaltyTotalElo', min: 0, max: 500 },
+      leaverPenaltyTotalElo: { dbKey: 'leaverPenaltyTotalElo', min: 0, max: 500 },
+      leaverQueueBanMinutes: { dbKey: 'leaverQueueBanMinutes', min: 0, max: 43200 },
+      minMatchDurationSeconds: { dbKey: 'minMatchDurationSeconds', min: 0, max: 3600 },
+      randomAuditPercent: { dbKey: 'randomAuditPercent', min: 0, max: 100 },
+      smallPoolActiveThreshold: { dbKey: 'smallPoolActiveThreshold', min: 0, max: 500 },
+      streakBreakerThreshold: { dbKey: 'streakBreakerThreshold', min: 2, max: 100 },
+      modMaxPenaltiesPerHour: { dbKey: 'modMaxPenaltiesPerHour', min: 1, max: 100 },
+      relinkCooldownHours: { dbKey: 'relinkCooldownHours', min: 0, max: 720 },
+      minDiscordAccountAgeDays: { dbKey: 'minDiscordAccountAgeDays', min: 0, max: 365 },
+      raidJoinThreshold: { dbKey: 'raidJoinThreshold', min: 2, max: 100 },
+      raidJoinWindowSeconds: { dbKey: 'raidJoinWindowSeconds', min: 3, max: 300 },
+    };
+
+    const boolFieldMap: Record<string, keyof Prisma.GuildConfigUpdateInput> = {
+      requireVideoOnEveryMatch: 'requireVideoOnEveryMatch',
+      autoApplyWeeklyPairLock: 'autoApplyPairLock',
+      autoApplyPairLock: 'autoApplyPairLock',
+      drawResetsStreak: 'drawResetsStreak',
+      blockUnderageRobloxAccounts: 'blockUnderageRobloxAccounts',
+      antiNukeEnabled: 'antiNukeEnabled',
+      antiNukeLockdownEnabled: 'antiNukeLockdownEnabled',
+    };
+
+    const stringFieldSet = new Set<string>([
+      'commandPrefix',
+      'verifiedRoleId',
+      'quarantineRoleId',
+      'welcomeChannelId',
+      'verificationChannelId',
+      'rulesChannelId',
+      'searchChannelId',
+      'resultsChannelId',
+      'streaksChannelId',
+      'leaderboardChannelId',
+      'botCommandsChannelId',
+      'ticketsChannelId',
+      'honeypotChannelId',
+      'staffAlertsChannelId',
+      'staffAuditLogChannelId',
+      'staffSecurityAlertsChannelId',
+      'staffModChatChannelId',
+    ]);
+
+    const patch: Record<string, unknown> = {};
+    let parsedValue: unknown;
+
+    if (rawKey in intFieldMap) {
+      const spec = intFieldMap[rawKey]!;
+      const num = Number(rawVal);
+      if (!Number.isInteger(num) || num < spec.min || num > spec.max) {
+        throw new ValidationError(
+          `${rawKey} needs a whole number between ${spec.min} and ${spec.max}`,
+        );
+      }
+      patch[spec.dbKey] = num;
+      parsedValue = num;
+    } else if (rawKey in boolFieldMap) {
+      const dbKey = boolFieldMap[rawKey]!;
+      const lower = rawVal.toLowerCase();
+      if (!['true', 'false', '1', '0', 'yes', 'no'].includes(lower)) {
+        throw new ValidationError(`${rawKey} has to be true or false`);
+      }
+      const boolVal = ['true', '1', 'yes'].includes(lower);
+      patch[dbKey] = boolVal;
+      parsedValue = boolVal;
+    } else if (stringFieldSet.has(rawKey)) {
+      if (rawKey === 'commandPrefix' && (rawVal.length < 1 || rawVal.length > 3)) {
+        throw new ValidationError('prefix has to be 1-3 chars');
+      }
+      const normalizedVal =
+        rawVal.toLowerCase() === 'none' || rawVal.toLowerCase() === 'null'
+          ? null
+          : rawVal.replace(/^<[#@]&?(\d+)>$/, '$1');
+      patch[rawKey] = normalizedVal;
+      parsedValue = normalizedVal;
+    } else if (rawKey === 'moderatorRoleIds' || rawKey === 'founderIds') {
+      const ids = rawVal
+        .split(',')
+        .map((s) => s.trim().replace(/^<@&?(\d+)>$/, '$1'))
+        .filter((s) => /^\d{17,22}$/.test(s));
+      if (rawKey === 'founderIds' && ids.length === 0) {
+        throw new ValidationError('founderIds cant be empty');
+      }
+      patch[rawKey] = Array.from(new Set(ids));
+      parsedValue = patch[rawKey];
+    } else {
+      throw new ValidationError(`unknown config key "${rawKey}"`);
+    }
+
+    const updated = await this.store.updateGuildConfig(
+      params.guildId,
+      patch as Prisma.GuildConfigUpdateInput,
+    );
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: 'FOUNDER',
+      action: 'guild-config:set',
+      reason: `Updated guild config ${rawKey} = ${String(parsedValue)}`,
+      allowed: true,
+      metadata: { key: rawKey, value: parsedValue },
+    });
+
+    return { config: updated, normalizedKey: rawKey, parsedValue };
+  }
+
+  async listRanks(params: {
+    guildId: string;
+    actor: ActorIdentity;
+  }): Promise<RankTierDefinition[]> {
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'rank-config:list',
+    );
+    return this.store.listRanks(params.guildId);
+  }
+
+  async updateRankTier(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    rankNumber: number;
+    name?: string;
+    minElo?: number;
+    maxElo?: number | null;
+    discordRoleId?: string | null;
+  }): Promise<RankTierDefinition> {
+    if (
+      !Number.isInteger(params.rankNumber) ||
+      params.rankNumber < 1 ||
+      params.rankNumber > 10
+    ) {
+      throw new ValidationError('rank_number has to be 1 to 10');
+    }
+
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'rank-config:set',
+    );
+
+    const cleanedRoleId =
+      params.discordRoleId === undefined
+        ? undefined
+        : params.discordRoleId === null ||
+            params.discordRoleId.toLowerCase() === 'none'
+          ? null
+          : params.discordRoleId.replace(/^<@&(\d+)>$/, '$1');
+
+    const updated = await this.store.updateRank(params.guildId, params.rankNumber, {
+      name: params.name?.trim(),
+      minElo: params.minElo,
+      maxElo: params.maxElo,
+      discordRoleId: cleanedRoleId,
+    });
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: 'FOUNDER',
+      action: 'rank-config:set',
+      targetEntityId: updated.code,
+      reason: `Updated Rank ${params.rankNumber} (${updated.name})`,
+      allowed: true,
+      metadata: { ...updated },
+    });
+
+    return updated;
+  }
+
+  async syncAllRankRoles(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    dryRun?: boolean;
+  }): Promise<{ dryRun: boolean; totalPlayers: number; syncedCount: number }> {
+    const dryRun = params.dryRun ?? true;
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'rank-config:sync-all',
+    );
+
+    const [ranks, players] = await Promise.all([
+      this.store.listRanks(params.guildId),
+      this.store.listVerifiedPlayers(params.guildId),
+    ]);
+
+    let syncedCount = 0;
+    if (!dryRun) {
+      for (const p of players) {
+        await this.rankSyncService.syncPlayerRankRole({
+          guildId: params.guildId,
+          discordId: p.discordId,
+          previousElo: p.elo,
+          newElo: p.elo,
+          ranks,
+        });
+        syncedCount += 1;
+      }
+    }
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: 'FOUNDER',
+      action: dryRun ? 'rank-config:sync-all:dry_run' : 'rank-config:sync-all',
+      reason: dryRun
+        ? `Previewed rank sync for ${players.length} players`
+        : `Synced rank roles for ${syncedCount} players`,
+      allowed: true,
+    });
+
+    return { dryRun, totalPlayers: players.length, syncedCount };
+  }
+
+  async listAbilities(params: {
+    guildId: string;
+    actor: ActorIdentity;
+  }): Promise<AbilityOption[]> {
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'ability-config:list',
+    );
+    return this.store.listAbilities(params.guildId);
+  }
+
+  async addAbility(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    name: string;
+  }): Promise<AbilityOption> {
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'ability-config:add',
+    );
+
+    const trimmed = params.name.trim();
+    if (trimmed.length < 2 || trimmed.length > 40) {
+      throw new ValidationError('ability name has to be 2-40 chars');
+    }
+
+    const code = trimmed
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+
+    const saved = await this.store.addAbility(params.guildId, code, trimmed);
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: 'FOUNDER',
+      action: 'ability-config:add',
+      targetEntityId: saved.code,
+      reason: `Added ability ${saved.name} (${saved.code})`,
+      allowed: true,
+    });
+
+    return saved;
+  }
+
+  async removeAbility(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    ability: string;
+  }): Promise<void> {
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'ability-config:remove',
+    );
+
+    const removed = await this.store.removeAbility(params.guildId, params.ability);
+    if (!removed) {
+      throw new NotFoundError(
+        `couldnt find ability "${params.ability}"`,
+        'ABILITY_NOT_FOUND',
+      );
+    }
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: 'FOUNDER',
+      action: 'ability-config:remove',
+      targetEntityId: params.ability,
+      reason: `Removed ability ${params.ability}`,
+      allowed: true,
+    });
+  }
+
+  async toggleAbility(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    ability: string;
+    enabled: boolean;
+  }): Promise<AbilityOption> {
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'ability-config:toggle',
+    );
+
+    const updated = await this.store.toggleAbility(
+      params.guildId,
+      params.ability,
+      params.enabled,
+    );
+    if (!updated) {
+      throw new NotFoundError(
+        `couldnt find ability "${params.ability}"`,
+        'ABILITY_NOT_FOUND',
+      );
+    }
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: 'FOUNDER',
+      action: 'ability-config:toggle',
+      targetEntityId: updated.code,
+      reason: `Set ability ${updated.name} enabled=${params.enabled}`,
+      allowed: true,
+    });
+
+    return updated;
+  }
+
+  async executeSeasonRollover(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    dryRun?: boolean;
+    seasonName?: string;
+    reason?: string;
+  }): Promise<SeasonRolloverResult> {
+    const dryRun = params.dryRun ?? true;
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'season-rollover',
+    );
+
+    const closingSeasonNumber = config.currentSeasonNumber;
+    const nextSeasonNumber = closingSeasonNumber + 1;
+    const seasonName =
+      params.seasonName?.trim() || `Season ${nextSeasonNumber}`;
+
+    if (!dryRun) {
+      if (!params.seasonName || params.seasonName.trim().length < 2) {
+        throw new ValidationError('provide a season_name to run rollover');
+      }
+      this.rbacService.assertMandatoryReason(params.reason ?? '');
+    }
+
+    const [players, ranks] = await Promise.all([
+      this.store.listVerifiedPlayers(params.guildId),
+      this.store.listRanks(params.guildId),
+    ]);
+
+    const mutations: SeasonRolloverPlayerMutation[] = players.map((p) => {
+      const eloAfter = computeSeasonSoftResetElo(p.elo);
+      const rankBefore = resolveRankForElo(p.elo, ranks);
+      const rankAfter = resolveRankForElo(eloAfter, ranks);
+      return {
+        discordId: p.discordId,
+        eloBefore: p.elo,
+        eloAfter,
+        delta: eloAfter - p.elo,
+        rankBeforeCode: rankBefore.code,
+        rankAfterCode: rankAfter.code,
+        peakElo: p.peakElo,
+        peakRankCode: p.peakRankCode,
+        rankedMatchesPlayed: p.rankedMatchesPlayed,
+        wins: p.wins,
+        losses: p.losses,
+        draws: p.draws,
+        bestWinStreak: p.bestWinStreak,
+      };
+    });
+
+    const topPreview: SeasonRolloverPreviewRow[] = players
+      .slice(0, 10)
+      .map((p, idx) => {
+        const m = mutations[idx]!;
+        return {
+          discordId: p.discordId,
+          robloxUsername: p.robloxUsername,
+          oldElo: m.eloBefore,
+          newElo: m.eloAfter,
+          delta: m.delta,
+          peakEloPreserved: m.peakElo,
+        };
+      });
+
+    if (dryRun) {
+      return {
+        dryRun: true,
+        closingSeasonNumber,
+        nextSeasonNumber,
+        seasonName,
+        totalPlayersAffected: mutations.length,
+        topPreview,
+        snapshotsCreated: 0,
+        rolesSynced: 0,
+      };
+    }
+
+    const sanitizedReason = this.rbacService.assertMandatoryReason(
+      params.reason ?? '',
+    );
+
+    const committed = await this.store.commitSeasonRolloverTx({
+      guildId: params.guildId,
+      closingSeasonNumber,
+      nextSeasonNumber,
+      seasonName,
+      actorDiscordId: params.actor.discordId,
+      reason: sanitizedReason,
+      mutations,
+    });
+
+    let rolesSynced = 0;
+    for (const m of mutations) {
+      await this.rankSyncService.syncPlayerRankRole({
+        guildId: params.guildId,
+        discordId: m.discordId,
+        previousElo: m.eloBefore,
+        newElo: m.eloAfter,
+        ranks,
+      });
+      rolesSynced += 1;
+    }
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: 'FOUNDER',
+      action: 'season-rollover',
+      targetEntityId: seasonName,
+      reason: sanitizedReason,
+      allowed: true,
+      metadata: {
+        closingSeasonNumber,
+        nextSeasonNumber,
+        snapshotsCreated: committed.snapshotsCreated,
+        playersReset: committed.playersReset,
+      },
+    });
+
+    return {
+      dryRun: false,
+      closingSeasonNumber,
+      nextSeasonNumber,
+      seasonName,
+      totalPlayersAffected: mutations.length,
+      topPreview,
+      snapshotsCreated: committed.snapshotsCreated,
+      rolesSynced,
+    };
+  }
+}
