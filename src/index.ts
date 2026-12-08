@@ -36,6 +36,7 @@ import {
   bindWelcomeMemberListener,
   createDiscordVerificationRoleSync,
   handleVerificationButtonInteraction,
+  handleVerificationModalSubmit,
 } from './modules/verification/verification-discord.handlers.js';
 import {
   RankSyncService,
@@ -212,6 +213,13 @@ async function bootstrap(): Promise<void> {
     {
       publicBaseUrl: env.PUBLIC_BASE_URL,
       oauthStateSecret: env.OAUTH_STATE_SECRET,
+      oauthWebEnabled: Boolean(
+        env.ROBLOX_CLIENT_ID &&
+          env.ROBLOX_CLIENT_SECRET &&
+          !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(
+            env.PUBLIC_BASE_URL,
+          ),
+      ),
     },
   );
 
@@ -588,6 +596,13 @@ async function bootstrap(): Promise<void> {
     logger,
     onComponentInteraction: async (interaction) => {
       if (interaction.isModalSubmit()) {
+        const handledVerifyModal = await handleVerificationModalSubmit(
+          interaction,
+          verificationService,
+          logger,
+        );
+        if (handledVerifyModal) return;
+
         await handleTicketProofModalSubmit({
           interaction,
           ticketService,

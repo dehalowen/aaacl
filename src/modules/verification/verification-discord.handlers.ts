@@ -3,15 +3,24 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
   type ButtonInteraction,
   type Client,
   type MessageActionRowComponentBuilder,
+  type ModalSubmitInteraction,
   type TextBasedChannel,
 } from 'discord.js';
 import type { Logger } from 'pino';
 import { DomainError } from '../../shared/errors.js';
 import {
+  VERIFY_BIO_CHECK_BUTTON_ID,
+  VERIFY_BIO_MODAL_ID,
+  VERIFY_BIO_OPEN_BUTTON_ID,
+  VERIFY_BIO_USERNAME_INPUT_ID,
   VERIFY_START_BUTTON_ID,
+  buildBioChallengeReply,
   buildPrivateOAuthReply,
 } from '../../bot/commands/verification/verification.commands.js';
 import type {
@@ -67,23 +76,82 @@ export function createDiscordVerificationRoleSync(
   };
 }
 
+function buildRobloxUsernameModal(): ModalBuilder {
+  const modal = new ModalBuilder()
+    .setCustomId(VERIFY_BIO_MODAL_ID)
+    .setTitle('Verify Roblox Account');
+
+  const input = new TextInputBuilder()
+    .setCustomId(VERIFY_BIO_USERNAME_INPUT_ID)
+    .setLabel('Roblox Username')
+    .setPlaceholder('e.g. Builderman (not display name)')
+    .setStyle(TextInputStyle.Short)
+    .setMinLength(3)
+    .setMaxLength(20)
+    .setRequired(true);
+
+  modal.addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(input),
+  );
+  return modal;
+}
+
 export async function handleVerificationButtonInteraction(
   interaction: ButtonInteraction,
   verificationService: RobloxVerificationService,
   logger: Logger,
 ): Promise<boolean> {
-  if (interaction.customId !== VERIFY_START_BUTTON_ID) {
+  if (
+    interaction.customId !== VERIFY_START_BUTTON_ID &&
+    interaction.customId !== VERIFY_BIO_OPEN_BUTTON_ID &&
+    interaction.customId !== VERIFY_BIO_CHECK_BUTTON_ID
+  ) {
     return false;
   }
 
   if (!interaction.guildId) {
     await interaction.reply({
-      content: '❌ Verification can only be initiated inside an AACL Discord server.',
+      content: 'verification only works inside the AACL server',
       ephemeral: true,
     });
     return true;
   }
 
+  // Open username modal for bio verification
+  if (
+    interaction.customId === VERIFY_BIO_OPEN_BUTTON_ID ||
+    (interaction.customId === VERIFY_START_BUTTON_ID &&
+      !verificationService.isOAuthWebEnabled())
+  ) {
+    await interaction.showModal(buildRobloxUsernameModal());
+    return true;
+  }
+
+  // Check bio & complete verification
+  if (interaction.customId === VERIFY_BIO_CHECK_BUTTON_ID) {
+    await interaction.deferReply({ ephemeral: true });
+    try {
+      const done = await verificationService.completeBioVerification(
+        interaction.guildId,
+        interaction.user.id,
+      );
+      await interaction.editReply({
+        content: `verified as **@${done.robloxUsername}** (${done.accountAgeDays}d old). u got the **Verified** role, u can remove the code from ur bio now and play 1v1s!`,
+      });
+    } catch (err) {
+      const message =
+        err instanceof DomainError
+          ? err.message
+          : 'couldnt verify ur bio right now, try again in a sec';
+      if (!(err instanceof DomainError)) {
+        logger.error({ err }, 'Unhandled error in bio verify check handler');
+      }
+      await interaction.editReply({ content: message });
+    }
+    return true;
+  }
+
+  // OAuth web flow when configured with public HTTPS URL
   try {
     const session = await verificationService.createVerificationSession(
       interaction.guildId,
@@ -96,11 +164,58 @@ export async function handleVerificationButtonInteraction(
     const message =
       err instanceof DomainError
         ? err.message
-        : 'Unable to create verification session. Please try again.';
+        : 'couldnt start verification right now, try again';
     if (!(err instanceof DomainError)) {
       logger.error({ err }, 'Unhandled error in verify start button handler');
     }
-    await interaction.reply({ content: `❌ ${message}`, ephemeral: true });
+    await interaction.reply({ content: message, ephemeral: true });
+  }
+
+  return true;
+}
+
+export async function handleVerificationModalSubmit(
+  interaction: ModalSubmitInteraction,
+  verificationService: RobloxVerificationService,
+  logger: Logger,
+): Promise<boolean> {
+  if (interaction.customId !== VERIFY_BIO_MODAL_ID) {
+    return false;
+  }
+
+  if (!interaction.guildId) {
+    await interaction.reply({
+      content: 'verification only works inside the AACL server',
+      ephemeral: true,
+    });
+    return true;
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+  const username = interaction.fields.getTextInputValue(
+    VERIFY_BIO_USERNAME_INPUT_ID,
+  );
+
+  try {
+    const challenge = await verificationService.startBioVerification(
+      interaction.guildId,
+      interaction.user.id,
+      username,
+    );
+    const reply = buildBioChallengeReply(challenge);
+    await interaction.editReply({
+      embeds: reply.embeds,
+      components: reply.components,
+    });
+  } catch (err) {
+    const message =
+      err instanceof DomainError
+        ? err.message
+        : 'couldnt look up that roblox user right now, try again';
+    if (!(err instanceof DomainError)) {
+      logger.error({ err }, 'Unhandled error in verify modal submit handler');
+    }
+    await interaction.editReply({ content: message });
   }
 
   return true;

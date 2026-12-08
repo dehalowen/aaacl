@@ -48,6 +48,13 @@ export interface RobloxUserProfileDetails {
   displayName: string;
   createdAt: Date;
   isBanned: boolean;
+  description?: string;
+}
+
+export interface RobloxUsernameLookupResult {
+  id: number;
+  name: string;
+  displayName: string;
 }
 
 export interface RobloxOAuthClient {
@@ -67,6 +74,9 @@ export interface RobloxOAuthClient {
   fetchUserInfo(accessToken: string): Promise<RobloxVerifiedIdentity>;
   revokeToken(token: string): Promise<void>;
   fetchUserProfile(robloxUserId: string): Promise<RobloxUserProfileDetails>;
+  lookupUserByUsername?(
+    username: string,
+  ): Promise<RobloxUsernameLookupResult | null>;
 }
 
 const DEFAULT_AUTHORIZE_URL = 'https://apis.roblox.com/oauth/v1/authorize';
@@ -387,6 +397,68 @@ export class HttpRobloxOAuthClient implements RobloxOAuthClient {
       displayName,
       createdAt,
       isBanned: Boolean(data.isBanned),
+      description:
+        typeof data.description === 'string' ? data.description : '',
+    };
+  }
+
+  async lookupUserByUsername(
+    username: string,
+  ): Promise<RobloxUsernameLookupResult | null> {
+    const cleaned = username.trim();
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(cleaned)) {
+      return null;
+    }
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(
+        `${this.usersApiBaseUrl}/v1/usernames/users`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            usernames: [cleaned],
+            excludeBannedUsers: false,
+          }),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        },
+      );
+    } catch (err) {
+      this.logger.warn(
+        { err, username: cleaned },
+        'Roblox username lookup failed or timed out',
+      );
+      throw new DomainError(
+        'ROBLOX_USERS_API_UNAVAILABLE',
+        'could not reach roblox right now, try again in a sec',
+        503,
+      );
+    }
+
+    if (!response.ok) {
+      throw new DomainError(
+        'ROBLOX_USERS_API_ERROR',
+        `roblox returned http ${response.status} while looking up that username`,
+        502,
+      );
+    }
+
+    const body = (await response.json()) as {
+      data?: Array<{ id?: number; name?: string; displayName?: string }>;
+    };
+    const first = body.data?.[0];
+    if (!first || typeof first.id !== 'number' || !first.name) {
+      return null;
+    }
+
+    return {
+      id: first.id,
+      name: first.name,
+      displayName: first.displayName || first.name,
     };
   }
 }

@@ -85,6 +85,30 @@ export interface RobloxVerificationServiceOptions {
   publicBaseUrl: string;
   oauthStateSecret: string;
   sessionTtlMs?: number;
+  oauthWebEnabled?: boolean;
+}
+
+export interface BioVerificationChallenge {
+  code: string;
+  robloxUserId: string;
+  robloxUsername: string;
+  robloxDisplayName: string;
+  profileUrl: string;
+  expiresAt: Date;
+}
+
+interface PendingBioVerification extends BioVerificationChallenge {
+  guildId: string;
+  discordId: string;
+}
+
+function generateBioVerifyCode(): string {
+  const raw = randomUrlSafeToken(6)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 8)
+    .padEnd(8, 'x');
+  return `aacl-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 }
 
 const DEFAULT_SESSION_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -103,6 +127,8 @@ export class RobloxVerificationService {
   private readonly publicBaseUrl: string;
   private readonly oauthStateSecret: string;
   private readonly sessionTtlMs: number;
+  private readonly oauthWebEnabled: boolean;
+  private readonly pendingBioChallenges = new Map<string, PendingBioVerification>();
 
   constructor(
     private readonly store: VerificationStore,
@@ -119,6 +145,129 @@ export class RobloxVerificationService {
     this.publicBaseUrl = options.publicBaseUrl.replace(/\/+$/, '');
     this.oauthStateSecret = options.oauthStateSecret;
     this.sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
+    this.oauthWebEnabled = options.oauthWebEnabled ?? true;
+  }
+
+  isOAuthWebEnabled(): boolean {
+    return this.oauthWebEnabled;
+  }
+
+  async startBioVerification(
+    guildId: string,
+    discordId: string,
+    rawUsername: string,
+    now = new Date(),
+  ): Promise<BioVerificationChallenge> {
+    const username = rawUsername.trim().replace(/^@+/, '');
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) {
+      throw new ValidationError(
+        'enter a valid roblox username (3-20 letters, numbers, or _)',
+      );
+    }
+
+    const existing = await this.store.findPlayerProfile(guildId, discordId);
+    if (
+      existing?.relinkCooldownUntil &&
+      existing.relinkCooldownUntil > now
+    ) {
+      const remainingMinutes = Math.ceil(
+        (existing.relinkCooldownUntil.getTime() - now.getTime()) / 60_000,
+      );
+      throw new ValidationError(
+        `u recently unlinked ur roblox account, wait ${remainingMinutes}m before linking again`,
+        { relinkCooldownUntil: existing.relinkCooldownUntil.toISOString() },
+      );
+    }
+
+    if (!this.robloxClient.lookupUserByUsername) {
+      throw new DomainError(
+        'BIO_VERIFICATION_UNAVAILABLE',
+        'roblox username lookup is not configured',
+        503,
+      );
+    }
+
+    const found = await this.robloxClient.lookupUserByUsername(username);
+    if (!found) {
+      throw new NotFoundError(
+        `couldnt find a roblox user named \`${username}\`, double check the spelling`,
+        'ROBLOX_USER_NOT_FOUND',
+      );
+    }
+
+    const robloxUserId = String(found.id);
+    const profile = await this.robloxClient.fetchUserProfile(robloxUserId);
+    if (profile.isBanned) {
+      throw new ValidationError('that roblox account is banned on roblox');
+    }
+
+    const code = generateBioVerifyCode();
+    const expiresAt = new Date(now.getTime() + this.sessionTtlMs);
+    const challenge: PendingBioVerification = {
+      guildId,
+      discordId,
+      code,
+      robloxUserId,
+      robloxUsername: profile.name || found.name,
+      robloxDisplayName: profile.displayName || found.displayName,
+      profileUrl: buildRobloxProfileUrl(robloxUserId),
+      expiresAt,
+    };
+
+    this.pendingBioChallenges.set(`${guildId}:${discordId}`, challenge);
+    return {
+      code: challenge.code,
+      robloxUserId: challenge.robloxUserId,
+      robloxUsername: challenge.robloxUsername,
+      robloxDisplayName: challenge.robloxDisplayName,
+      profileUrl: challenge.profileUrl,
+      expiresAt: challenge.expiresAt,
+    };
+  }
+
+  async completeBioVerification(
+    guildId: string,
+    discordId: string,
+    now = new Date(),
+  ): Promise<VerificationCompletedResult> {
+    const key = `${guildId}:${discordId}`;
+    const pending = this.pendingBioChallenges.get(key);
+    if (!pending) {
+      throw new NotFoundError(
+        'no active verify code found, run `/verify` first',
+        'BIO_CHALLENGE_NOT_FOUND',
+      );
+    }
+    if (pending.expiresAt <= now) {
+      this.pendingBioChallenges.delete(key);
+      throw new DomainError(
+        'BIO_CHALLENGE_EXPIRED',
+        'ur verify code expired, run `/verify` to get a fresh one',
+        410,
+      );
+    }
+
+    const userProfile = await this.robloxClient.fetchUserProfile(
+      pending.robloxUserId,
+    );
+    const bio = (userProfile.description ?? '').toLowerCase();
+    if (!bio.includes(pending.code.toLowerCase())) {
+      throw new ValidationError(
+        `didnt see \`${pending.code}\` in **@${pending.robloxUsername}**'s roblox bio yet. save it in ur roblox About section, wait a couple seconds, and click **Check Bio & Verify** again`,
+      );
+    }
+
+    this.pendingBioChallenges.delete(key);
+
+    return this.finalizeVerifiedRobloxIdentity({
+      guildId,
+      discordId,
+      robloxUserId: pending.robloxUserId,
+      robloxUsername: userProfile.name || pending.robloxUsername,
+      robloxDisplayName: userProfile.displayName || pending.robloxDisplayName,
+      robloxAccountCreatedAt: userProfile.createdAt,
+      now,
+    });
   }
 
   async createVerificationSession(
@@ -294,15 +443,46 @@ export class RobloxVerificationService {
     const userProfile = await this.robloxClient.fetchUserProfile(
       identity.robloxUserId,
     );
-    const accountAgeDays = calculateAccountAgeDays(userProfile.createdAt, now);
 
-    const policy = await this.loadGuildPolicy(consumed.guildId);
+    return this.finalizeVerifiedRobloxIdentity({
+      guildId: consumed.guildId,
+      discordId: consumed.discordId,
+      robloxUserId: identity.robloxUserId,
+      robloxUsername: userProfile.name || identity.robloxUsername,
+      robloxDisplayName: userProfile.displayName || identity.robloxDisplayName,
+      robloxAccountCreatedAt: userProfile.createdAt,
+      now,
+    });
+  }
+
+  private async finalizeVerifiedRobloxIdentity(params: {
+    guildId: string;
+    discordId: string;
+    robloxUserId: string;
+    robloxUsername: string;
+    robloxDisplayName: string;
+    robloxAccountCreatedAt: Date;
+    now: Date;
+  }): Promise<VerificationCompletedResult> {
+    const {
+      guildId,
+      discordId,
+      robloxUserId,
+      robloxUsername,
+      robloxDisplayName,
+      robloxAccountCreatedAt,
+      now,
+    } = params;
+
+    const accountAgeDays = calculateAccountAgeDays(robloxAccountCreatedAt, now);
+
+    const policy = await this.loadGuildPolicy(guildId);
     const existingProfile = await this.store.findPlayerProfile(
-      consumed.guildId,
-      consumed.discordId,
+      guildId,
+      discordId,
     );
 
-    // Check relink cooldown again defensively at callback completion
+    // Check relink cooldown again defensively at completion
     if (
       existingProfile?.relinkCooldownUntil &&
       existingProfile.relinkCooldownUntil > now
@@ -318,53 +498,53 @@ export class RobloxVerificationService {
 
     // 6. Strict 1:1 discordId <-> robloxUserId binding inside transaction
     const bindResult = await this.store.bindRobloxAccountTx({
-      guildId: consumed.guildId,
-      discordId: consumed.discordId,
-      robloxUserId: identity.robloxUserId,
-      robloxUsername: userProfile.name || identity.robloxUsername,
-      robloxDisplayName: userProfile.displayName || identity.robloxDisplayName,
-      robloxAccountCreatedAt: userProfile.createdAt,
+      guildId,
+      discordId,
+      robloxUserId,
+      robloxUsername,
+      robloxDisplayName,
+      robloxAccountCreatedAt,
       markUnderageBlocked: shouldBlockUnderage,
       now,
     });
 
     if (!bindResult.ok) {
       await this.store.recordSecurityFlag({
-        guildId: consumed.guildId,
+        guildId,
         flagType: 'ROBLOX_LINK_CONFLICT',
         severity: 'HIGH',
-        primaryDiscordId: consumed.discordId,
+        primaryDiscordId: discordId,
         secondaryDiscordId: bindResult.conflictDiscordId,
-        summary: `Duplicate Roblox link blocked: Roblox ID ${identity.robloxUserId} (@${userProfile.name}) is already linked to <@${bindResult.conflictDiscordId}>.`,
+        summary: `Duplicate Roblox link blocked: Roblox ID ${robloxUserId} (@${robloxUsername}) is already linked to <@${bindResult.conflictDiscordId}>.`,
         metadata: {
-          robloxUserId: identity.robloxUserId,
-          robloxUsername: userProfile.name,
+          robloxUserId,
+          robloxUsername,
           existingDiscordId: bindResult.conflictDiscordId,
-          attemptingDiscordId: consumed.discordId,
+          attemptingDiscordId: discordId,
         },
       });
 
       await this.auditService.record({
-        guildId: consumed.guildId,
-        actorDiscordId: consumed.discordId,
+        guildId,
+        actorDiscordId: discordId,
         actorRoleLevel: null,
         action: 'ROBLOX_LINK_CONFLICT',
         targetDiscordId: bindResult.conflictDiscordId,
-        targetEntityId: identity.robloxUserId,
-        reason: `Duplicate 1:1 Roblox link attempt for Roblox ID ${identity.robloxUserId}`,
+        targetEntityId: robloxUserId,
+        reason: `Duplicate 1:1 Roblox link attempt for Roblox ID ${robloxUserId}`,
         allowed: false,
         metadata: {
-          robloxUserId: identity.robloxUserId,
-          robloxUsername: userProfile.name,
+          robloxUserId,
+          robloxUsername,
         },
       });
 
       if (this.roleSync.notifySecurityAlert) {
         await this.roleSync
           .notifySecurityAlert(
-            consumed.guildId,
+            guildId,
             policy.staffSecurityAlertsChannelId,
-            `⚠️ **ROBLOX_LINK_CONFLICT**: <@${consumed.discordId}> attempted to link Roblox account **@${userProfile.name}** (\`${identity.robloxUserId}\`), which is already bound to <@${bindResult.conflictDiscordId}>.`,
+            `⚠️ **ROBLOX_LINK_CONFLICT**: <@${discordId}> attempted to link Roblox account **@${robloxUsername}** (\`${robloxUserId}\`), which is already bound to <@${bindResult.conflictDiscordId}>.`,
           )
           .catch((err) =>
             this.logger.warn({ err }, 'Failed to send link conflict security alert'),
@@ -379,15 +559,15 @@ export class RobloxVerificationService {
 
     if (isUnderage) {
       await this.store.recordSecurityFlag({
-        guildId: consumed.guildId,
+        guildId,
         flagType: 'UNDERAGE_ROBLOX_ACCOUNT',
         severity: shouldBlockUnderage ? 'HIGH' : 'WARNING',
-        primaryDiscordId: consumed.discordId,
-        summary: `Roblox account @${userProfile.name} (${identity.robloxUserId}) is ${accountAgeDays} day(s) old (minimum required: ${policy.minRobloxAccountAgeDays} days).`,
+        primaryDiscordId: discordId,
+        summary: `Roblox account @${robloxUsername} (${robloxUserId}) is ${accountAgeDays} day(s) old (minimum required: ${policy.minRobloxAccountAgeDays} days).`,
         metadata: {
-          robloxUserId: identity.robloxUserId,
-          robloxUsername: userProfile.name,
-          robloxAccountCreatedAt: userProfile.createdAt.toISOString(),
+          robloxUserId,
+          robloxUsername,
+          robloxAccountCreatedAt: robloxAccountCreatedAt.toISOString(),
           accountAgeDays,
           minRequiredDays: policy.minRobloxAccountAgeDays,
           blocked: shouldBlockUnderage,
@@ -397,9 +577,9 @@ export class RobloxVerificationService {
       if (this.roleSync.notifySecurityAlert) {
         await this.roleSync
           .notifySecurityAlert(
-            consumed.guildId,
+            guildId,
             policy.staffSecurityAlertsChannelId,
-            `🛡️ **UNDERAGE_ROBLOX_ACCOUNT**: <@${consumed.discordId}> attempted verification with **@${userProfile.name}** (\`${identity.robloxUserId}\`), account age **${accountAgeDays}d** (minimum: **${policy.minRobloxAccountAgeDays}d**). Status: ${shouldBlockUnderage ? 'BLOCKED from ranked' : 'FLAGGED only'}.`,
+            `🛡️ **UNDERAGE_ROBLOX_ACCOUNT**: <@${discordId}> attempted verification with **@${robloxUsername}** (\`${robloxUserId}\`), account age **${accountAgeDays}d** (minimum: **${policy.minRobloxAccountAgeDays}d**). Status: ${shouldBlockUnderage ? 'BLOCKED from ranked' : 'FLAGGED only'}.`,
           )
           .catch((err) =>
             this.logger.warn({ err }, 'Failed to send underage security alert'),
@@ -409,15 +589,15 @@ export class RobloxVerificationService {
       if (shouldBlockUnderage) {
         await this.roleSync
           .revokeVerifiedRole(
-            consumed.guildId,
-            consumed.discordId,
+            guildId,
+            discordId,
             policy.verifiedRoleId,
           )
           .catch(() => undefined);
 
         throw new DomainError(
           'UNDERAGE_ROBLOX_ACCOUNT',
-          `Your Roblox account (@${userProfile.name}) is only ${accountAgeDays} day(s) old. AACL requires Roblox accounts to be at least ${policy.minRobloxAccountAgeDays} days old to prevent raid/alt boosting. If this is an error, contact a Founder for manual review.`,
+          `Your Roblox account (@${robloxUsername}) is only ${accountAgeDays} day(s) old. AACL requires Roblox accounts to be at least ${policy.minRobloxAccountAgeDays} days old to prevent raid/alt boosting. If this is an error, contact a Founder for manual review.`,
           403,
           {
             accountAgeDays,
@@ -430,26 +610,26 @@ export class RobloxVerificationService {
     // 7. Assign Verified role in Discord
     await this.roleSync
       .grantVerifiedRole(
-        consumed.guildId,
-        consumed.discordId,
+        guildId,
+        discordId,
         policy.verifiedRoleId,
       )
       .catch((err) => {
         this.logger.error(
-          { err, guildId: consumed.guildId, discordId: consumed.discordId },
-          'Failed to assign Discord Verified role after OAuth verification',
+          { err, guildId, discordId },
+          'Failed to assign Discord Verified role after verification',
         );
       });
 
     return {
-      guildId: consumed.guildId,
-      discordId: consumed.discordId,
-      robloxUserId: identity.robloxUserId,
-      robloxUsername: userProfile.name || identity.robloxUsername,
-      robloxDisplayName: userProfile.displayName || identity.robloxDisplayName,
-      robloxAccountCreatedAt: userProfile.createdAt,
+      guildId,
+      discordId,
+      robloxUserId,
+      robloxUsername,
+      robloxDisplayName,
+      robloxAccountCreatedAt,
       accountAgeDays,
-      profileUrl: buildRobloxProfileUrl(identity.robloxUserId),
+      profileUrl: buildRobloxProfileUrl(robloxUserId),
       underageFlagged: false,
     };
   }

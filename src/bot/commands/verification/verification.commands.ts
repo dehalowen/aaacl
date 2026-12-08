@@ -6,9 +6,87 @@ import {
   type MessageActionRowComponentBuilder,
 } from 'discord.js';
 import type { HybridCommandDefinition } from '../types.js';
-import type { RobloxVerificationService } from '../../../modules/verification/verification.service.js';
+import type {
+  BioVerificationChallenge,
+  RobloxVerificationService,
+} from '../../../modules/verification/verification.service.js';
 
 export const VERIFY_START_BUTTON_ID = 'aacl:verify:start';
+export const VERIFY_BIO_OPEN_BUTTON_ID = 'aacl:verify:bio:open';
+export const VERIFY_BIO_CHECK_BUTTON_ID = 'aacl:verify:bio:check';
+export const VERIFY_BIO_MODAL_ID = 'aacl:verify:bio:modal';
+export const VERIFY_BIO_USERNAME_INPUT_ID = 'roblox_username';
+
+export function buildBioPromptReply(ephemeral = true): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+  ephemeral?: boolean;
+} {
+  const embed = new EmbedBuilder()
+    .setTitle('verify ur roblox account')
+    .setColor(0x3498db)
+    .setDescription(
+      [
+        'click the button below and enter ur roblox username (or run `/verify username:YourName`)',
+        '',
+        '• takes 15 seconds right inside discord',
+        '• 1 roblox account per discord user',
+        '• accounts under 30 days old are blocked from ranked',
+      ].join('\n'),
+    );
+
+  const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(VERIFY_BIO_OPEN_BUTTON_ID)
+      .setLabel('Enter Roblox Username')
+      .setStyle(ButtonStyle.Primary)
+      .setEmoji('✅'),
+  );
+
+  return ephemeral ? { embeds: [embed], components: [row], ephemeral: true } : { embeds: [embed], components: [row] };
+}
+
+export function buildBioChallengeReply(
+  challenge: BioVerificationChallenge,
+): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+  ephemeral: true;
+} {
+  const unixExp = Math.floor(challenge.expiresAt.getTime() / 1000);
+  const embed = new EmbedBuilder()
+    .setTitle('step 2: paste this code in ur roblox bio')
+    .setColor(0x2ecc71)
+    .setDescription(
+      [
+        `account: **@${challenge.robloxUsername}** ([open profile](${challenge.profileUrl}))`,
+        '',
+        '1. copy this code and paste it into ur roblox **About / Bio** section:',
+        `\`\`\`${challenge.code}\`\`\``,
+        '2. save ur roblox profile, then click **Check Bio & Verify** below',
+        '',
+        `code expires <t:${unixExp}:R> (u can remove it from ur bio right after)`,
+      ].join('\n'),
+    );
+
+  const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(VERIFY_BIO_CHECK_BUTTON_ID)
+      .setLabel('Check Bio & Verify')
+      .setStyle(ButtonStyle.Success)
+      .setEmoji('✅'),
+    new ButtonBuilder()
+      .setLabel('Open Roblox Profile')
+      .setStyle(ButtonStyle.Link)
+      .setURL(challenge.profileUrl),
+    new ButtonBuilder()
+      .setCustomId(VERIFY_BIO_OPEN_BUTTON_ID)
+      .setLabel('Change Username')
+      .setStyle(ButtonStyle.Secondary),
+  );
+
+  return { embeds: [embed], components: [row], ephemeral: true };
+}
 
 export function buildPrivateOAuthReply(
   startUrl: string,
@@ -74,7 +152,35 @@ export function createVerificationCommands(
     name: 'verify',
     description: 'link your roblox account',
     accessLevel: 'PUBLIC',
+    options: [
+      {
+        name: 'username',
+        description: 'your roblox username',
+        type: 'string',
+        required: false,
+      },
+    ],
     async execute(ctx) {
+      const username =
+        typeof ctx.args.username === 'string' && ctx.args.username.trim().length > 0
+          ? ctx.args.username.trim()
+          : undefined;
+
+      if (username) {
+        const challenge = await verificationService.startBioVerification(
+          ctx.guildId,
+          ctx.actorDiscordId,
+          username,
+        );
+        await ctx.reply(buildBioChallengeReply(challenge));
+        return;
+      }
+
+      if (!verificationService.isOAuthWebEnabled()) {
+        await ctx.reply(buildBioPromptReply(ctx.source === 'slash'));
+        return;
+      }
+
       if (ctx.source === 'prefix') {
         // NEVER leak private OAuth session URLs into public channels via ?verify
         await ctx.reply(buildPublicVerifyPromptReply());
