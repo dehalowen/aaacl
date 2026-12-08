@@ -38,7 +38,7 @@ function formatReadableTime(date: Date): string {
   const hh = String(d.getUTCHours()).padStart(2, '0');
   const mi = String(d.getUTCMinutes()).padStart(2, '0');
   const ss = String(d.getUTCSeconds()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss} (TR)`;
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss} UTC+3`;
 }
 
 function getChannelLabel(msg: Message | PartialMessage): string {
@@ -123,20 +123,20 @@ export function bindSilentMessageLogger(
 
     const bodyText = message.content
       ? sanitizeNoPing(message.content).slice(0, 1500)
-      : '(metin yok / sadece dosya veya embed)';
+      : '(no text / attachment or embed only)';
     const attachText =
       attachments.length > 0
-        ? `\n\n**Ekler:**\n${attachments.slice(0, 5).join('\n')}`
+        ? `\n\n**Attachments:**\n${attachments.slice(0, 5).join('\n')}`
         : '';
 
     const embed = new EmbedBuilder()
-      .setTitle('💬 Mesaj Gönderildi')
+      .setTitle('💬 Message Sent')
       .setColor(0x2b2d31)
       .setDescription(`${bodyText}${attachText}`.slice(0, 4000))
       .addFields(
-        { name: 'Gönderen', value: `\`${authorTag}\` (\`${message.author.id}\`)`, inline: true },
-        { name: 'Kanal', value: `\`${channelName}\` (\`${message.channelId}\`)`, inline: true },
-        { name: 'Saat', value: `\`${formatReadableTime(message.createdAt)}\``, inline: true },
+        { name: 'Author', value: `\`${authorTag}\` (\`${message.author.id}\`)`, inline: true },
+        { name: 'Channel', value: `\`${channelName}\` (\`${message.channelId}\`)`, inline: true },
+        { name: 'Time', value: `\`${formatReadableTime(message.createdAt)}\``, inline: true },
       )
       .setFooter({ text: `msg: ${message.id}` })
       .setTimestamp(message.createdAt);
@@ -156,9 +156,9 @@ export function bindSilentMessageLogger(
     const authorId = message.author?.id ?? cached?.authorId ?? 'unknown';
     if (authorId === client.user?.id) return;
 
-    const authorTag = message.author?.tag ?? cached?.authorTag ?? 'Bilinmeyen Kullanıcı';
+    const authorTag = message.author?.tag ?? cached?.authorTag ?? 'Unknown User';
     const channelName = cached?.channelName ?? getChannelLabel(message);
-    const content = message.content ?? cached?.content ?? '(önbellekte yoktu)';
+    const content = message.content ?? cached?.content ?? '(not cached)';
     const attachments =
       message.attachments.size > 0
         ? Array.from(message.attachments.values()).map((a) => a.url)
@@ -167,20 +167,20 @@ export function bindSilentMessageLogger(
 
     const bodyText = content
       ? sanitizeNoPing(content).slice(0, 1500)
-      : '(metin yok)';
+      : '(no text)';
     const attachText =
       attachments.length > 0
-        ? `\n\n**Silinen Ekler:**\n${attachments.slice(0, 5).join('\n')}`
+        ? `\n\n**Deleted Attachments:**\n${attachments.slice(0, 5).join('\n')}`
         : '';
 
     const embed = new EmbedBuilder()
-      .setTitle('🗑️ Mesaj Silindi')
+      .setTitle('🗑️ Message Deleted')
       .setColor(0xe74c3c)
       .setDescription(`${bodyText}${attachText}`.slice(0, 4000))
       .addFields(
-        { name: 'Yazan', value: `\`${authorTag}\` (\`${authorId}\`)`, inline: true },
-        { name: 'Kanal', value: `\`${channelName}\` (\`${message.channelId}\`)`, inline: true },
-        { name: 'Silinme Saati', value: `\`${formatReadableTime(now)}\``, inline: true },
+        { name: 'Author', value: `\`${authorTag}\` (\`${authorId}\`)`, inline: true },
+        { name: 'Channel', value: `\`${channelName}\` (\`${message.channelId}\`)`, inline: true },
+        { name: 'Deleted At', value: `\`${formatReadableTime(now)}\``, inline: true },
       )
       .setFooter({ text: `deleted msg: ${message.id}` })
       .setTimestamp(now);
@@ -202,18 +202,18 @@ export function bindSilentMessageLogger(
       const cached = cache.get(msg.id);
       const authorTag = msg.author?.tag ?? cached?.authorTag ?? 'unknown';
       const authorId = msg.author?.id ?? cached?.authorId ?? '?';
-      const text = sanitizeNoPing(msg.content ?? cached?.content ?? '(icerik yok)').slice(0, 120);
+      const text = sanitizeNoPing(msg.content ?? cached?.content ?? '(no text)').slice(0, 120);
       lines.push(`• \`${authorTag}\` (\`${authorId}\`): ${text}`);
       cache.delete(msg.id);
     }
 
     const embed = new EmbedBuilder()
-      .setTitle(`🗑️ Toplu Mesaj Silindi (${messages.size} adet)`)
+      .setTitle(`🗑️ Bulk Messages Deleted (${messages.size})`)
       .setColor(0xc0392b)
-      .setDescription(lines.join('\n').slice(0, 4000) || '(icerik yok)')
+      .setDescription(lines.join('\n').slice(0, 4000) || '(no text)')
       .addFields(
-        { name: 'Kanal', value: `\`#${channel.name}\` (\`${channel.id}\`)`, inline: true },
-        { name: 'Saat', value: `\`${formatReadableTime(now)}\``, inline: true },
+        { name: 'Channel', value: `\`#${channel.name}\` (\`${channel.id}\`)`, inline: true },
+        { name: 'Time', value: `\`${formatReadableTime(now)}\``, inline: true },
       )
       .setTimestamp(now);
 
@@ -245,14 +245,14 @@ export function bindSilentMessageLogger(
     }
 
     const embed = new EmbedBuilder()
-      .setTitle('✏️ Mesaj Düzenlendi')
+      .setTitle('✏️ Message Edited')
       .setColor(0xf39c12)
       .addFields(
-        { name: 'Yazan', value: `\`${authorTag}\` (\`${authorId ?? 'unknown'}\`)`, inline: true },
-        { name: 'Kanal', value: `\`${channelName}\` (\`${newMsg.channelId}\`)`, inline: true },
-        { name: 'Saat', value: `\`${formatReadableTime(now)}\``, inline: true },
-        { name: 'Önce', value: sanitizeNoPing(before || '(bos)').slice(0, 1000), inline: false },
-        { name: 'Sonra', value: sanitizeNoPing(after || '(bos)').slice(0, 1000), inline: false },
+        { name: 'Author', value: `\`${authorTag}\` (\`${authorId ?? 'unknown'}\`)`, inline: true },
+        { name: 'Channel', value: `\`${channelName}\` (\`${newMsg.channelId}\`)`, inline: true },
+        { name: 'Time', value: `\`${formatReadableTime(now)}\``, inline: true },
+        { name: 'Before', value: sanitizeNoPing(before || '(empty)').slice(0, 1000), inline: false },
+        { name: 'After', value: sanitizeNoPing(after || '(empty)').slice(0, 1000), inline: false },
       )
       .setFooter({ text: `edited msg: ${newMsg.id}` })
       .setTimestamp(now);

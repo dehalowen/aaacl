@@ -102,13 +102,25 @@ interface PendingBioVerification extends BioVerificationChallenge {
   discordId: string;
 }
 
+const ROBLOX_SAFE_BIO_WORDS = [
+  'apple', 'banana', 'berry', 'blue', 'bridge', 'breeze', 'castle', 'cedar',
+  'cloud', 'comet', 'coral', 'crystal', 'daisy', 'dolphin', 'eagle', 'ember',
+  'falcon', 'forest', 'garden', 'glacier', 'golden', 'green', 'harbor', 'island',
+  'jungle', 'lantern', 'lemon', 'maple', 'meadow', 'meteor', 'moon', 'mountain',
+  'ocean', 'olive', 'orange', 'orchid', 'panda', 'pebble', 'penguin', 'planet',
+  'purple', 'quartz', 'rainbow', 'river', 'robin', 'rocket', 'saffron', 'silver',
+  'sky', 'spark', 'star', 'stone', 'summer', 'sun', 'sunset', 'tiger',
+  'timber', 'tulip', 'valley', 'violet', 'wave', 'willow', 'winter', 'zebra',
+] as const;
+
 function generateBioVerifyCode(): string {
-  const raw = randomUrlSafeToken(6)
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '')
-    .slice(0, 8)
-    .padEnd(8, 'x');
-  return `aacl-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+  const bytes = Buffer.from(randomUrlSafeToken(8), 'utf8');
+  const picked: string[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    const idx = bytes[i % bytes.length]! % ROBLOX_SAFE_BIO_WORDS.length;
+    picked.push(ROBLOX_SAFE_BIO_WORDS[idx]!);
+  }
+  return picked.join(' ');
 }
 
 const DEFAULT_SESSION_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -250,7 +262,9 @@ export class RobloxVerificationService {
     const userProfile = await this.robloxClient.fetchUserProfile(
       pending.robloxUserId,
     );
-    const bio = (userProfile.description ?? '').toLowerCase();
+    const bio = (userProfile.description ?? '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
     if (!bio.includes(pending.code.toLowerCase())) {
       throw new ValidationError(
         `didnt see \`${pending.code}\` in **@${pending.robloxUsername}**'s roblox bio yet. save it in ur roblox About section, wait a couple seconds, and click **Check Bio & Verify** again`,

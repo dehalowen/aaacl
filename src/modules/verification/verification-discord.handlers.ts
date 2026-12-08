@@ -28,32 +28,75 @@ import type {
   VerificationRoleSync,
 } from './verification.service.js';
 
+async function findLockedRoleId(
+  guild: {
+    roles: {
+      cache: Map<string, { id: string; name: string }>;
+      fetch: () => Promise<Map<string, { id: string; name: string }>>;
+    };
+  },
+): Promise<string | null> {
+  for (const role of guild.roles.cache.values()) {
+    if (role.name.toLowerCase() === 'locked') return role.id;
+  }
+  const fetched = await guild.roles.fetch().catch(() => null);
+  if (!fetched) return null;
+  for (const role of fetched.values()) {
+    if (role.name.toLowerCase() === 'locked') return role.id;
+  }
+  return null;
+}
+
 export function createDiscordVerificationRoleSync(
   client: Client,
   logger: Logger,
 ): VerificationRoleSync {
   return {
     async grantVerifiedRole(guildId, discordId, verifiedRoleId) {
-      if (!verifiedRoleId || !client.isReady()) return;
+      if (!client.isReady()) return;
       const guild = await client.guilds.fetch(guildId);
       const member = await guild.members.fetch(discordId);
-      if (!member.roles.cache.has(verifiedRoleId)) {
+      if (verifiedRoleId && !member.roles.cache.has(verifiedRoleId)) {
         await member.roles.add(
           verifiedRoleId,
-          'AACL Roblox OAuth verification completed',
+          'AACL Roblox verification completed',
         );
+      }
+      // Automatically remove Locked role once verified so all server channels unlock
+      const lockedRoleId = await findLockedRoleId(guild);
+      if (lockedRoleId && member.roles.cache.has(lockedRoleId)) {
+        await member.roles
+          .remove(lockedRoleId, 'AACL Roblox verification completed (unlock server)')
+          .catch((err) =>
+            logger.warn(
+              { err, guildId, discordId, lockedRoleId },
+              'Failed to remove Locked role after verification',
+            ),
+          );
       }
     },
 
     async revokeVerifiedRole(guildId, discordId, verifiedRoleId) {
-      if (!verifiedRoleId || !client.isReady()) return;
+      if (!client.isReady()) return;
       const guild = await client.guilds.fetch(guildId);
       const member = await guild.members.fetch(discordId);
-      if (member.roles.cache.has(verifiedRoleId)) {
+      if (verifiedRoleId && member.roles.cache.has(verifiedRoleId)) {
         await member.roles.remove(
           verifiedRoleId,
           'AACL Roblox verification unlinked or revoked',
         );
+      }
+      // Re-apply Locked role when unverified so they only see #verification
+      const lockedRoleId = await findLockedRoleId(guild);
+      if (lockedRoleId && !member.roles.cache.has(lockedRoleId)) {
+        await member.roles
+          .add(lockedRoleId, 'AACL Roblox verification unlinked or revoked')
+          .catch((err) =>
+            logger.warn(
+              { err, guildId, discordId, lockedRoleId },
+              'Failed to re-add Locked role after unlink/revoke',
+            ),
+          );
       }
     },
 
@@ -270,6 +313,25 @@ export function bindWelcomeMemberListener(
   logger: Logger,
 ): void {
   client.on('guildMemberAdd', async (member) => {
+    // 1. Auto-assign Locked role to every new human member so they ONLY see #verification
+    if (!member.user.bot) {
+      try {
+        const lockedRoleId = await findLockedRoleId(member.guild);
+        if (lockedRoleId && !member.roles.cache.has(lockedRoleId)) {
+          await member.roles.add(
+            lockedRoleId,
+            'AACL new member gate: verify in #verification to unlock server',
+          );
+        }
+      } catch (err) {
+        logger.warn(
+          { err, guildId: member.guild.id, memberId: member.id },
+          'Failed to assign Locked role on guildMemberAdd',
+        );
+      }
+    }
+
+    // 2. Post welcome card in #welcome
     try {
       const channels = await loadWelcomeChannels(member.guild.id);
       if (!channels?.welcomeChannelId) return;
