@@ -2,6 +2,7 @@ import type {
   AbilityOption,
   Match,
   MatchDisconnectRedo,
+  MatchMode,
   MatchResultSource,
   PairLock,
   PrismaClient,
@@ -17,8 +18,11 @@ import {
 export interface CreateOpenMatchInput {
   guildId: string;
   seasonNumber: number;
+  matchMode: MatchMode;
   abilityCode: string;
   abilityName: string;
+  opponentAbilityCode?: string | null;
+  opponentAbilityName?: string | null;
   creatorDiscordId: string;
   creatorElo: number;
 }
@@ -291,8 +295,11 @@ export class PrismaMatchStore implements MatchStore {
             guildId: input.guildId,
             seasonNumber: input.seasonNumber,
             status: 'OPEN',
+            matchMode: input.matchMode,
             abilityCode: input.abilityCode,
             abilityName: input.abilityName,
+            opponentAbilityCode: input.opponentAbilityCode ?? null,
+            opponentAbilityName: input.opponentAbilityName ?? null,
             creatorDiscordId: input.creatorDiscordId,
             playerADiscordId: input.creatorDiscordId,
             playerAEloBefore: input.creatorElo,

@@ -1,5 +1,6 @@
 import type {
   AbilityOption,
+  AbilityTier,
   GuildConfig,
   PlayerProfile,
   Prisma,
@@ -42,7 +43,12 @@ export interface AdminStore {
     },
   ): Promise<RankTierDefinition>;
   listAbilities(guildId: string): Promise<AbilityOption[]>;
-  addAbility(guildId: string, code: string, name: string): Promise<AbilityOption>;
+  addAbility(
+    guildId: string,
+    code: string,
+    name: string,
+    tier?: AbilityTier,
+  ): Promise<AbilityOption>;
   removeAbility(guildId: string, codeOrName: string): Promise<boolean>;
   toggleAbility(
     guildId: string,
@@ -145,12 +151,13 @@ export class PrismaAdminStore implements AdminStore {
     guildId: string,
     code: string,
     name: string,
+    tier: AbilityTier = 'F2P',
   ): Promise<AbilityOption> {
     await this.ensureGuildConfig(guildId);
     return this.prisma.abilityOption.upsert({
       where: { guildId_code: { guildId, code } },
-      create: { guildId, code, name, isEnabled: true },
-      update: { name, isEnabled: true },
+      create: { guildId, code, name, tier, isEnabled: true },
+      update: { name, tier, isEnabled: true },
     });
   }
 

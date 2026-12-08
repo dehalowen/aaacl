@@ -84,6 +84,7 @@ class FullEcosystemMemoryDb
     guildId: 'guild_e2e',
     code: a.code,
     name: a.name,
+    tier: a.tier,
     isEnabled: true,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -407,8 +408,11 @@ class FullEcosystemMemoryDb
       guildId: input.guildId,
       seasonNumber: input.seasonNumber,
       status: 'OPEN',
+      matchMode: input.matchMode,
       abilityCode: input.abilityCode,
       abilityName: input.abilityName,
+      opponentAbilityCode: input.opponentAbilityCode ?? null,
+      opponentAbilityName: input.opponentAbilityName ?? null,
       creatorDiscordId: input.creatorDiscordId,
       playerADiscordId: input.creatorDiscordId,
       playerBDiscordId: null,
@@ -654,12 +658,13 @@ class FullEcosystemMemoryDb
   async listAbilities() {
     return this.abilities;
   }
-  async addAbility(_g: string, code: string, name: string) {
+  async addAbility(_g: string, code: string, name: string, tier: 'F2P' | 'P2W' = 'F2P') {
     const ab: AbilityOption = {
       id: `ab_${this.seq++}`,
       guildId: 'guild_e2e',
       code,
       name,
+      tier,
       isEnabled: true,
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -913,7 +918,7 @@ describe('Phase 6: Full Cross-Module E2E Lifecycle (/staff-setup -> 1v1 -> Strea
     const created = await matchmaking.createMatchRequest({
       guildId: 'guild_e2e',
       creatorDiscordId: 'player_elite',
-      abilityInput: 'Fireball',
+      abilityInput: 'Fire',
       now: t0,
     });
     await matchmaking.joinMatch({
@@ -947,7 +952,7 @@ describe('Phase 6: Full Cross-Module E2E Lifecycle (/staff-setup -> 1v1 -> Strea
     const fastReq = await matchmaking.createMatchRequest({
       guildId: 'guild_e2e',
       creatorDiscordId: 'player_elite',
-      abilityInput: 'Freeze',
+      abilityInput: 'Ice',
       now: new Date(t0.getTime() + 300_000),
     });
     await matchmaking.joinMatch({

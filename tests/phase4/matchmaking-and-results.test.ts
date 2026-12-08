@@ -364,6 +364,7 @@ class InMemoryMatchStore implements MatchStore {
       guildId: 'guild_1',
       code: 'FIREBALL',
       name: 'Fireball',
+      tier: 'F2P',
       isEnabled: true,
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -373,6 +374,17 @@ class InMemoryMatchStore implements MatchStore {
       guildId: 'guild_1',
       code: 'FREEZE',
       name: 'Freeze',
+      tier: 'F2P',
+      isEnabled: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+    {
+      id: 'ab_3',
+      guildId: 'guild_1',
+      code: 'REAPER',
+      name: 'Reaper',
+      tier: 'P2W',
       isEnabled: true,
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -478,8 +490,11 @@ class InMemoryMatchStore implements MatchStore {
       guildId: input.guildId,
       seasonNumber: input.seasonNumber,
       status: 'OPEN',
+      matchMode: input.matchMode,
       abilityCode: input.abilityCode,
       abilityName: input.abilityName,
+      opponentAbilityCode: input.opponentAbilityCode ?? null,
+      opponentAbilityName: input.opponentAbilityName ?? null,
       creatorDiscordId: input.creatorDiscordId,
       playerADiscordId: input.creatorDiscordId,
       playerBDiscordId: null,
@@ -901,6 +916,7 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
     const fieldNames = (embedJson.fields ?? []).map((f) => f.name);
     expect(fieldNames).toEqual([
       'Match ID',
+      'Mode',
       'Ability',
       'Username',
       'Rank',
@@ -1345,7 +1361,7 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
       focusedOptionName: 'ability',
       focusedValue: 'fire',
     });
-    expect(abilityChoices).toEqual([{ name: 'Fireball', value: 'FIREBALL' }]);
+    expect(abilityChoices).toEqual([{ name: 'Fireball [F2P]', value: 'FIREBALL' }]);
 
     // Create via ?1v1 alias
     const replies: CommandReplyPayload[] = [];
@@ -1406,5 +1422,50 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
     expect(
       (await matchStore.findMatchById(createdMatch.id))?.status,
     ).toBe('PENDING_CONFIRMATION');
+  });
+
+  it('enforces F2P vs F2P, P2W vs P2W, and P2W vs F2P ability tier matching', async () => {
+    // Reject P2W ability in F2P vs F2P
+    await expect(
+      matchmaking.createMatchRequest({
+        guildId: 'guild_1',
+        creatorDiscordId: '100000000000000001',
+        abilityInput: 'Reaper',
+        matchMode: 'F2P_VS_F2P',
+      }),
+    ).rejects.toThrow(/P2W ability/);
+
+    // Reject F2P ability in P2W vs P2W
+    await expect(
+      matchmaking.createMatchRequest({
+        guildId: 'guild_1',
+        creatorDiscordId: '100000000000000001',
+        abilityInput: 'Fireball',
+        matchMode: 'P2W_VS_P2W',
+      }),
+    ).rejects.toThrow(/F2P ability/);
+
+    // Reject same-tier opponent ability in P2W vs F2P
+    await expect(
+      matchmaking.createMatchRequest({
+        guildId: 'guild_1',
+        creatorDiscordId: '100000000000000001',
+        abilityInput: 'Fireball',
+        matchMode: 'P2W_VS_F2P',
+        opponentAbilityInput: 'Freeze',
+      }),
+    ).rejects.toThrow(/one ability must be P2W and the other F2P/);
+
+    // Accept valid P2W vs F2P matchup
+    const mixed = await matchmaking.createMatchRequest({
+      guildId: 'guild_1',
+      creatorDiscordId: '100000000000000001',
+      abilityInput: 'Reaper',
+      matchMode: 'P2W_VS_F2P',
+      opponentAbilityInput: 'Fireball',
+    });
+    expect(mixed.match.matchMode).toBe('P2W_VS_F2P');
+    expect(mixed.match.abilityName).toBe('Reaper');
+    expect(mixed.match.opponentAbilityName).toBe('Fireball');
   });
 });

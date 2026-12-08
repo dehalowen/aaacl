@@ -34,6 +34,25 @@ export function formatPlayerNameLine(stats: PlayerMatchCardStats): string {
   return `<@${stats.profile.discordId}>${roblox}`;
 }
 
+export function formatMatchModeLabel(mode: Match['matchMode'] | undefined): string {
+  switch (mode) {
+    case 'P2W_VS_P2W':
+      return 'P2W vs P2W';
+    case 'P2W_VS_F2P':
+      return 'P2W vs F2P';
+    case 'F2P_VS_F2P':
+    default:
+      return 'F2P vs F2P';
+  }
+}
+
+export function formatMatchAbilityDisplay(match: Match): string {
+  if (match.matchMode === 'P2W_VS_F2P' && match.opponentAbilityName) {
+    return `${match.abilityName} vs ${match.opponentAbilityName}`;
+  }
+  return match.abilityName;
+}
+
 export function buildSearchRequestEmbed(params: {
   match: Match;
   creator: PlayerMatchCardStats;
@@ -47,18 +66,20 @@ export function buildSearchRequestEmbed(params: {
       ? 0x95a5a6
       : 0x3498db;
 
+  const modeLabel = formatMatchModeLabel(match.matchMode);
   const title = statusLabel
-    ? `1v1 match (${statusLabel})`
+    ? `1v1 match • ${modeLabel} (${statusLabel})`
     : isOpen
-      ? '1v1 match open'
-      : `1v1 match (${match.status.toLowerCase().replaceAll('_', ' ')})`;
+      ? `1v1 match open • ${modeLabel}`
+      : `1v1 match • ${modeLabel} (${match.status.toLowerCase().replaceAll('_', ' ')})`;
 
   const embed = new EmbedBuilder()
     .setTitle(title)
     .setColor(color)
     .addFields(
       { name: 'Match ID', value: `\`${match.matchCode}\``, inline: true },
-      { name: 'Ability', value: match.abilityName, inline: true },
+      { name: 'Mode', value: modeLabel, inline: true },
+      { name: 'Ability', value: formatMatchAbilityDisplay(match), inline: true },
       { name: 'Username', value: formatPlayerNameLine(creator), inline: true },
       { name: 'Rank', value: formatCasualRank(creator.rank), inline: true },
       { name: 'Elo', value: `${creator.profile.elo}`, inline: true },
@@ -123,13 +144,19 @@ export function buildMatchBriefingEmbed(params: {
       ? `\nheads up: this is match #${stakes.priorMatches24h + 1} vs each other today, elo is scaled to **${stakes.multiplierPercent}%**`
       : '';
 
+  const modeLabel = formatMatchModeLabel(match.matchMode);
+  const abilityRuleLine =
+    match.matchMode === 'P2W_VS_F2P'
+      ? `**Mode:** **${modeLabel}** | **Ability:** **${formatMatchAbilityDisplay(match)}** (play all 3 rounds, even at 2-0)`
+      : `**Mode:** **${modeLabel}** | **Mirror Ability:** **${match.abilityName}** (both players use this for all 3 rounds, even at 2-0)`;
+
   return new EmbedBuilder()
-    .setTitle(`match ${match.matchCode}`)
+    .setTitle(`match ${match.matchCode} (${modeLabel})`)
     .setColor(0x3498db)
     .setDescription(
       [
         `**Match ID:** \`${match.matchCode}\``,
-        `**Mirror Ability:** **${match.abilityName}** (both players have to use this for all 3 rounds, even at 2-0)`,
+        abilityRuleLine,
         '',
         `**Player 1:** ${formatRobloxLink(playerA)}`,
         `**Player 2:** ${formatRobloxLink(playerB)}`,

@@ -25,17 +25,46 @@ export const DEFAULT_AACL_RANKS: readonly DefaultRankSeed[] = [
 export interface DefaultAbilitySeed {
   code: string;
   name: string;
+  tier: 'F2P' | 'P2W';
 }
 
 export const DEFAULT_ABILITY_POOL: readonly DefaultAbilitySeed[] = [
-  { code: 'PUNCH', name: 'Punch' },
-  { code: 'FIREBALL', name: 'Fireball' },
-  { code: 'FREEZE', name: 'Freeze' },
-  { code: 'TELEPORT', name: 'Teleport' },
-  { code: 'GRAVITY', name: 'Gravity' },
-  { code: 'TIME', name: 'Time' },
-  { code: 'LIGHTNING', name: 'Lightning' },
-  { code: 'SHIELD', name: 'Shield' },
+  // F2P Abilities (25)
+  { code: 'WIND', name: 'Wind', tier: 'F2P' },
+  { code: 'FIRE', name: 'Fire', tier: 'F2P' },
+  { code: 'WATER', name: 'Water', tier: 'F2P' },
+  { code: 'ROCK', name: 'Rock', tier: 'F2P' },
+  { code: 'ICE', name: 'Ice', tier: 'F2P' },
+  { code: 'LIGHTNING', name: 'Lightning', tier: 'F2P' },
+  { code: 'PSYCHIC', name: 'Psychic', tier: 'F2P' },
+  { code: 'ARCHER', name: 'Archer', tier: 'F2P' },
+  { code: 'NINJA', name: 'Ninja', tier: 'F2P' },
+  { code: 'SLIME', name: 'Slime', tier: 'F2P' },
+  { code: 'BRAWLER', name: 'Brawler', tier: 'F2P' },
+  { code: 'PIRATE', name: 'Pirate', tier: 'F2P' },
+  { code: 'BEAM', name: 'Beam', tier: 'F2P' },
+  { code: 'KNIGHT', name: 'Knight', tier: 'F2P' },
+  { code: 'THE_HERO', name: 'The Hero', tier: 'F2P' },
+  { code: 'RETRO_FIGHTER', name: 'Retro Fighter', tier: 'F2P' },
+  { code: 'SHADOW', name: 'Shadow', tier: 'F2P' },
+  { code: 'VAMPIRE', name: 'Vampire', tier: 'F2P' },
+  { code: 'CURSED', name: 'Cursed', tier: 'F2P' },
+  { code: 'INFERNO', name: 'Inferno', tier: 'F2P' },
+  { code: 'NECROMANCER', name: 'Necromancer', tier: 'F2P' },
+  { code: 'KINETIC', name: 'Kinetic', tier: 'F2P' },
+  { code: 'FIREGOD', name: 'Firegod', tier: 'F2P' },
+  { code: 'RED_LIGHTNING', name: 'Red Lightning', tier: 'F2P' },
+  { code: 'BLUE_FIRE', name: 'Blue Fire', tier: 'F2P' },
+
+  // P2W Abilities (8)
+  { code: 'REAPER', name: 'Reaper', tier: 'P2W' },
+  { code: 'SPACE', name: 'Space', tier: 'P2W' },
+  { code: 'OUTLAW', name: 'Outlaw', tier: 'P2W' },
+  { code: 'ANGELIC', name: 'Angelic', tier: 'P2W' },
+  { code: 'HORSEMAN', name: 'Horseman', tier: 'P2W' },
+  { code: 'MONKEY_KING', name: 'Monkey King', tier: 'P2W' },
+  { code: 'ONE_PUNCH', name: 'One Punch', tier: 'P2W' },
+  { code: 'ASCENDED_SORCERER', name: 'Ascended Sorcerer', tier: 'P2W' },
 ] as const;
 
 export interface GuildConfigRepository {
@@ -92,6 +121,7 @@ export class PrismaGuildConfigService implements GuildConfigRepository {
           guildId,
           code: ability.code,
           name: ability.name,
+          tier: ability.tier,
           isEnabled: true,
         })),
         skipDuplicates: true,

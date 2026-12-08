@@ -756,6 +756,7 @@ export class AdminService {
     guildId: string;
     actor: ActorIdentity;
     name: string;
+    tier?: 'F2P' | 'P2W';
   }): Promise<AbilityOption> {
     const config = await this.store.getGuildConfig(params.guildId);
     await this.rbacService.assertAccessLevel(
@@ -770,12 +771,13 @@ export class AdminService {
       throw new ValidationError('ability name has to be 2-40 chars');
     }
 
+    const tier = params.tier === 'P2W' ? 'P2W' : 'F2P';
     const code = trimmed
       .toUpperCase()
       .replace(/[^A-Z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '');
 
-    const saved = await this.store.addAbility(params.guildId, code, trimmed);
+    const saved = await this.store.addAbility(params.guildId, code, trimmed, tier);
 
     await this.auditService.record({
       guildId: params.guildId,
@@ -783,7 +785,7 @@ export class AdminService {
       actorRoleLevel: 'FOUNDER',
       action: 'ability-config:add',
       targetEntityId: saved.code,
-      reason: `Added ability ${saved.name} (${saved.code})`,
+      reason: `Added ${tier} ability ${saved.name} (${saved.code})`,
       allowed: true,
     });
 

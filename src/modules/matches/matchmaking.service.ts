@@ -1,4 +1,4 @@
-import type { Match, PlayerProfile, QueueBan, Ticket } from '@prisma/client';
+import type { Match, MatchMode, PlayerProfile, QueueBan, Ticket } from '@prisma/client';
 import type { Logger } from 'pino';
 import {
   AuthorizationError,
@@ -209,18 +209,22 @@ export class MatchmakingService {
   async autocompleteAbilities(
     guildId: string,
     query: string,
+    tierFilter?: 'F2P' | 'P2W',
   ): Promise<Array<{ name: string; value: string }>> {
     const abilities = await this.store.listEnabledAbilities(guildId);
     const q = query.trim().toLowerCase();
     return abilities
-      .filter(
-        (a) =>
-          q.length === 0 ||
+      .filter((a) => {
+        if (tierFilter && a.tier !== tierFilter) return false;
+        if (q.length === 0) return true;
+        return (
           a.name.toLowerCase().includes(q) ||
-          a.code.toLowerCase().includes(q),
-      )
+          a.code.toLowerCase().includes(q) ||
+          a.tier.toLowerCase().includes(q)
+        );
+      })
       .slice(0, 25)
-      .map((a) => ({ name: a.name, value: a.code }));
+      .map((a) => ({ name: `${a.name} [${a.tier}]`, value: a.code }));
   }
 
   async autocompleteActiveMatches(
@@ -248,6 +252,8 @@ export class MatchmakingService {
     guildId: string;
     creatorDiscordId: string;
     abilityInput: string;
+    matchMode?: MatchMode | string;
+    opponentAbilityInput?: string;
     now?: Date;
   }): Promise<MatchCreatedResult> {
     const now = params.now ?? new Date();
@@ -264,17 +270,72 @@ export class MatchmakingService {
     );
     if (!ability) {
       const enabled = await this.store.listEnabledAbilities(params.guildId);
-      const list = enabled.map((a) => a.name).join(', ') || 'none configured';
+      const list = enabled.map((a) => `${a.name} [${a.tier}]`).join(', ') || 'none configured';
       throw new ValidationError(
         `unknown ability "${params.abilityInput}". pick one of: ${list}`,
       );
     }
 
+    const rawMode = (params.matchMode ?? '').toString().trim().toUpperCase();
+    let resolvedMode: MatchMode;
+    if (rawMode === 'F2P_VS_F2P' || rawMode === 'F2P') {
+      resolvedMode = 'F2P_VS_F2P';
+    } else if (rawMode === 'P2W_VS_P2W' || rawMode === 'P2W') {
+      resolvedMode = 'P2W_VS_P2W';
+    } else if (rawMode === 'P2W_VS_F2P' || rawMode === 'MIXED') {
+      resolvedMode = 'P2W_VS_F2P';
+    } else if (rawMode.length === 0) {
+      resolvedMode = ability.tier === 'P2W' ? 'P2W_VS_P2W' : 'F2P_VS_F2P';
+    } else {
+      throw new ValidationError(
+        'invalid mode. pick F2P vs F2P, P2W vs P2W, or P2W vs F2P',
+      );
+    }
+
+    if (resolvedMode === 'F2P_VS_F2P' && ability.tier !== 'F2P') {
+      throw new ValidationError(
+        `**${ability.name}** is a P2W ability. pick an F2P ability or switch mode to P2W vs P2W / P2W vs F2P`,
+      );
+    }
+    if (resolvedMode === 'P2W_VS_P2W' && ability.tier !== 'P2W') {
+      throw new ValidationError(
+        `**${ability.name}** is an F2P ability. pick a P2W ability or switch mode to F2P vs F2P / P2W vs F2P`,
+      );
+    }
+
+    let opponentAbilityCode: string | null = null;
+    let opponentAbilityName: string | null = null;
+    const rawOpp = params.opponentAbilityInput?.trim();
+    if (rawOpp) {
+      if (resolvedMode !== 'P2W_VS_F2P') {
+        throw new ValidationError(
+          'opponent_ability is only used in P2W vs F2P mode',
+        );
+      }
+      const oppAbility = await this.store.findAbilityByInput(
+        params.guildId,
+        rawOpp,
+      );
+      if (!oppAbility) {
+        throw new ValidationError(`unknown opponent ability "${rawOpp}"`);
+      }
+      if (oppAbility.tier === ability.tier) {
+        throw new ValidationError(
+          `in P2W vs F2P mode one ability must be P2W and the other F2P (**${ability.name}** and **${oppAbility.name}** are both ${ability.tier})`,
+        );
+      }
+      opponentAbilityCode = oppAbility.code;
+      opponentAbilityName = oppAbility.name;
+    }
+
     const match = await this.store.createOpenMatch({
       guildId: params.guildId,
       seasonNumber: policy.currentSeasonNumber,
+      matchMode: resolvedMode,
       abilityCode: ability.code,
       abilityName: ability.name,
+      opponentAbilityCode,
+      opponentAbilityName,
       creatorDiscordId: params.creatorDiscordId,
       creatorElo: creatorStats.profile.elo,
     });

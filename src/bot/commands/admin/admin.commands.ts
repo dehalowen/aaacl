@@ -326,15 +326,22 @@ export function createPhase6Commands(
             },
           });
 
-          const lines =
-            abilities.length === 0
-              ? ['no abilities configured yet']
-              : abilities.map(
-                  (a) =>
-                    `• **${a.name}** (\`${a.code}\`) | ${a.isEnabled ? 'enabled' : 'disabled'}`,
-                );
+          if (abilities.length === 0) {
+            await ctx.reply({ content: 'no abilities configured yet', ephemeral: true });
+            return;
+          }
 
-          await ctx.reply({ content: lines.join('\n'), ephemeral: true });
+          const f2p = abilities.filter((a) => a.tier !== 'P2W');
+          const p2w = abilities.filter((a) => a.tier === 'P2W');
+          const formatRow = (a: (typeof abilities)[number]) =>
+            `${a.name}${a.isEnabled ? '' : ' (off)'}`;
+
+          const sections = [
+            `**F2P (${f2p.length}):** ${f2p.map(formatRow).join(', ') || 'none'}`,
+            `**P2W (${p2w.length}):** ${p2w.map(formatRow).join(', ') || 'none'}`,
+          ];
+
+          await ctx.reply({ content: sections.join('\n\n'), ephemeral: true });
         },
       },
       {
@@ -343,14 +350,25 @@ export function createPhase6Commands(
         options: [
           {
             name: 'name',
-            description: 'ability display name (e.g. Gravity)',
+            description: 'ability display name (e.g. Wind, Reaper)',
             type: 'string',
             required: true,
-            rest: true,
+          },
+          {
+            name: 'tier',
+            description: 'F2P or P2W (default F2P)',
+            type: 'string',
+            required: false,
+            choices: [
+              { name: 'F2P', value: 'F2P' },
+              { name: 'P2W', value: 'P2W' },
+            ],
           },
         ],
         async execute(ctx) {
           const name = String(ctx.args.name ?? '');
+          const rawTier = String(ctx.args.tier ?? 'F2P').toUpperCase();
+          const tier = rawTier === 'P2W' ? 'P2W' : 'F2P';
           const saved = await adminService.addAbility({
             guildId: ctx.guildId,
             actor: {
@@ -358,9 +376,10 @@ export function createPhase6Commands(
               roleIds: ctx.actorRoleIds,
             },
             name,
+            tier,
           });
           await ctx.reply({
-            content: `added ability **${saved.name}** (\`${saved.code}\`) to the 1v1 pool`,
+            content: `added **${saved.name}** [${saved.tier}] (\`${saved.code}\`) to the 1v1 pool`,
             ephemeral: true,
           });
         },

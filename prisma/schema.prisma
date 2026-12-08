@@ -33,6 +33,17 @@ enum MatchStatus {
   FORFEITED
 }
 
+enum AbilityTier {
+  F2P
+  P2W
+}
+
+enum MatchMode {
+  F2P_VS_F2P
+  P2W_VS_P2W
+  P2W_VS_F2P
+}
+
 enum MatchResultSource {
   PLAYER_CONFIRMED
   CONFIRM_TIMEOUT_FORFEIT
@@ -229,6 +240,7 @@ model AbilityOption {
   guildId     String
   code        String
   name        String
+  tier        AbilityTier @default(F2P)
   isEnabled   Boolean     @default(true)
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
@@ -238,6 +250,7 @@ model AbilityOption {
   @@unique([guildId, code])
   @@unique([guildId, name])
   @@index([guildId, isEnabled])
+  @@index([guildId, tier, isEnabled])
 }
 
 // ============================================================
@@ -320,8 +333,11 @@ model Match {
   seasonNumber           Int                @default(1)
   status                 MatchStatus        @default(OPEN)
 
+  matchMode              MatchMode          @default(F2P_VS_F2P)
   abilityCode            String
   abilityName            String
+  opponentAbilityCode    String?
+  opponentAbilityName    String?
 
   creatorDiscordId       String
   playerADiscordId       String
