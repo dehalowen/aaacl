@@ -834,6 +834,10 @@ async function bootstrap(): Promise<void> {
     process.exit(0);
   };
 
+  process.on('unhandledRejection', (reason) => {
+    logger.error({ err: reason }, 'Unhandled promise rejection (kept alive)');
+  });
+
   process.once('SIGINT', () => void shutdown('SIGINT'));
   process.once('SIGTERM', () => void shutdown('SIGTERM'));
 }

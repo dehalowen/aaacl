@@ -219,7 +219,12 @@ export class JobSchedulerService {
     await this.tick();
 
     this.timer = setInterval(() => {
-      void this.tick();
+      this.tick().catch((err) => {
+        this.logger.warn(
+          { err },
+          'JobScheduler tick failed (transient DB/network error); retrying next poll',
+        );
+      });
     }, this.pollIntervalMs);
     this.timer.unref();
   }
