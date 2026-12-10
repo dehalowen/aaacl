@@ -14,6 +14,7 @@ import type {
 export const VERIFY_START_BUTTON_ID = 'aacl:verify:start';
 export const VERIFY_BIO_OPEN_BUTTON_ID = 'aacl:verify:bio:open';
 export const VERIFY_BIO_CHECK_BUTTON_ID = 'aacl:verify:bio:check';
+export const VERIFY_BIO_NEW_CODE_BUTTON_ID = 'aacl:verify:bio:newcode';
 export const VERIFY_BIO_MODAL_ID = 'aacl:verify:bio:modal';
 export const VERIFY_BIO_USERNAME_INPUT_ID = 'roblox_username';
 
@@ -75,6 +76,11 @@ export function buildBioChallengeReply(
       .setLabel('Check Bio & Verify')
       .setStyle(ButtonStyle.Success)
       .setEmoji('✅'),
+    new ButtonBuilder()
+      .setCustomId(VERIFY_BIO_NEW_CODE_BUTTON_ID)
+      .setLabel('New Code')
+      .setStyle(ButtonStyle.Primary)
+      .setEmoji('🔄'),
     new ButtonBuilder()
       .setLabel('Open Roblox Profile')
       .setStyle(ButtonStyle.Link)

@@ -53,7 +53,7 @@ export async function buildLeaderboardMessagePayload(
           const robloxTag = p.robloxUsername ? `(\`@${p.robloxUsername}\`)` : '';
           const streakBadge =
             p.currentWinStreak >= 2 ? ` • 🔥${p.currentWinStreak}` : '';
-          return `${medal} <@${p.discordId}> ${robloxTag} — **${p.elo} Elo** | ${formatRankDisplay(tier)} | ${p.wins}W-${p.losses}L${p.draws > 0 ? `-${p.draws}D` : ''}${streakBadge}`;
+          return `${medal} <@${p.discordId}> ${robloxTag} | **${p.elo} elo** | ${formatRankDisplay(tier)} | ${p.wins}W-${p.losses}L${p.draws > 0 ? `-${p.draws}D` : ''}${streakBadge}`;
         });
 
   const embed = new EmbedBuilder()
@@ -130,8 +130,8 @@ export function createEloCommands(
       const p = summary.profile;
 
       const nextRankText = summary.nextRank
-        ? `${summary.eloToNextRank} Elo to **${formatRankDisplay(summary.nextRank)}**\n${renderProgressBar(summary.progressPercent)}`
-        : '👑 Maximum Rank Reached (**Rank 10 — Elite**)';
+        ? `${summary.eloToNextRank} elo to **${formatRankDisplay(summary.nextRank)}**\n${renderProgressBar(summary.progressPercent)}`
+        : '👑 max rank reached (**r10**)';
 
       const kFactorText = summary.isPlacement
         ? `Placement (\`K = ${summary.kFactor}\`, ${p.rankedMatchesPlayed}/${PLACEMENT_MATCH_THRESHOLD} matches)`
@@ -313,22 +313,22 @@ export function createEloCommands(
       ]);
 
       const tableLines = ranks.map((r) => {
-        const range = r.maxElo === null ? `${r.minElo}+` : `${r.minElo} – ${r.maxElo}`;
+        const range = r.maxElo === null ? `${r.minElo}+` : `${r.minElo}-${r.maxElo}`;
         const roleTag = r.discordRoleId ? ` • <@&${r.discordRoleId}>` : '';
-        const marker = r.code === summary.currentRank.code ? ' ⬅️ **You**' : '';
-        return `**Rank ${r.rankNumber} — ${r.name}:** \`${range} Elo\`${roleTag}${marker}`;
+        const marker = r.code === summary.currentRank.code ? ' ⬅️ **you**' : '';
+        return `**${formatRankDisplay(r)}:** \`${range} elo\`${roleTag}${marker}`;
       });
 
       const progressLine = summary.nextRank
-        ? `${renderProgressBar(summary.progressPercent)} — **${summary.eloToNextRank} Elo** needed for **${formatRankDisplay(summary.nextRank)}**`
-        : '👑 You are at the highest tier (**Rank 10 — Elite**)!';
+        ? `${renderProgressBar(summary.progressPercent)} | **${summary.eloToNextRank} elo** to **${formatRankDisplay(summary.nextRank)}**`
+        : '👑 ur at the top rank (**r10**)';
 
       const embed = new EmbedBuilder()
-        .setTitle('🏅 AACL 10 Competitive Ranks')
+        .setTitle('🏅 aacl ranks (r1 to r10)')
         .setColor(0x1abc9c)
         .setDescription(tableLines.join('\n'))
         .addFields({
-          name: `Your Progress (${summary.profile.elo} Elo — ${formatRankDisplay(summary.currentRank)})`,
+          name: `ur progress (${summary.profile.elo} elo • ${formatRankDisplay(summary.currentRank)})`,
           value: progressLine,
         })
         .setTimestamp();
@@ -352,7 +352,7 @@ export function createEloCommands(
               .map((p, i) => {
                 const tier = resolveRankForElo(p.elo, overview.ranks);
                 const rTag = p.robloxUsername ? ` (\`@${p.robloxUsername}\`)` : '';
-                return `${i + 1}. 🔥 **${p.currentWinStreak}W** — <@${p.discordId}>${rTag} • **${p.elo} Elo** (${tier.name})`;
+                return `${i + 1}. 🔥 **${p.currentWinStreak}W** | <@${p.discordId}>${rTag} • **${p.elo} elo** (${formatRankDisplay(tier)})`;
               })
               .join('\n');
 
@@ -362,7 +362,7 @@ export function createEloCommands(
           : overview.allTimeBestStreaks
               .map((p, i) => {
                 const rTag = p.robloxUsername ? ` (\`@${p.robloxUsername}\`)` : '';
-                return `${i + 1}. 🏆 **${p.bestWinStreak}W** — <@${p.discordId}>${rTag} • **${p.elo} Elo**`;
+                return `${i + 1}. 🏆 **${p.bestWinStreak}W** | <@${p.discordId}>${rTag} • **${p.elo} elo**`;
               })
               .join('\n');
 
@@ -440,7 +440,7 @@ export function createEloCommands(
               .slice(0, 3)
               .map(
                 (e) =>
-                  `• **${formatSignedElo(e.delta)}** (${e.eloBefore}→${e.eloAfter}) — ${e.note ?? e.reason}`,
+                  `• **${formatSignedElo(e.delta)}** (${e.eloBefore}→${e.eloAfter}) | ${e.note ?? e.reason}`,
               )
               .join('\n');
 

@@ -190,13 +190,21 @@ export class PrismaMatchStore implements MatchStore {
   ): Promise<AbilityOption | null> {
     const cleaned = input.trim();
     if (!cleaned) return null;
+    const baseName = cleaned.replace(/\s+ability$/i, '').trim();
+    const withAbility = baseName ? `${baseName} Ability` : cleaned;
+    const normalizedCode = (baseName || cleaned)
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
     return this.prisma.abilityOption.findFirst({
       where: {
         guildId,
         isEnabled: true,
         OR: [
           { code: { equals: cleaned, mode: 'insensitive' } },
+          { code: { equals: normalizedCode, mode: 'insensitive' } },
           { name: { equals: cleaned, mode: 'insensitive' } },
+          { name: { equals: withAbility, mode: 'insensitive' } },
         ],
       },
     });

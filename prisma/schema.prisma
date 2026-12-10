@@ -322,6 +322,23 @@ model OAuthVerificationState {
   @@index([expiresAt])
 }
 
+model BioVerificationSession {
+  id                String   @id @default(cuid())
+  guildId           String
+  discordId         String
+  robloxUserId      String
+  robloxUsername    String
+  robloxDisplayName String
+  code              String
+  lastRegeneratedAt DateTime @default(now())
+  expiresAt         DateTime
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([guildId, discordId])
+  @@index([expiresAt])
+}
+
 // ============================================================
 // 1v1 MATCHES, DISCONNECT REDOS, PROOFS & ELO LEDGER
 // ============================================================

@@ -28,7 +28,7 @@ export function createPhase6Commands(
       },
       {
         name: 'setup_rank_roles',
-        description: 'also bind or create starter..elite discord rank roles',
+        description: 'also bind or create r1..r10 discord rank roles',
         type: 'boolean',
         required: false,
       },
@@ -77,13 +77,13 @@ export function createPhase6Commands(
 
   const guildConfigCommand: HybridCommandDefinition = {
     name: 'guild-config',
-    description: 'view or edit live aacl league settings',
+    description: 'view or edit live server settings',
     accessLevel: 'FOUNDER',
     sensitiveStaffOnly: true,
     subcommands: [
       {
         name: 'view',
-        description: 'show current league config values',
+        description: 'show current server channels, roles, rules, and anti-raid',
         async execute(ctx) {
           const c = await adminService.viewGuildConfig({
             guildId: ctx.guildId,
@@ -93,40 +93,57 @@ export function createPhase6Commands(
             },
           });
 
+          const ch = (id: string | null) => (id ? `<#${id}>` : '`unset`');
+          const role = (id: string | null) => (id ? `<@&${id}>` : '`unset`');
+          const modRoles =
+            c.moderatorRoleIds.length > 0
+              ? c.moderatorRoleIds.map((id) => `<@&${id}>`).join(', ')
+              : '`unset`';
+
           const embed = new EmbedBuilder()
-            .setTitle('aacl guild config')
+            .setTitle('aacl server config')
             .setColor(0x3498db)
             .addFields(
               {
-                name: 'General & Verification',
+                name: 'Channels',
+                value: [
+                  `search: ${ch(c.searchChannelId)} | results: ${ch(c.resultsChannelId)}`,
+                  `streaks: ${ch(c.streaksChannelId)} | tickets: ${ch(c.ticketsChannelId)}`,
+                  `welcome: ${ch(c.welcomeChannelId)} | verification: ${ch(c.verificationChannelId)}`,
+                  `honeypot: ${ch(c.honeypotChannelId)}`,
+                  `alerts: ${ch(c.staffAlertsChannelId)} | audit log: ${ch(c.staffAuditLogChannelId)}`,
+                  `security alerts: ${ch(c.staffSecurityAlertsChannelId)}`,
+                ].join('\n'),
+                inline: false,
+              },
+              {
+                name: 'Roles',
+                value: [
+                  `verified: ${role(c.verifiedRoleId)}`,
+                  `mod / ref: ${modRoles}`,
+                  `quarantine: ${role(c.quarantineRoleId)}`,
+                ].join('\n'),
+                inline: false,
+              },
+              {
+                name: 'Match & Elo Rules',
                 value: [
                   `prefix: \`${c.commandPrefix}\` | season: \`${c.currentSeasonNumber}\``,
-                  `minRobloxAccountAgeDays: \`${c.minRobloxAccountAgeDays}d\``,
-                  `blockUnderageRobloxAccounts: \`${c.blockUnderageRobloxAccounts}\``,
-                  `relinkCooldownHours: \`${c.relinkCooldownHours}h\``,
-                  `verifiedRoleId: ${c.verifiedRoleId ? `<@&${c.verifiedRoleId}>` : '`unset`'}`,
+                  `min roblox age: \`${c.minRobloxAccountAgeDays}d\` | confirm timeout: \`${c.confirmTimeoutMinutes}m\``,
+                  `leaver penalty: \`-${c.leaverPenaltyTotalElo} elo\` + \`${c.leaverQueueBanMinutes}m\` ban`,
+                  `min match time: \`${c.minMatchDurationSeconds}s\` | random audit: \`${c.randomAuditPercent}%\``,
+                  `video every match: \`${c.requireVideoOnEveryMatch ? 'on' : 'off'}\` | auto pair lock: \`${c.autoApplyPairLock ? 'on' : 'off'}\``,
+                  `small pool threshold: \`${c.smallPoolActiveThreshold}\` | draw resets streak: \`${c.drawResetsStreak ? 'on' : 'off'}\``,
+                  `streak breaker min: \`${c.streakBreakerThreshold}\` | mod penalties/hr: \`${c.modMaxPenaltiesPerHour}\``,
                 ].join('\n'),
                 inline: false,
               },
               {
-                name: 'Matches & Penalties',
+                name: 'Anti-Raid & Anti-Nuke',
                 value: [
-                  `confirmTimeoutMinutes: \`${c.confirmTimeoutMinutes}m\``,
-                  `leaverPenaltyMinElo: \`${c.leaverPenaltyTotalElo}\``,
-                  `leaverQueueBanMinutes: \`${c.leaverQueueBanMinutes}m\``,
-                  `randomAuditPercent: \`${c.randomAuditPercent}%\``,
-                  `requireVideoOnEveryMatch: \`${c.requireVideoOnEveryMatch}\``,
-                ].join('\n'),
-                inline: false,
-              },
-              {
-                name: 'Integrity, Streaks & Staff',
-                value: [
-                  `minMatchDurationSeconds: \`${c.minMatchDurationSeconds}s\``,
-                  `smallPoolActiveThreshold: \`${c.smallPoolActiveThreshold}\``,
-                  `autoApplyWeeklyPairLock: \`${c.autoApplyPairLock}\``,
-                  `drawResetsStreak: \`${c.drawResetsStreak}\` | streakBreakerThreshold: \`${c.streakBreakerThreshold}\``,
-                  `modMaxPenaltiesPerHour: \`${c.modMaxPenaltiesPerHour}\``,
+                  `min discord age: \`${c.minDiscordAccountAgeDays}d\` | raid burst: \`${c.raidJoinThreshold}\` joins in \`${c.raidJoinWindowSeconds}s\``,
+                  `anti-nuke: \`${c.antiNukeEnabled ? 'on' : 'off'}\` | auto lockdown: \`${c.antiNukeLockdownEnabled ? 'on' : 'off'}\``,
+                  `limits: delete \`${c.antiNukeDeleteThreshold}\` | ban/kick \`${c.antiNukeBanKickThreshold}\` | webhook \`${c.antiNukeWebhookThreshold}\``,
                 ].join('\n'),
                 inline: false,
               },
@@ -137,38 +154,155 @@ export function createPhase6Commands(
         },
       },
       {
-        name: 'set',
-        description: 'update a guild config setting live',
+        name: 'channels',
+        description: 'pick server channels for matches, logs, and alerts',
         options: [
-          {
-            name: 'key',
-            description: 'config key (e.g. minRobloxAccountAgeDays, randomAuditPercent)',
-            type: 'string',
-            required: true,
-          },
-          {
-            name: 'value',
-            description: 'new value (use none to clear optional channel/role ids)',
-            type: 'string',
-            required: true,
-          },
+          { name: 'search', description: '1v1 search channel', type: 'channel', required: false },
+          { name: 'results', description: 'match results channel', type: 'channel', required: false },
+          { name: 'streaks', description: 'win streaks channel', type: 'channel', required: false },
+          { name: 'tickets', description: 'tickets channel', type: 'channel', required: false },
+          { name: 'alerts', description: 'staff alerts channel', type: 'channel', required: false },
+          { name: 'audit_log', description: 'staff audit log channel', type: 'channel', required: false },
+          { name: 'security_alerts', description: 'staff security alerts channel', type: 'channel', required: false },
+          { name: 'honeypot', description: 'do-not-type honeypot channel', type: 'channel', required: false },
+          { name: 'welcome', description: 'welcome channel', type: 'channel', required: false },
+          { name: 'verification', description: 'verification channel', type: 'channel', required: false },
         ],
         async execute(ctx) {
-          const key = String(ctx.args.key ?? '');
-          const value = String(ctx.args.value ?? '');
-
-          const res = await adminService.setGuildConfigValue({
+          const pick = (k: string) =>
+            typeof ctx.args[k] === 'string' ? String(ctx.args[k]) : undefined;
+          const res = await adminService.updateGuildConfigBatch({
             guildId: ctx.guildId,
-            actor: {
-              discordId: ctx.actorDiscordId,
-              roleIds: ctx.actorRoleIds,
+            actor: { discordId: ctx.actorDiscordId, roleIds: ctx.actorRoleIds },
+            section: 'channels',
+            updates: {
+              searchChannelId: pick('search'),
+              resultsChannelId: pick('results'),
+              streaksChannelId: pick('streaks'),
+              ticketsChannelId: pick('tickets'),
+              staffAlertsChannelId: pick('alerts'),
+              staffAuditLogChannelId: pick('audit_log'),
+              staffSecurityAlertsChannelId: pick('security_alerts'),
+              honeypotChannelId: pick('honeypot'),
+              welcomeChannelId: pick('welcome'),
+              verificationChannelId: pick('verification'),
             },
-            key,
-            value,
           });
-
           await ctx.reply({
-            content: `updated \`${res.normalizedKey}\` -> \`${String(res.parsedValue)}\``,
+            content: `updated channels:\n${res.changes.map((line) => `• ${line}`).join('\n')}`,
+            ephemeral: true,
+          });
+        },
+      },
+      {
+        name: 'roles',
+        description: 'pick verified, mod, or quarantine roles',
+        options: [
+          { name: 'verified', description: 'verified player role', type: 'role', required: false },
+          { name: 'mod', description: 'moderator or referee role to add', type: 'role', required: false },
+          { name: 'quarantine', description: 'quarantine anti-raid role', type: 'role', required: false },
+        ],
+        async execute(ctx) {
+          const pick = (k: string) =>
+            typeof ctx.args[k] === 'string' ? String(ctx.args[k]) : undefined;
+          const res = await adminService.updateGuildConfigBatch({
+            guildId: ctx.guildId,
+            actor: { discordId: ctx.actorDiscordId, roleIds: ctx.actorRoleIds },
+            section: 'roles',
+            updates: {
+              verifiedRoleId: pick('verified'),
+              modRoleId: pick('mod'),
+              quarantineRoleId: pick('quarantine'),
+            },
+          });
+          await ctx.reply({
+            content: `updated roles:\n${res.changes.map((line) => `• ${line}`).join('\n')}`,
+            ephemeral: true,
+          });
+        },
+      },
+      {
+        name: 'rules',
+        description: 'edit match timers, elo penalties, audits, and streaks',
+        options: [
+          { name: 'min_roblox_age_days', description: 'min roblox account age in days', type: 'integer', required: false },
+          { name: 'confirm_timeout_mins', description: 'minutes opponent has to confirm score', type: 'integer', required: false },
+          { name: 'leaver_penalty_elo', description: 'min elo penalty for leavers', type: 'integer', required: false },
+          { name: 'leaver_ban_mins', description: 'queue ban minutes for leavers', type: 'integer', required: false },
+          { name: 'min_match_seconds', description: 'min match duration before speed flag', type: 'integer', required: false },
+          { name: 'random_audit_percent', description: 'random video audit chance (0-100)', type: 'integer', required: false },
+          { name: 'require_video_every_match', description: 'require clip link on every match', type: 'boolean', required: false },
+          { name: 'small_pool_threshold', description: 'active player count for small-pool exemption', type: 'integer', required: false },
+          { name: 'auto_pair_lock', description: 'auto 7d pair lock on daily farming', type: 'boolean', required: false },
+          { name: 'draw_resets_streak', description: 'whether a 1.5-1.5 draw resets win streaks', type: 'boolean', required: false },
+          { name: 'streak_breaker_min', description: 'min streak length for streak-breaker callout', type: 'integer', required: false },
+          { name: 'mod_penalties_per_hour', description: 'max penalties a mod can issue per hour', type: 'integer', required: false },
+        ],
+        async execute(ctx) {
+          const intArg = (k: string) =>
+            typeof ctx.args[k] === 'number' ? Number(ctx.args[k]) : undefined;
+          const boolArg = (k: string) =>
+            typeof ctx.args[k] === 'boolean' ? Boolean(ctx.args[k]) : undefined;
+          const res = await adminService.updateGuildConfigBatch({
+            guildId: ctx.guildId,
+            actor: { discordId: ctx.actorDiscordId, roleIds: ctx.actorRoleIds },
+            section: 'rules',
+            updates: {
+              minRobloxAccountAgeDays: intArg('min_roblox_age_days'),
+              confirmTimeoutMinutes: intArg('confirm_timeout_mins'),
+              leaverPenaltyTotalElo: intArg('leaver_penalty_elo'),
+              leaverQueueBanMinutes: intArg('leaver_ban_mins'),
+              minMatchDurationSeconds: intArg('min_match_seconds'),
+              randomAuditPercent: intArg('random_audit_percent'),
+              requireVideoOnEveryMatch: boolArg('require_video_every_match'),
+              smallPoolActiveThreshold: intArg('small_pool_threshold'),
+              autoApplyPairLock: boolArg('auto_pair_lock'),
+              drawResetsStreak: boolArg('draw_resets_streak'),
+              streakBreakerThreshold: intArg('streak_breaker_min'),
+              modMaxPenaltiesPerHour: intArg('mod_penalties_per_hour'),
+            },
+          });
+          await ctx.reply({
+            content: `updated rules:\n${res.changes.map((line) => `• ${line}`).join('\n')}`,
+            ephemeral: true,
+          });
+        },
+      },
+      {
+        name: 'antiraid',
+        description: 'edit join-raid, fresh account, and anti-nuke settings',
+        options: [
+          { name: 'min_discord_age_days', description: 'quarantine discord accounts newer than this', type: 'integer', required: false },
+          { name: 'raid_join_threshold', description: 'joins in window to trigger raid alert', type: 'integer', required: false },
+          { name: 'raid_join_window_secs', description: 'join burst window in seconds', type: 'integer', required: false },
+          { name: 'anti_nuke_enabled', description: 'enable anti-nuke watchdog', type: 'boolean', required: false },
+          { name: 'anti_nuke_lockdown', description: 'auto lockdown on anti-nuke trigger', type: 'boolean', required: false },
+          { name: 'anti_nuke_delete_threshold', description: 'max channel/role deletes per window', type: 'integer', required: false },
+          { name: 'anti_nuke_bankick_threshold', description: 'max bans/kicks per window', type: 'integer', required: false },
+          { name: 'anti_nuke_webhook_threshold', description: 'max webhook creates per window', type: 'integer', required: false },
+        ],
+        async execute(ctx) {
+          const intArg = (k: string) =>
+            typeof ctx.args[k] === 'number' ? Number(ctx.args[k]) : undefined;
+          const boolArg = (k: string) =>
+            typeof ctx.args[k] === 'boolean' ? Boolean(ctx.args[k]) : undefined;
+          const res = await adminService.updateGuildConfigBatch({
+            guildId: ctx.guildId,
+            actor: { discordId: ctx.actorDiscordId, roleIds: ctx.actorRoleIds },
+            section: 'antiraid',
+            updates: {
+              minDiscordAccountAgeDays: intArg('min_discord_age_days'),
+              raidJoinThreshold: intArg('raid_join_threshold'),
+              raidJoinWindowSeconds: intArg('raid_join_window_secs'),
+              antiNukeEnabled: boolArg('anti_nuke_enabled'),
+              antiNukeLockdownEnabled: boolArg('anti_nuke_lockdown'),
+              antiNukeDeleteThreshold: intArg('anti_nuke_delete_threshold'),
+              antiNukeBanKickThreshold: intArg('anti_nuke_bankick_threshold'),
+              antiNukeWebhookThreshold: intArg('anti_nuke_webhook_threshold'),
+            },
+          });
+          await ctx.reply({
+            content: `updated anti-raid settings:\n${res.changes.map((line) => `• ${line}`).join('\n')}`,
             ephemeral: true,
           });
         },
@@ -200,7 +334,7 @@ export function createPhase6Commands(
             const roleStr = r.discordRoleId
               ? `<@&${r.discordRoleId}>`
               : '`no role`';
-            return `• Rank ${r.rankNumber} **${r.name}**: \`${range}\` | ${roleStr}`;
+            return `• **${r.name}** (\`${range}\`) | ${roleStr}`;
           });
 
           await ctx.reply({
@@ -269,7 +403,7 @@ export function createPhase6Commands(
               ? `${updated.minElo}+`
               : `${updated.minElo}-${updated.maxElo}`;
           await ctx.reply({
-            content: `updated Rank ${updated.rankNumber} (**${updated.name}**): \`${range}\` | role: ${updated.discordRoleId ? `<@&${updated.discordRoleId}>` : '`none`'}`,
+            content: `updated **${updated.name}** (tier ${updated.rankNumber}): \`${range}\` | role: ${updated.discordRoleId ? `<@&${updated.discordRoleId}>` : '`none`'}`,
             ephemeral: true,
           });
         },
@@ -630,10 +764,10 @@ export function createPhase6Commands(
           {
             name: 'elo rules',
             value: [
-              '• everyone starts at 1000 elo (Rank 4 Improving), floor is 0',
+              '• everyone starts at 1000 elo (r4), floor is 0',
               '• first 10 matches use K=40, after that K=32',
               '• 3-0 gives 100% elo, 2-1 gives 67%, 1.5-1.5 is a draw, winners always gain at least +1',
-              '• 300+ elo gaps are allowed, 10 ranks from Starter (<800) to Elite (1600+)',
+              '• 300+ elo gaps are allowed, 10 ranks from r1 (<800) to r10 (1600+)',
             ].join('\n'),
             inline: false,
           },

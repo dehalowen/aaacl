@@ -3,6 +3,7 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  MessageFlags,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -17,6 +18,7 @@ import { DomainError } from '../../shared/errors.js';
 import {
   VERIFY_BIO_CHECK_BUTTON_ID,
   VERIFY_BIO_MODAL_ID,
+  VERIFY_BIO_NEW_CODE_BUTTON_ID,
   VERIFY_BIO_OPEN_BUTTON_ID,
   VERIFY_BIO_USERNAME_INPUT_ID,
   VERIFY_START_BUTTON_ID,
@@ -147,7 +149,8 @@ export async function handleVerificationButtonInteraction(
   if (
     interaction.customId !== VERIFY_START_BUTTON_ID &&
     interaction.customId !== VERIFY_BIO_OPEN_BUTTON_ID &&
-    interaction.customId !== VERIFY_BIO_CHECK_BUTTON_ID
+    interaction.customId !== VERIFY_BIO_CHECK_BUTTON_ID &&
+    interaction.customId !== VERIFY_BIO_NEW_CODE_BUTTON_ID
   ) {
     return false;
   }
@@ -167,6 +170,35 @@ export async function handleVerificationButtonInteraction(
       !verificationService.isOAuthWebEnabled())
   ) {
     await interaction.showModal(buildRobloxUsernameModal());
+    return true;
+  }
+
+  // Regenerate a brand-new bio code and edit the Step 2 embed in place
+  if (interaction.customId === VERIFY_BIO_NEW_CODE_BUTTON_ID) {
+    await interaction.deferUpdate();
+    try {
+      const refreshed = await verificationService.regenerateBioVerification(
+        interaction.guildId,
+        interaction.user.id,
+      );
+      const reply = buildBioChallengeReply(refreshed);
+      await interaction.editReply({
+        embeds: reply.embeds,
+        components: reply.components,
+      });
+    } catch (err) {
+      const message =
+        err instanceof DomainError
+          ? err.message
+          : 'couldnt generate a new code right now, try again in a sec';
+      if (!(err instanceof DomainError)) {
+        logger.error({ err }, 'Unhandled error in bio new-code handler');
+      }
+      await interaction.followUp({
+        content: message,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
     return true;
   }
 
@@ -287,7 +319,7 @@ export function buildWelcomeEmbed(params: {
         `yo <@${params.memberId}>, to play ranked 1v1s:`,
         `1. check ${rulesChannelMention}`,
         `2. run \`/verify\` in ${verifyChannelMention} or hit the button below`,
-        '3. u start at 1000 elo (Rank 4 Improving), good luck',
+        '3. u start at 1000 elo (r4), good luck',
       ].join('\n'),
     )
     .setTimestamp();

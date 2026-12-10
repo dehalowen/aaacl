@@ -43,6 +43,16 @@ function applyOptionSpec(
         opt.setName(spec.name).setDescription(spec.description).setRequired(required),
       );
       break;
+    case 'channel':
+      target.addChannelOption((opt) =>
+        opt.setName(spec.name).setDescription(spec.description).setRequired(required),
+      );
+      break;
+    case 'role':
+      target.addRoleOption((opt) =>
+        opt.setName(spec.name).setDescription(spec.description).setRequired(required),
+      );
+      break;
   }
 }
 

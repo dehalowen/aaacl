@@ -901,8 +901,13 @@ describe('Phase 6: Full Cross-Module E2E Lifecycle (/staff-setup -> 1v1 -> Strea
     expect(createdChannels).toContain('🚫・do-not-type');
     expect(createdChannels).toContain('🛡️・staff-security-alerts');
     expect(createdChannels).toContain('🗂️・message-logs');
-    // 10 rank roles + 1 Quarantined role
-    expect(createdRoles).toHaveLength(11);
+    // 10 r1..r10 rank roles are pre-bound to exact IDs; Quarantined role created
+    expect(
+      applySetup.items.filter(
+        (i) => i.kind === 'RANK_ROLE' && i.action === 'ALREADY_BOUND',
+      ),
+    ).toHaveLength(10);
+    expect(createdRoles).toEqual(['Quarantined']);
 
     // 3. Verified players complete a 3-0 match -> Elo updated, promoted to Rank 10 Elite, 5-win streak milestone posted
     db.seedVerifiedPlayer('player_elite', {

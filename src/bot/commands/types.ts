@@ -16,7 +16,9 @@ export type CommandOptionType =
   | 'integer'
   | 'number'
   | 'boolean'
-  | 'user';
+  | 'user'
+  | 'channel'
+  | 'role';
 
 export interface CommandOptionSpec {
   name: string;

@@ -72,6 +72,30 @@ export function extractDiscordUserId(raw: string): string | null {
   return null;
 }
 
+export function extractDiscordChannelId(raw: string): string | null {
+  const trimmed = raw.trim();
+  const mentionMatch = /^<#(\d{17,22})>$/.exec(trimmed);
+  if (mentionMatch?.[1]) {
+    return mentionMatch[1];
+  }
+  if (/^\d{17,22}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+export function extractDiscordRoleId(raw: string): string | null {
+  const trimmed = raw.trim();
+  const mentionMatch = /^<@&(\d{17,22})>$/.exec(trimmed);
+  if (mentionMatch?.[1]) {
+    return mentionMatch[1];
+  }
+  if (/^\d{17,22}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
 export function parsePrefixOptionTokens(
   options: readonly CommandOptionSpec[],
   tokens: readonly string[],
@@ -166,6 +190,28 @@ export function parsePrefixOptionTokens(
           );
         }
         parsed[spec.name] = userId;
+        break;
+      }
+
+      case 'channel': {
+        const channelId = extractDiscordChannelId(rawValue);
+        if (!channelId) {
+          throw new ValidationError(
+            `Argument \`${spec.name}\` must be a Discord #channel mention or channel ID.`,
+          );
+        }
+        parsed[spec.name] = channelId;
+        break;
+      }
+
+      case 'role': {
+        const roleId = extractDiscordRoleId(rawValue);
+        if (!roleId) {
+          throw new ValidationError(
+            `Argument \`${spec.name}\` must be a Discord @role mention or role ID.`,
+          );
+        }
+        parsed[spec.name] = roleId;
         break;
       }
     }

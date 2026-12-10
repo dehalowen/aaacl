@@ -24,7 +24,9 @@ export const MATCH_MUTUAL_CANCEL_BUTTON_PREFIX = 'aacl:match:cancel:';
 export function formatCasualRank(
   rank: Pick<RankTierDefinition, 'rankNumber' | 'name'>,
 ): string {
-  return `Rank ${rank.rankNumber} (${rank.name})`;
+  return rank.name.toLowerCase() === `r${rank.rankNumber}`
+    ? rank.name
+    : `r${rank.rankNumber} (${rank.name})`;
 }
 
 export function formatPlayerNameLine(stats: PlayerMatchCardStats): string {

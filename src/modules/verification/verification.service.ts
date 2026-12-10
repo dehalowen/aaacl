@@ -19,7 +19,10 @@ import {
   sha256Hex,
 } from './pkce-crypto.js';
 import type { RobloxOAuthClient } from './roblox-oidc.client.js';
-import type { VerificationStore } from './verification.store.js';
+import type {
+  BioVerificationSessionRecord,
+  VerificationStore,
+} from './verification.store.js';
 
 export interface VerificationGuildPolicy {
   guildId: string;
@@ -100,7 +103,10 @@ export interface BioVerificationChallenge {
 interface PendingBioVerification extends BioVerificationChallenge {
   guildId: string;
   discordId: string;
+  lastRegeneratedAt: Date;
 }
+
+const BIO_REGEN_COOLDOWN_MS = 5_000;
 
 const ROBLOX_SAFE_BIO_WORDS = [
   'apple', 'banana', 'berry', 'blue', 'bridge', 'breeze', 'castle', 'cedar',
@@ -215,25 +221,129 @@ export class RobloxVerificationService {
 
     const code = generateBioVerifyCode();
     const expiresAt = new Date(now.getTime() + this.sessionTtlMs);
-    const challenge: PendingBioVerification = {
+    const record: BioVerificationSessionRecord = {
       guildId,
       discordId,
-      code,
       robloxUserId,
       robloxUsername: profile.name || found.name,
       robloxDisplayName: profile.displayName || found.displayName,
-      profileUrl: buildRobloxProfileUrl(robloxUserId),
+      code,
+      lastRegeneratedAt: now,
       expiresAt,
     };
 
-    this.pendingBioChallenges.set(`${guildId}:${discordId}`, challenge);
+    await this.saveBioSession(record);
     return {
-      code: challenge.code,
-      robloxUserId: challenge.robloxUserId,
-      robloxUsername: challenge.robloxUsername,
-      robloxDisplayName: challenge.robloxDisplayName,
-      profileUrl: challenge.profileUrl,
-      expiresAt: challenge.expiresAt,
+      code: record.code,
+      robloxUserId: record.robloxUserId,
+      robloxUsername: record.robloxUsername,
+      robloxDisplayName: record.robloxDisplayName,
+      profileUrl: buildRobloxProfileUrl(record.robloxUserId),
+      expiresAt: record.expiresAt,
+    };
+  }
+
+  private async saveBioSession(record: BioVerificationSessionRecord): Promise<void> {
+    if (this.store.upsertBioSession) {
+      await this.store.upsertBioSession(record);
+    } else {
+      this.pendingBioChallenges.set(`${record.guildId}:${record.discordId}`, {
+        ...record,
+        profileUrl: buildRobloxProfileUrl(record.robloxUserId),
+      });
+    }
+  }
+
+  private async loadBioSession(
+    guildId: string,
+    discordId: string,
+  ): Promise<BioVerificationSessionRecord | null> {
+    if (this.store.findBioSession) {
+      return this.store.findBioSession(guildId, discordId);
+    }
+    const local = this.pendingBioChallenges.get(`${guildId}:${discordId}`);
+    if (!local) return null;
+    return {
+      guildId: local.guildId,
+      discordId: local.discordId,
+      robloxUserId: local.robloxUserId,
+      robloxUsername: local.robloxUsername,
+      robloxDisplayName: local.robloxDisplayName,
+      code: local.code,
+      lastRegeneratedAt: local.lastRegeneratedAt,
+      expiresAt: local.expiresAt,
+    };
+  }
+
+  private async clearBioSession(guildId: string, discordId: string): Promise<void> {
+    if (this.store.deleteBioSession) {
+      await this.store.deleteBioSession(guildId, discordId);
+    }
+    this.pendingBioChallenges.delete(`${guildId}:${discordId}`);
+  }
+
+  async regenerateBioVerification(
+    guildId: string,
+    discordId: string,
+    now = new Date(),
+  ): Promise<BioVerificationChallenge> {
+    const pending = await this.loadBioSession(guildId, discordId);
+    if (!pending) {
+      throw new NotFoundError(
+        'no active verify session found, run `/verify` first',
+        'BIO_CHALLENGE_NOT_FOUND',
+      );
+    }
+    if (pending.expiresAt <= now) {
+      await this.clearBioSession(guildId, discordId);
+      throw new DomainError(
+        'BIO_CHALLENGE_EXPIRED',
+        'ur verify session expired, run `/verify` to start again',
+        410,
+      );
+    }
+
+    const elapsedMs = now.getTime() - pending.lastRegeneratedAt.getTime();
+    if (elapsedMs < BIO_REGEN_COOLDOWN_MS) {
+      const waitSec = Math.max(1, Math.ceil((BIO_REGEN_COOLDOWN_MS - elapsedMs) / 1000));
+      throw new DomainError(
+        'BIO_REGEN_COOLDOWN',
+        `wait ${waitSec}s before generating a new code`,
+        429,
+      );
+    }
+
+    let nextCode = generateBioVerifyCode();
+    for (let i = 0; i < 8 && nextCode === pending.code; i += 1) {
+      nextCode = generateBioVerifyCode();
+    }
+    if (nextCode === pending.code) {
+      // Guaranteed different fallback
+      const words = pending.code.split(' ');
+      const firstIdx = ROBLOX_SAFE_BIO_WORDS.indexOf(
+        words[0] as (typeof ROBLOX_SAFE_BIO_WORDS)[number],
+      );
+      words[0] =
+        ROBLOX_SAFE_BIO_WORDS[(Math.max(0, firstIdx) + 1) % ROBLOX_SAFE_BIO_WORDS.length]!;
+      nextCode = words.join(' ');
+    }
+
+    const expiresAt = new Date(now.getTime() + this.sessionTtlMs);
+    const updated: BioVerificationSessionRecord = {
+      ...pending,
+      code: nextCode,
+      lastRegeneratedAt: now,
+      expiresAt,
+    };
+
+    await this.saveBioSession(updated);
+    return {
+      code: updated.code,
+      robloxUserId: updated.robloxUserId,
+      robloxUsername: updated.robloxUsername,
+      robloxDisplayName: updated.robloxDisplayName,
+      profileUrl: buildRobloxProfileUrl(updated.robloxUserId),
+      expiresAt: updated.expiresAt,
     };
   }
 
@@ -242,8 +352,7 @@ export class RobloxVerificationService {
     discordId: string,
     now = new Date(),
   ): Promise<VerificationCompletedResult> {
-    const key = `${guildId}:${discordId}`;
-    const pending = this.pendingBioChallenges.get(key);
+    const pending = await this.loadBioSession(guildId, discordId);
     if (!pending) {
       throw new NotFoundError(
         'no active verify code found, run `/verify` first',
@@ -251,7 +360,7 @@ export class RobloxVerificationService {
       );
     }
     if (pending.expiresAt <= now) {
-      this.pendingBioChallenges.delete(key);
+      await this.clearBioSession(guildId, discordId);
       throw new DomainError(
         'BIO_CHALLENGE_EXPIRED',
         'ur verify code expired, run `/verify` to get a fresh one',
@@ -267,11 +376,11 @@ export class RobloxVerificationService {
       .replace(/\s+/g, ' ');
     if (!bio.includes(pending.code.toLowerCase())) {
       throw new ValidationError(
-        `didnt see \`${pending.code}\` in **@${pending.robloxUsername}**'s roblox bio yet. save it in ur roblox About section, wait a couple seconds, and click **Check Bio & Verify** again`,
+        `didnt see \`${pending.code}\` in **@${pending.robloxUsername}**'s roblox bio yet. save it in ur roblox About section, wait a couple seconds, and click **Check Bio & Verify** again (or hit **New Code** if roblox tagged it)`,
       );
     }
 
-    this.pendingBioChallenges.delete(key);
+    await this.clearBioSession(guildId, discordId);
 
     return this.finalizeVerifiedRobloxIdentity({
       guildId,

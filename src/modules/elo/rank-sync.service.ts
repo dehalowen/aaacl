@@ -43,7 +43,7 @@ export function getDefaultRankDefinitions(): RankTierDefinition[] {
     name: r.name,
     minElo: r.minElo,
     maxElo: r.maxElo,
-    discordRoleId: null,
+    discordRoleId: r.discordRoleId,
     colorHex: r.colorHex,
   }));
 }
@@ -126,7 +126,9 @@ export function getNextRankProgress(
 }
 
 export function formatRankDisplay(rank: Pick<RankTierDefinition, 'rankNumber' | 'name'>): string {
-  return `Rank ${rank.rankNumber} — ${rank.name}`;
+  return rank.name.toLowerCase() === `r${rank.rankNumber}`
+    ? rank.name
+    : `r${rank.rankNumber} (${rank.name})`;
 }
 
 export function renderProgressBar(percent: number, length = 10): string {

@@ -631,7 +631,7 @@ describe('Phase 3: Transactional EloLedger, 10-Rank Sync, #streaks & Dual Comman
         source: 'prefix',
         name: 'ranks',
         prefixTokens: [],
-        expectText: 'Rank 10 — Elite',
+        expectText: '**r10:**',
       },
       {
         source: 'slash',

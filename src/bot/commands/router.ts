@@ -313,6 +313,12 @@ export class HybridCommandRouter {
         case 'user':
           slashArgs[spec.name] = interaction.options.getUser(spec.name)?.id ?? undefined;
           break;
+        case 'channel':
+          slashArgs[spec.name] = interaction.options.getChannel(spec.name)?.id ?? undefined;
+          break;
+        case 'role':
+          slashArgs[spec.name] = interaction.options.getRole(spec.name)?.id ?? undefined;
+          break;
       }
     }
 

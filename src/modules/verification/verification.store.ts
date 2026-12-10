@@ -52,6 +52,17 @@ export interface RecordSecurityFlagInput {
   metadata: Record<string, unknown>;
 }
 
+export interface BioVerificationSessionRecord {
+  guildId: string;
+  discordId: string;
+  robloxUserId: string;
+  robloxUsername: string;
+  robloxDisplayName: string;
+  code: string;
+  lastRegeneratedAt: Date;
+  expiresAt: Date;
+}
+
 export interface VerificationStore {
   createOAuthState(input: CreateOAuthStateInput): Promise<OAuthVerificationState>;
   findOAuthStateBySessionHash(
@@ -61,6 +72,14 @@ export interface VerificationStore {
     stateHash: string,
     now: Date,
   ): Promise<ConsumedOAuthState>;
+  upsertBioSession?(
+    input: BioVerificationSessionRecord,
+  ): Promise<BioVerificationSessionRecord>;
+  findBioSession?(
+    guildId: string,
+    discordId: string,
+  ): Promise<BioVerificationSessionRecord | null>;
+  deleteBioSession?(guildId: string, discordId: string): Promise<void>;
   findPlayerProfile(
     guildId: string,
     discordId: string,
@@ -320,5 +339,74 @@ export class PrismaVerificationStore implements VerificationStore {
         metadataJson: input.metadata as Prisma.InputJsonValue,
       },
     });
+  }
+
+  async upsertBioSession(
+    input: BioVerificationSessionRecord,
+  ): Promise<BioVerificationSessionRecord> {
+    const row = await this.prisma.bioVerificationSession.upsert({
+      where: {
+        guildId_discordId: {
+          guildId: input.guildId,
+          discordId: input.discordId,
+        },
+      },
+      create: {
+        guildId: input.guildId,
+        discordId: input.discordId,
+        robloxUserId: input.robloxUserId,
+        robloxUsername: input.robloxUsername,
+        robloxDisplayName: input.robloxDisplayName,
+        code: input.code,
+        lastRegeneratedAt: input.lastRegeneratedAt,
+        expiresAt: input.expiresAt,
+      },
+      update: {
+        robloxUserId: input.robloxUserId,
+        robloxUsername: input.robloxUsername,
+        robloxDisplayName: input.robloxDisplayName,
+        code: input.code,
+        lastRegeneratedAt: input.lastRegeneratedAt,
+        expiresAt: input.expiresAt,
+      },
+    });
+    return {
+      guildId: row.guildId,
+      discordId: row.discordId,
+      robloxUserId: row.robloxUserId,
+      robloxUsername: row.robloxUsername,
+      robloxDisplayName: row.robloxDisplayName,
+      code: row.code,
+      lastRegeneratedAt: row.lastRegeneratedAt,
+      expiresAt: row.expiresAt,
+    };
+  }
+
+  async findBioSession(
+    guildId: string,
+    discordId: string,
+  ): Promise<BioVerificationSessionRecord | null> {
+    const row = await this.prisma.bioVerificationSession.findUnique({
+      where: { guildId_discordId: { guildId, discordId } },
+    });
+    if (!row) return null;
+    return {
+      guildId: row.guildId,
+      discordId: row.discordId,
+      robloxUserId: row.robloxUserId,
+      robloxUsername: row.robloxUsername,
+      robloxDisplayName: row.robloxDisplayName,
+      code: row.code,
+      lastRegeneratedAt: row.lastRegeneratedAt,
+      expiresAt: row.expiresAt,
+    };
+  }
+
+  async deleteBioSession(guildId: string, discordId: string): Promise<void> {
+    await this.prisma.bioVerificationSession
+      .delete({
+        where: { guildId_discordId: { guildId, discordId } },
+      })
+      .catch(() => undefined);
   }
 }

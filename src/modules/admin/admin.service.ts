@@ -623,6 +623,178 @@ export class AdminService {
     return { config: updated, normalizedKey: rawKey, parsedValue };
   }
 
+  async updateGuildConfigBatch(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    section: 'channels' | 'roles' | 'rules' | 'antiraid';
+    updates: {
+      // Channels
+      searchChannelId?: string;
+      resultsChannelId?: string;
+      streaksChannelId?: string;
+      ticketsChannelId?: string;
+      staffAlertsChannelId?: string;
+      staffAuditLogChannelId?: string;
+      staffSecurityAlertsChannelId?: string;
+      honeypotChannelId?: string;
+      welcomeChannelId?: string;
+      verificationChannelId?: string;
+      // Roles
+      verifiedRoleId?: string;
+      modRoleId?: string;
+      quarantineRoleId?: string;
+      // Rules
+      minRobloxAccountAgeDays?: number;
+      confirmTimeoutMinutes?: number;
+      leaverPenaltyTotalElo?: number;
+      leaverQueueBanMinutes?: number;
+      minMatchDurationSeconds?: number;
+      randomAuditPercent?: number;
+      requireVideoOnEveryMatch?: boolean;
+      smallPoolActiveThreshold?: number;
+      autoApplyPairLock?: boolean;
+      drawResetsStreak?: boolean;
+      streakBreakerThreshold?: number;
+      modMaxPenaltiesPerHour?: number;
+      // Anti-Raid
+      minDiscordAccountAgeDays?: number;
+      raidJoinThreshold?: number;
+      raidJoinWindowSeconds?: number;
+      antiNukeEnabled?: boolean;
+      antiNukeLockdownEnabled?: boolean;
+      antiNukeDeleteThreshold?: number;
+      antiNukeBanKickThreshold?: number;
+      antiNukeWebhookThreshold?: number;
+    };
+  }): Promise<{ config: GuildConfig; changes: string[] }> {
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      `guild-config:${params.section}`,
+    );
+
+    const u = params.updates;
+    const patch: Prisma.GuildConfigUpdateInput = {};
+    const changes: string[] = [];
+
+    const checkInt = (
+      val: number | undefined,
+      label: string,
+      min: number,
+      max: number,
+      apply: (n: number) => void,
+      suffix = '',
+    ): void => {
+      if (val === undefined) return;
+      if (!Number.isInteger(val) || val < min || val > max) {
+        throw new ValidationError(`${label} needs a whole number between ${min} and ${max}`);
+      }
+      apply(val);
+      changes.push(`${label}: \`${val}${suffix}\``);
+    };
+
+    const checkBool = (
+      val: boolean | undefined,
+      label: string,
+      apply: (b: boolean) => void,
+    ): void => {
+      if (val === undefined) return;
+      apply(val);
+      changes.push(`${label}: \`${val ? 'on' : 'off'}\``);
+    };
+
+    const checkChannel = (
+      val: string | undefined,
+      label: string,
+      apply: (id: string) => void,
+    ): void => {
+      if (!val) return;
+      const cleaned = val.trim().replace(/^<#(\d+)>$/, '$1');
+      if (!/^\d{17,22}$/.test(cleaned)) {
+        throw new ValidationError(`${label} needs a valid discord channel`);
+      }
+      apply(cleaned);
+      changes.push(`${label}: <#${cleaned}>`);
+    };
+
+    const checkRole = (
+      val: string | undefined,
+      label: string,
+      apply: (id: string) => void,
+    ): void => {
+      if (!val) return;
+      const cleaned = val.trim().replace(/^<@&(\d+)>$/, '$1');
+      if (!/^\d{17,22}$/.test(cleaned)) {
+        throw new ValidationError(`${label} needs a valid discord role`);
+      }
+      apply(cleaned);
+      changes.push(`${label}: <@&${cleaned}>`);
+    };
+
+    // Channels
+    checkChannel(u.searchChannelId, 'search', (id) => (patch.searchChannelId = id));
+    checkChannel(u.resultsChannelId, 'results', (id) => (patch.resultsChannelId = id));
+    checkChannel(u.streaksChannelId, 'streaks', (id) => (patch.streaksChannelId = id));
+    checkChannel(u.ticketsChannelId, 'tickets', (id) => (patch.ticketsChannelId = id));
+    checkChannel(u.staffAlertsChannelId, 'alerts', (id) => (patch.staffAlertsChannelId = id));
+    checkChannel(u.staffAuditLogChannelId, 'audit log', (id) => (patch.staffAuditLogChannelId = id));
+    checkChannel(u.staffSecurityAlertsChannelId, 'security alerts', (id) => (patch.staffSecurityAlertsChannelId = id));
+    checkChannel(u.honeypotChannelId, 'honeypot', (id) => (patch.honeypotChannelId = id));
+    checkChannel(u.welcomeChannelId, 'welcome', (id) => (patch.welcomeChannelId = id));
+    checkChannel(u.verificationChannelId, 'verification', (id) => (patch.verificationChannelId = id));
+
+    // Roles
+    checkRole(u.verifiedRoleId, 'verified role', (id) => (patch.verifiedRoleId = id));
+    checkRole(u.modRoleId, 'mod role', (id) => {
+      patch.moderatorRoleIds = Array.from(new Set([...config.moderatorRoleIds, id]));
+    });
+    checkRole(u.quarantineRoleId, 'quarantine role', (id) => (patch.quarantineRoleId = id));
+
+    // Rules
+    checkInt(u.minRobloxAccountAgeDays, 'min roblox age', 0, 3650, (n) => (patch.minRobloxAccountAgeDays = n), 'd');
+    checkInt(u.confirmTimeoutMinutes, 'confirm timeout', 5, 1440, (n) => (patch.confirmTimeoutMinutes = n), 'm');
+    checkInt(u.leaverPenaltyTotalElo, 'leaver elo penalty', 0, 500, (n) => (patch.leaverPenaltyTotalElo = n));
+    checkInt(u.leaverQueueBanMinutes, 'leaver queue ban', 0, 43200, (n) => (patch.leaverQueueBanMinutes = n), 'm');
+    checkInt(u.minMatchDurationSeconds, 'min match duration', 0, 3600, (n) => (patch.minMatchDurationSeconds = n), 's');
+    checkInt(u.randomAuditPercent, 'random audit %', 0, 100, (n) => (patch.randomAuditPercent = n), '%');
+    checkBool(u.requireVideoOnEveryMatch, 'require video every match', (b) => (patch.requireVideoOnEveryMatch = b));
+    checkInt(u.smallPoolActiveThreshold, 'small pool threshold', 0, 500, (n) => (patch.smallPoolActiveThreshold = n));
+    checkBool(u.autoApplyPairLock, 'auto weekly pair lock', (b) => (patch.autoApplyPairLock = b));
+    checkBool(u.drawResetsStreak, 'draw resets streak', (b) => (patch.drawResetsStreak = b));
+    checkInt(u.streakBreakerThreshold, 'streak breaker min', 2, 100, (n) => (patch.streakBreakerThreshold = n));
+    checkInt(u.modMaxPenaltiesPerHour, 'mod penalties/hr', 1, 100, (n) => (patch.modMaxPenaltiesPerHour = n));
+
+    // Anti-Raid
+    checkInt(u.minDiscordAccountAgeDays, 'min discord age', 0, 365, (n) => (patch.minDiscordAccountAgeDays = n), 'd');
+    checkInt(u.raidJoinThreshold, 'raid join threshold', 2, 100, (n) => (patch.raidJoinThreshold = n));
+    checkInt(u.raidJoinWindowSeconds, 'raid join window', 3, 300, (n) => (patch.raidJoinWindowSeconds = n), 's');
+    checkBool(u.antiNukeEnabled, 'anti-nuke', (b) => (patch.antiNukeEnabled = b));
+    checkBool(u.antiNukeLockdownEnabled, 'anti-nuke auto lockdown', (b) => (patch.antiNukeLockdownEnabled = b));
+    checkInt(u.antiNukeDeleteThreshold, 'anti-nuke delete limit', 1, 50, (n) => (patch.antiNukeDeleteThreshold = n));
+    checkInt(u.antiNukeBanKickThreshold, 'anti-nuke ban/kick limit', 1, 50, (n) => (patch.antiNukeBanKickThreshold = n));
+    checkInt(u.antiNukeWebhookThreshold, 'anti-nuke webhook limit', 1, 50, (n) => (patch.antiNukeWebhookThreshold = n));
+
+    if (changes.length === 0) {
+      throw new ValidationError('pick at least one option to update');
+    }
+
+    const updated = await this.store.updateGuildConfig(params.guildId, patch);
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: 'FOUNDER',
+      action: `guild-config:${params.section}`,
+      reason: `Updated guild config (${params.section}): ${changes.join(', ')}`,
+      allowed: true,
+      metadata: { section: params.section, changes },
+    });
+
+    return { config: updated, changes };
+  }
+
   async listRanks(params: {
     guildId: string;
     actor: ActorIdentity;
@@ -766,18 +938,23 @@ export class AdminService {
       'ability-config:add',
     );
 
-    const trimmed = params.name.trim();
-    if (trimmed.length < 2 || trimmed.length > 40) {
-      throw new ValidationError('ability name has to be 2-40 chars');
+    const trimmed = params.name.trim().replace(/\s+/g, ' ');
+    if (trimmed.length < 2 || trimmed.length > 48) {
+      throw new ValidationError('ability name has to be 2-48 chars');
     }
 
+    const baseName = trimmed.replace(/\s+ability$/i, '').trim();
+    if (baseName.length < 2) {
+      throw new ValidationError('ability name has to be at least 2 chars');
+    }
+    const displayName = `${baseName} Ability`;
     const tier = params.tier === 'P2W' ? 'P2W' : 'F2P';
-    const code = trimmed
+    const code = baseName
       .toUpperCase()
       .replace(/[^A-Z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '');
 
-    const saved = await this.store.addAbility(params.guildId, code, trimmed, tier);
+    const saved = await this.store.addAbility(params.guildId, code, displayName, tier);
 
     await this.auditService.record({
       guildId: params.guildId,
