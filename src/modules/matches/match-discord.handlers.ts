@@ -1,23 +1,37 @@
 import {
+  ActionRowBuilder,
   ChannelType,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
   type ButtonInteraction,
   type Client,
+  type ModalSubmitInteraction,
   type TextChannel,
   type ThreadChannel,
 } from 'discord.js';
 import type { Logger } from 'pino';
 import { DomainError } from '../../shared/errors.js';
 import {
+  MATCH_CLIP_MODAL_OPEN_PREFIX,
+  MATCH_CLIP_MODAL_SUBMIT_PREFIX,
+  MATCH_CLIP_URL_INPUT_ID,
   MATCH_CONFIRM_BUTTON_PREFIX,
   MATCH_DC_BUTTON_PREFIX,
   MATCH_JOIN_BUTTON_PREFIX,
   MATCH_LEAVE_BUTTON_PREFIX,
   MATCH_MUTUAL_CANCEL_BUTTON_PREFIX,
   MATCH_REPORT_BUTTON_PREFIX,
+  MATCH_ROUND_CONFIRM_PREFIX,
+  MATCH_ROUND_DRAW_PREFIX,
+  MATCH_ROUND_WIN_A_PREFIX,
+  MATCH_ROUND_WIN_B_PREFIX,
   buildMatchBriefingEmbed,
   buildMatchResultButtons,
   buildMatchResultEmbed,
   buildMatchThreadButtons,
+  buildRoundTrackerButtons,
+  buildRoundTrackerEmbed,
   buildSearchRequestButtons,
   buildSearchRequestEmbed,
 } from './match-embeds.js';
@@ -81,6 +95,29 @@ export async function provisionPrivateMatchThread(params: {
     });
 
     await matchmakingService.attachThreadId(joined.match.id, thread.id);
+
+    // Post Live Round-by-Round Tracker right inside the match thread
+    const playerALabel = joined.playerA.profile.robloxUsername ?? 'Player 1';
+    const playerBLabel = joined.playerB.profile.robloxUsername ?? 'Player 2';
+    const trackerMsg = await thread.send({
+      embeds: [
+        buildRoundTrackerEmbed({
+          match: joined.match,
+          playerALabel,
+          playerBLabel,
+        }),
+      ],
+      components: buildRoundTrackerButtons({
+        match: joined.match,
+        playerALabel,
+        playerBLabel,
+      }),
+    });
+    await matchmakingService.attachRoundTrackerMessage(
+      joined.match.id,
+      trackerMsg.id,
+    );
+
     return thread.id;
   } catch (err) {
     logger.warn(
@@ -130,7 +167,12 @@ export async function handleMatchButtonInteraction(params: {
     customId.startsWith(MATCH_CONFIRM_BUTTON_PREFIX) ||
     customId.startsWith(MATCH_REPORT_BUTTON_PREFIX) ||
     customId.startsWith(MATCH_DC_BUTTON_PREFIX) ||
-    customId.startsWith(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX);
+    customId.startsWith(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX) ||
+    customId.startsWith(MATCH_ROUND_WIN_A_PREFIX) ||
+    customId.startsWith(MATCH_ROUND_WIN_B_PREFIX) ||
+    customId.startsWith(MATCH_ROUND_DRAW_PREFIX) ||
+    customId.startsWith(MATCH_ROUND_CONFIRM_PREFIX) ||
+    customId.startsWith(MATCH_CLIP_MODAL_OPEN_PREFIX);
 
   if (!isMatchButton) return false;
   if (!interaction.guildId) return true;
@@ -248,6 +290,93 @@ export async function handleMatchButtonInteraction(params: {
       return true;
     }
 
+    // Open Video Clip modal after all 3 rounds are locked
+    if (customId.startsWith(MATCH_CLIP_MODAL_OPEN_PREFIX)) {
+      const matchCode = customId.slice(MATCH_CLIP_MODAL_OPEN_PREFIX.length);
+      const modal = new ModalBuilder()
+        .setCustomId(`${MATCH_CLIP_MODAL_SUBMIT_PREFIX}${matchCode}`)
+        .setTitle(`Submit Match Clip (${matchCode})`);
+      const input = new TextInputBuilder()
+        .setCustomId(MATCH_CLIP_URL_INPUT_ID)
+        .setLabel('YouTube or Medal.tv clip link')
+        .setPlaceholder('https://medal.tv/games/... or https://youtu.be/...')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true);
+      modal.addComponents(
+        new ActionRowBuilder<TextInputBuilder>().addComponents(input),
+      );
+      await interaction.showModal(modal);
+      return true;
+    }
+
+    // Live Round-by-Round claim or confirm buttons
+    if (
+      customId.startsWith(MATCH_ROUND_WIN_A_PREFIX) ||
+      customId.startsWith(MATCH_ROUND_WIN_B_PREFIX) ||
+      customId.startsWith(MATCH_ROUND_DRAW_PREFIX) ||
+      customId.startsWith(MATCH_ROUND_CONFIRM_PREFIX)
+    ) {
+      const isConfirm = customId.startsWith(MATCH_ROUND_CONFIRM_PREFIX);
+      const prefix = isConfirm
+        ? MATCH_ROUND_CONFIRM_PREFIX
+        : customId.startsWith(MATCH_ROUND_WIN_A_PREFIX)
+          ? MATCH_ROUND_WIN_A_PREFIX
+          : customId.startsWith(MATCH_ROUND_WIN_B_PREFIX)
+            ? MATCH_ROUND_WIN_B_PREFIX
+            : MATCH_ROUND_DRAW_PREFIX;
+
+      const [matchCode, roundRaw] = customId.slice(prefix.length).split(':');
+      const roundNumber = Number(roundRaw) as 1 | 2 | 3;
+      if (!matchCode || ![1, 2, 3].includes(roundNumber)) {
+        return true;
+      }
+
+      const res = isConfirm
+        ? await matchmakingService.confirmPendingRound({
+            guildId: interaction.guildId,
+            matchCode,
+            actorDiscordId: interaction.user.id,
+            roundNumber,
+          })
+        : await matchmakingService.recordRoundClaim({
+            guildId: interaction.guildId,
+            matchCode,
+            actorDiscordId: interaction.user.id,
+            roundNumber,
+            claimedOutcome:
+              prefix === MATCH_ROUND_WIN_A_PREFIX
+                ? 'A'
+                : prefix === MATCH_ROUND_WIN_B_PREFIX
+                  ? 'B'
+                  : 'DRAW',
+          });
+
+      const [userA, userB] = await Promise.all([
+        client.users.fetch(res.match.playerADiscordId).catch(() => null),
+        res.match.playerBDiscordId
+          ? client.users.fetch(res.match.playerBDiscordId).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const playerALabel = userA?.username ?? 'Player 1';
+      const playerBLabel = userB?.username ?? 'Player 2';
+
+      await interaction.update({
+        embeds: [
+          buildRoundTrackerEmbed({
+            match: res.match,
+            playerALabel,
+            playerBLabel,
+          }),
+        ],
+        components: buildRoundTrackerButtons({
+          match: res.match,
+          playerALabel,
+          playerBLabel,
+        }),
+      });
+      return true;
+    }
+
     if (customId.startsWith(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX)) {
       const matchCode = customId.slice(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX.length);
       const res = await matchmakingService.requestMutualCancel({
@@ -290,6 +419,97 @@ export async function handleMatchButtonInteraction(params: {
     } else {
       await interaction.reply({ content: msg, ephemeral: true });
     }
+    return true;
+  }
+}
+
+export async function handleMatchClipModalSubmit(params: {
+  interaction: ModalSubmitInteraction;
+  client: Client;
+  matchmakingService: MatchmakingService;
+  loadGuildPolicy: (guildId: string) => Promise<MatchGuildPolicy>;
+  logger: Logger;
+}): Promise<boolean> {
+  const { interaction, client, matchmakingService, loadGuildPolicy, logger } =
+    params;
+  if (!interaction.customId.startsWith(MATCH_CLIP_MODAL_SUBMIT_PREFIX)) {
+    return false;
+  }
+  if (!interaction.guildId) return true;
+
+  await interaction.deferReply({ ephemeral: true });
+  const matchCode = interaction.customId.slice(
+    MATCH_CLIP_MODAL_SUBMIT_PREFIX.length,
+  );
+  const videoUrl = interaction.fields.getTextInputValue(MATCH_CLIP_URL_INPUT_ID);
+
+  try {
+    const res = await matchmakingService.submitClipAndFinalizeRoundMatch({
+      guildId: interaction.guildId,
+      matchCode,
+      submitterDiscordId: interaction.user.id,
+      videoUrl,
+    });
+
+    const policy = await loadGuildPolicy(interaction.guildId);
+
+    if (res.frozenUnderReview) {
+      await interaction.editReply({
+        content: `match \`${matchCode}\` finished very fast (${res.speedDurationSeconds ?? '?'}s) and was flagged for quick mod review (0 elo issued yet)`,
+      });
+      return true;
+    }
+
+    if (res.confirmed) {
+      const resultEmbed = buildMatchResultEmbed({
+        match: res.confirmed.match,
+        playerA: res.confirmed.playerA,
+        playerB: res.confirmed.playerB,
+        deltaA: res.confirmed.eloOutcome.deltaA,
+        deltaB: res.confirmed.eloOutcome.deltaB,
+        eloAfterA: res.confirmed.eloOutcome.eloAfterA,
+        eloAfterB: res.confirmed.eloOutcome.eloAfterB,
+        rankAfterA: res.confirmed.playerA.rank,
+        rankAfterB: res.confirmed.playerB.rank,
+        state: 'CONFIRMED',
+      });
+
+      // Post 2-column Win / Lost card straight into #1v1-results
+      if (policy.resultsChannelId && client.isReady()) {
+        const resCh = await client.channels
+          .fetch(policy.resultsChannelId)
+          .catch(() => null);
+        if (resCh && resCh.isTextBased() && 'send' in resCh) {
+          await (resCh as TextChannel).send({ embeds: [resultEmbed] });
+        }
+      }
+
+      // Update live round tracker message inside match thread and lock/archive thread
+      if (interaction.channel && interaction.channel.isTextBased() && 'send' in interaction.channel) {
+        await (interaction.channel as TextChannel).send({
+          content: `match \`${matchCode}\` finalized and posted to ${policy.resultsChannelId ? `<#${policy.resultsChannelId}>` : '#1v1-results'}. locking thread now`,
+          embeds: [resultEmbed],
+        });
+      }
+
+      if (res.match.threadId) {
+        await archiveMatchThreadSafe(client, res.match.threadId, logger);
+      }
+
+      await interaction.editReply({
+        content: `clip verified! elo updated and result posted to ${policy.resultsChannelId ? `<#${policy.resultsChannelId}>` : '#1v1-results'}`,
+      });
+    }
+    return true;
+  } catch (err) {
+    const msg =
+      err instanceof DomainError
+        ? err.message
+        : 'couldnt finalize match with that clip, try again';
+    if (!(err instanceof DomainError)) {
+      logger.error({ err, matchCode }, 'Unhandled error in match clip modal submit');
+    }
+    await interaction.editReply({ content: msg });
     return true;
   }
 }

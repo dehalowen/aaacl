@@ -245,6 +245,7 @@ describe('Live Fixes: r1-r10 Ranks, ... Ability Pool, [New Code] Button & Typed 
       verificationChannelId: null,
       rulesChannelId: null,
       searchChannelId: null,
+      searchPanelMessageId: null,
       resultsChannelId: null,
       streaksChannelId: null,
       leaderboardChannelId: null,

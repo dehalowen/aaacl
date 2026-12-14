@@ -13,6 +13,10 @@ import { createEloCommands } from './commands/elo/elo.commands.js';
 import { createMatchCommands } from './commands/matches/match.commands.js';
 import { createPhase5Commands } from './commands/moderation/moderation.commands.js';
 import { createPhase6Commands } from './commands/admin/admin.commands.js';
+import { createSearchPanelCommand } from '../modules/matches/smart-queue.discord.js';
+import { createBattleCommands } from '../modules/battles/battle.discord.js';
+import type { SmartQueueService } from '../modules/matches/smart-queue.service.js';
+import type { BattleService } from '../modules/battles/battle.service.js';
 import type { RobloxVerificationService } from '../modules/verification/verification.service.js';
 import type { EloService } from '../modules/elo/elo.service.js';
 import type { MatchmakingService } from '../modules/matches/matchmaking.service.js';
@@ -77,6 +81,15 @@ async function runCli(): Promise<void> {
       moderationService: {} as ModerationService,
     }),
     ...createPhase6Commands({} as AdminService),
+    createSearchPanelCommand({
+      smartQueue: {} as SmartQueueService,
+      getClient: () => null,
+      logger,
+    }),
+    ...createBattleCommands({
+      battleService: {} as BattleService,
+      getClient: () => null,
+    }),
   ]);
 
   await deploySlashCommands({

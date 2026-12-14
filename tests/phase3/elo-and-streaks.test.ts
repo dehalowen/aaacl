@@ -104,6 +104,8 @@ class InMemoryEloStore implements EloStore {
       wins: overrides.wins ?? 0,
       losses: overrides.losses ?? 0,
       draws: overrides.draws ?? 0,
+      battleWins: overrides.battleWins ?? 0,
+      battleLosses: overrides.battleLosses ?? 0,
       currentWinStreak: overrides.currentWinStreak ?? 0,
       bestWinStreak: overrides.bestWinStreak ?? 0,
       streakStartedAt: overrides.streakStartedAt ?? null,

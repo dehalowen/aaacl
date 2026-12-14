@@ -36,10 +36,10 @@ services:
       - key: FOUNDER_IDS
         sync: false
       - key: ROBLOX_CLIENT_ID
-        sync: false
+        value: ""
       - key: ROBLOX_CLIENT_SECRET
-        sync: false
+        value: ""
       - key: ROBLOX_REDIRECT_URI
-        sync: false
+        value: ""
       - key: OAUTH_STATE_SECRET
         sync: false

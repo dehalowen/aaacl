@@ -11,6 +11,8 @@ export interface DefaultRankSeed {
 }
 
 export const DEFAULT_VERIFIED_ROLE_ID = '1579634447362293880';
+export const DEFAULT_SEARCH_CHANNEL_ID = '1579441895891935365';
+export const DEFAULT_RESULTS_CHANNEL_ID = '1579632054956466237';
 
 export const DEFAULT_AACL_RANKS: readonly DefaultRankSeed[] = [
   { rankNumber: 1, code: 'RANK_1_STARTER', name: 'r1', minElo: 0, maxElo: 799, discordRoleId: '1579448108126048326', colorHex: '#95A5A6' },
@@ -104,6 +106,9 @@ export class PrismaGuildConfigService implements GuildConfigRepository {
           commandPrefix: this.defaultPrefix,
           founderIds: Array.from(new Set(founderIds)),
           verifiedRoleId: DEFAULT_VERIFIED_ROLE_ID,
+          searchChannelId: DEFAULT_SEARCH_CHANNEL_ID,
+          resultsChannelId: DEFAULT_RESULTS_CHANNEL_ID,
+          requireVideoOnEveryMatch: true,
         },
       });
 

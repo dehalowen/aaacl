@@ -1,4 +1,11 @@
-import type { Match, MatchMode, PlayerProfile, QueueBan, Ticket } from '@prisma/client';
+import type {
+  Match,
+  MatchMode,
+  PlayerProfile,
+  QueueBan,
+  RoundOutcome,
+  Ticket,
+} from '@prisma/client';
 import type { Logger } from 'pino';
 import {
   AuthorizationError,
@@ -105,6 +112,56 @@ export interface DisconnectRedoOutcome {
   videoUrl: string;
   triggeredForfeit: boolean;
   forfeit?: MatchForfeitedView;
+}
+
+export interface RoundTrackerActionResult {
+  match: Match;
+  activeRound: 1 | 2 | 3 | null;
+  allRoundsLocked: boolean;
+  lockedImmediately: boolean;
+  needsOpponentConfirm: boolean;
+  scoreA: number;
+  scoreB: number;
+}
+
+export interface RoundClipFinalizedResult {
+  frozenUnderReview: boolean;
+  match: Match;
+  speedDurationSeconds?: number | null;
+  confirmed?: MatchConfirmedView;
+}
+
+export function computeRoundScores(match: Pick<Match, 'round1Result' | 'round2Result' | 'round3Result'>): {
+  scoreA: number;
+  scoreB: number;
+  activeRound: 1 | 2 | 3 | null;
+  allRoundsLocked: boolean;
+} {
+  let scoreA = 0;
+  let scoreB = 0;
+  const rounds = [match.round1Result, match.round2Result, match.round3Result];
+  for (const r of rounds) {
+    if (r === 'A') scoreA += 1;
+    else if (r === 'B') scoreB += 1;
+    else if (r === 'DRAW') {
+      scoreA += 0.5;
+      scoreB += 0.5;
+    }
+  }
+  const activeRound: 1 | 2 | 3 | null =
+    match.round1Result === null
+      ? 1
+      : match.round2Result === null
+        ? 2
+        : match.round3Result === null
+          ? 3
+          : null;
+  return {
+    scoreA,
+    scoreB,
+    activeRound,
+    allRoundsLocked: activeRound === null,
+  };
 }
 
 export interface MatchNotificationHooks {
@@ -647,6 +704,14 @@ export class MatchmakingService {
           rawUrl: validatedProof.rawUrl,
         });
       }
+    } else if (
+      policy.requireVideoOnEveryMatch &&
+      !match.playerAVideoUrl &&
+      !match.playerBVideoUrl
+    ) {
+      throw new ValidationError(
+        'video clip is required on every ranked 1v1 match (paste a youtube or medal.tv link)',
+      );
     }
 
     // Speed anomaly check (<90s) -> freeze as UNDER_REVIEW without issuing Elo or starting 30m timer
@@ -876,7 +941,13 @@ export class MatchmakingService {
       });
     }
 
-    if (currentMatch.requiresVideoAudit) {
+    if (policy.requireVideoOnEveryMatch) {
+      if (!currentMatch.playerAVideoUrl && !currentMatch.playerBVideoUrl) {
+        throw new ValidationError(
+          'at least one youtube or medal.tv clip link is required before finalizing this match',
+        );
+      }
+    } else if (currentMatch.requiresVideoAudit) {
       if (!currentMatch.playerAVideoUrl || !currentMatch.playerBVideoUrl) {
         const missingWho = !currentMatch.playerAVideoUrl && !currentMatch.playerBVideoUrl
           ? 'both players'
@@ -1232,12 +1303,420 @@ export class MatchmakingService {
       };
     }
 
+    // Clear any unconfirmed pending claim on the disconnected round while preserving locked rounds
+    if (
+      !recorded.triggeredForfeit &&
+      this.store.updateRoundTrackerState &&
+      match.pendingRoundNumber === params.roundNumber
+    ) {
+      await this.store.updateRoundTrackerState(match.id, {
+        pendingRoundNumber: null,
+        pendingRoundClaim: null,
+        pendingRoundClaimedBy: null,
+      });
+    }
+
     return {
       match: recorded.match,
       roundNumber: params.roundNumber,
       redoCount: recorded.redoCount,
       videoUrl: validated.rawUrl,
       triggeredForfeit: false,
+    };
+  }
+
+  async createMatchedPairFromQueue(params: {
+    guildId: string;
+    playerADiscordId: string;
+    playerBDiscordId: string;
+    matchMode: MatchMode;
+    abilityCode: string;
+    abilityName: string;
+    opponentAbilityCode?: string | null;
+    opponentAbilityName?: string | null;
+    matchmakingNote?: string | null;
+    now?: Date;
+  }): Promise<MatchJoinedResult> {
+    if (!this.store.createActiveMatchedPair) {
+      throw new Error('MatchStore does not support createActiveMatchedPair');
+    }
+    const now = params.now ?? new Date();
+    const policy = await this.loadGuildPolicy(params.guildId);
+    const [playerA, playerB] = await Promise.all([
+      this.getPlayerCardStats(params.guildId, params.playerADiscordId, now),
+      this.getPlayerCardStats(params.guildId, params.playerBDiscordId, now),
+    ]);
+
+    const priorMatches24h = await this.eloService.getPriorMatches24h(
+      params.guildId,
+      params.playerADiscordId,
+      params.playerBDiscordId,
+      now,
+    );
+    const sameOpponentMultiplier = getSameOpponentMultiplier(priorMatches24h);
+
+    const match = await this.store.createActiveMatchedPair({
+      guildId: params.guildId,
+      seasonNumber: policy.currentSeasonNumber,
+      matchMode: params.matchMode,
+      abilityCode: params.abilityCode,
+      abilityName: params.abilityName,
+      opponentAbilityCode: params.opponentAbilityCode ?? null,
+      opponentAbilityName: params.opponentAbilityName ?? null,
+      matchmakingNote: params.matchmakingNote ?? null,
+      playerADiscordId: params.playerADiscordId,
+      playerBDiscordId: params.playerBDiscordId,
+      playerAEloBefore: playerA.profile.elo,
+      playerBEloBefore: playerB.profile.elo,
+      priorMatches24h,
+      sameOpponentMultiplier,
+      now,
+    });
+
+    const stakes = previewMatchStakes(
+      {
+        elo: playerA.profile.elo,
+        rankedMatchesPlayed: playerA.profile.rankedMatchesPlayed,
+      },
+      {
+        elo: playerB.profile.elo,
+        rankedMatchesPlayed: playerB.profile.rankedMatchesPlayed,
+      },
+      priorMatches24h,
+    );
+
+    return { match, playerA, playerB, stakes };
+  }
+
+  async attachRoundTrackerMessage(
+    matchId: string,
+    messageId: string,
+  ): Promise<Match | null> {
+    if (!this.store.attachRoundTrackerMessage) return null;
+    return this.store.attachRoundTrackerMessage(matchId, messageId);
+  }
+
+  async recordRoundClaim(params: {
+    guildId: string;
+    matchCode: string;
+    actorDiscordId: string;
+    roundNumber: 1 | 2 | 3;
+    claimedOutcome: RoundOutcome;
+  }): Promise<RoundTrackerActionResult> {
+    if (!this.store.updateRoundTrackerState) {
+      throw new Error('MatchStore does not support updateRoundTrackerState');
+    }
+    const match = await this.store.findMatchByCode(params.guildId, params.matchCode);
+    if (!match || !match.playerBDiscordId) {
+      throw new NotFoundError('couldnt find that active match', 'MATCH_NOT_FOUND');
+    }
+    if (match.status !== 'IN_PROGRESS') {
+      throw new ConflictError(
+        `match is already ${match.status.toLowerCase().replaceAll('_', ' ')}`,
+        'INVALID_MATCH_STATE',
+      );
+    }
+
+    const isA = match.playerADiscordId === params.actorDiscordId;
+    const isB = match.playerBDiscordId === params.actorDiscordId;
+    if (!isA && !isB) {
+      throw new AuthorizationError('ur not in this match', 'NOT_MATCH_PARTICIPANT');
+    }
+
+    const state = computeRoundScores(match);
+    if (state.allRoundsLocked) {
+      throw new ConflictError(
+        'all 3 rounds are locked, submit ur video clip to finalize',
+        'ALL_ROUNDS_LOCKED',
+      );
+    }
+    if (state.activeRound !== params.roundNumber) {
+      throw new ValidationError(`u need to score round ${state.activeRound} first`);
+    }
+
+    // Smart Lock Logic: if the loser concedes (A clicks B Won, or B clicks A Won), lock IMMEDIATELY
+    const loserConceded =
+      (isA && params.claimedOutcome === 'B') ||
+      (isB && params.claimedOutcome === 'A');
+
+    let updated: Match;
+    if (loserConceded) {
+      const roundField =
+        params.roundNumber === 1
+          ? { round1Result: params.claimedOutcome }
+          : params.roundNumber === 2
+            ? { round2Result: params.claimedOutcome }
+            : { round3Result: params.claimedOutcome };
+
+      updated = await this.store.updateRoundTrackerState(match.id, {
+        ...roundField,
+        pendingRoundNumber: null,
+        pendingRoundClaim: null,
+        pendingRoundClaimedBy: null,
+      });
+    } else {
+      updated = await this.store.updateRoundTrackerState(match.id, {
+        pendingRoundNumber: params.roundNumber,
+        pendingRoundClaim: params.claimedOutcome,
+        pendingRoundClaimedBy: params.actorDiscordId,
+      });
+    }
+
+    const next = computeRoundScores(updated);
+    return {
+      match: updated,
+      activeRound: next.activeRound,
+      allRoundsLocked: next.allRoundsLocked,
+      lockedImmediately: loserConceded,
+      needsOpponentConfirm: !loserConceded,
+      scoreA: next.scoreA,
+      scoreB: next.scoreB,
+    };
+  }
+
+  async confirmPendingRound(params: {
+    guildId: string;
+    matchCode: string;
+    actorDiscordId: string;
+    roundNumber: 1 | 2 | 3;
+  }): Promise<RoundTrackerActionResult> {
+    if (!this.store.updateRoundTrackerState) {
+      throw new Error('MatchStore does not support updateRoundTrackerState');
+    }
+    const match = await this.store.findMatchByCode(params.guildId, params.matchCode);
+    if (!match || !match.playerBDiscordId) {
+      throw new NotFoundError('couldnt find that active match', 'MATCH_NOT_FOUND');
+    }
+    if (match.status !== 'IN_PROGRESS') {
+      throw new ConflictError(
+        `match is already ${match.status.toLowerCase().replaceAll('_', ' ')}`,
+        'INVALID_MATCH_STATE',
+      );
+    }
+
+    const isParticipant =
+      match.playerADiscordId === params.actorDiscordId ||
+      match.playerBDiscordId === params.actorDiscordId;
+    if (!isParticipant) {
+      throw new AuthorizationError('ur not in this match', 'NOT_MATCH_PARTICIPANT');
+    }
+
+    if (
+      match.pendingRoundNumber !== params.roundNumber ||
+      !match.pendingRoundClaim ||
+      !match.pendingRoundClaimedBy
+    ) {
+      throw new ConflictError(
+        `round ${params.roundNumber} has no pending claim to confirm`,
+        'NO_PENDING_ROUND',
+      );
+    }
+
+    if (match.pendingRoundClaimedBy === params.actorDiscordId) {
+      throw new AuthorizationError(
+        'u cant confirm ur own round claim, wait for ur opponent',
+        'SELF_CONFIRM_FORBIDDEN',
+      );
+    }
+
+    const roundField =
+      params.roundNumber === 1
+        ? { round1Result: match.pendingRoundClaim }
+        : params.roundNumber === 2
+          ? { round2Result: match.pendingRoundClaim }
+          : { round3Result: match.pendingRoundClaim };
+
+    const updated = await this.store.updateRoundTrackerState(match.id, {
+      ...roundField,
+      pendingRoundNumber: null,
+      pendingRoundClaim: null,
+      pendingRoundClaimedBy: null,
+    });
+
+    const next = computeRoundScores(updated);
+    return {
+      match: updated,
+      activeRound: next.activeRound,
+      allRoundsLocked: next.allRoundsLocked,
+      lockedImmediately: true,
+      needsOpponentConfirm: false,
+      scoreA: next.scoreA,
+      scoreB: next.scoreB,
+    };
+  }
+
+  async submitClipAndFinalizeRoundMatch(params: {
+    guildId: string;
+    matchCode: string;
+    submitterDiscordId: string;
+    videoUrl: string;
+    now?: Date;
+  }): Promise<RoundClipFinalizedResult> {
+    if (!this.store.finalizeFromRoundTrackerTx) {
+      throw new Error('MatchStore does not support finalizeFromRoundTrackerTx');
+    }
+    const now = params.now ?? new Date();
+    const policy = await this.loadGuildPolicy(params.guildId);
+    const match = await this.store.findMatchByCode(params.guildId, params.matchCode);
+    if (!match || !match.playerBDiscordId) {
+      throw new NotFoundError('couldnt find that active match', 'MATCH_NOT_FOUND');
+    }
+
+    const isPlayerA = match.playerADiscordId === params.submitterDiscordId;
+    const isPlayerB = match.playerBDiscordId === params.submitterDiscordId;
+    if (!isPlayerA && !isPlayerB) {
+      throw new AuthorizationError('ur not in this match', 'NOT_MATCH_PARTICIPANT');
+    }
+
+    if (match.status !== 'IN_PROGRESS') {
+      throw new ConflictError(
+        `this match is already ${match.status.toLowerCase().replaceAll('_', ' ')}`,
+        'ALREADY_FINALIZED',
+      );
+    }
+
+    const roundState = computeRoundScores(match);
+    if (!roundState.allRoundsLocked) {
+      throw new ValidationError(
+        `finish locking all 3 rounds first (currently on round ${roundState.activeRound})`,
+      );
+    }
+
+    // Mandatory canonical YouTube / Medal.tv clip validation
+    const validatedProof = validateAndNormalizeVideoUrl(
+      params.videoUrl,
+      policy.allowedVideoHosts,
+    );
+
+    if (this.integrityService) {
+      await this.integrityService.assertUniqueVideoProof({
+        guildId: params.guildId,
+        matchId: match.id,
+        matchCode: match.matchCode,
+        submitterDiscordId: params.submitterDiscordId,
+        normalizedUrl: validatedProof.normalizedUrl,
+        rawUrl: validatedProof.rawUrl,
+      });
+    }
+
+    const pointsA = roundState.scoreA;
+    const pointsB = roundState.scoreB;
+    const winnerDiscordId =
+      pointsA > pointsB
+        ? match.playerADiscordId
+        : pointsB > pointsA
+          ? match.playerBDiscordId
+          : null;
+
+    // Speed anomaly check (<90s)
+    if (this.integrityService) {
+      const speedCheck = await this.integrityService.checkSpeedAnomaly({
+        guildId: params.guildId,
+        match,
+        submitterDiscordId: params.submitterDiscordId,
+        now,
+      });
+      if (speedCheck.isTooFast) {
+        const frozen = await this.store.freezeMatchUnderReviewAtomically({
+          matchId: match.id,
+          guildId: params.guildId,
+          submittedByDiscordId: params.submitterDiscordId,
+          pointsA,
+          pointsB,
+          winnerDiscordId,
+          requiresVideoAudit: true,
+          submitterIsPlayerA: isPlayerA,
+          videoProof: validatedProof,
+          confirmDeadlineAt: now,
+          now,
+        });
+        if (!frozen.frozen) {
+          throw new ConflictError('match was already finalized', 'ALREADY_FINALIZED');
+        }
+        return {
+          frozenUnderReview: true,
+          match: frozen.match,
+          speedDurationSeconds: speedCheck.durationSeconds,
+        };
+      }
+    }
+
+    // Atomic state claim prevents double-finalization
+    const claimed = await this.store.finalizeFromRoundTrackerTx({
+      matchId: match.id,
+      guildId: params.guildId,
+      submittedByDiscordId: params.submitterDiscordId,
+      pointsA,
+      pointsB,
+      winnerDiscordId,
+      submitterIsPlayerA: isPlayerA,
+      videoProof: validatedProof,
+      now,
+    });
+    if (!claimed.claimed) {
+      throw new ConflictError('this match was already finalized', 'ALREADY_FINALIZED');
+    }
+
+    const eloOutcome = await this.eloService.applyRankedMatchOutcome({
+      guildId: params.guildId,
+      matchId: match.id,
+      matchCode: match.matchCode,
+      playerADiscordId: match.playerADiscordId,
+      playerBDiscordId: match.playerBDiscordId,
+      pointsA,
+      pointsB,
+      priorMatches24h: match.priorMatches24h,
+      now,
+    });
+
+    const finalizedMatch = await this.store.updateMatchFinalElo(match.id, {
+      playerAEloAfter: eloOutcome.eloAfterA,
+      playerBEloAfter: eloOutcome.eloAfterB,
+      playerAEloDelta: eloOutcome.deltaA,
+      playerBEloDelta: eloOutcome.deltaB,
+    });
+
+    if (finalizedMatch.threadId) {
+      await this.scheduler.schedule({
+        dedupeKey: buildThreadArchiveDedupeKey(match.id),
+        guildId: params.guildId,
+        jobType: 'MATCH_THREAD_ARCHIVE',
+        runAt: new Date(now.getTime() + 15_000),
+        payload: {
+          guildId: params.guildId,
+          threadId: finalizedMatch.threadId,
+        },
+      });
+    }
+
+    const [playerA, playerB, allRanks] = await Promise.all([
+      this.getPlayerCardStats(params.guildId, match.playerADiscordId, now),
+      this.getPlayerCardStats(params.guildId, match.playerBDiscordId, now),
+      this.eloService.getRankDefinitions(params.guildId),
+    ]);
+
+    let integrityReport: CompletedMatchIntegrityReport | undefined;
+    if (this.integrityService) {
+      integrityReport = await this.integrityService.evaluateCompletedMatch({
+        guildId: params.guildId,
+        match: finalizedMatch,
+        playerARank: playerA.rank,
+        playerBRank: playerB.rank,
+        allRanks,
+        now,
+      });
+    }
+
+    return {
+      frozenUnderReview: false,
+      match: finalizedMatch,
+      confirmed: {
+        match: finalizedMatch,
+        playerA,
+        playerB,
+        eloOutcome,
+        integrityReport,
+      },
     };
   }
 }

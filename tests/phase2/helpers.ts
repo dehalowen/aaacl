@@ -200,6 +200,8 @@ export class InMemoryVerificationStore implements VerificationStore {
       wins: prev?.wins ?? 0,
       losses: prev?.losses ?? 0,
       draws: prev?.draws ?? 0,
+      battleWins: prev?.battleWins ?? 0,
+      battleLosses: prev?.battleLosses ?? 0,
       currentWinStreak: prev?.currentWinStreak ?? 0,
       bestWinStreak: prev?.bestWinStreak ?? 0,
       streakStartedAt: prev?.streakStartedAt ?? null,

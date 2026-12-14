@@ -44,6 +44,37 @@ enum MatchMode {
   P2W_VS_F2P
 }
 
+enum QueueModePreference {
+  MIRROR
+  OPEN
+  ANY
+}
+
+enum RoundOutcome {
+  A
+  B
+  DRAW
+}
+
+enum BattleMode {
+  TWO_VS_TWO
+  THREE_VS_THREE
+  FOUR_VS_FOUR
+}
+
+enum BattleTeamSetup {
+  AUTO_BALANCE
+  CAPTAIN_DRAFT
+}
+
+enum BattleStatus {
+  OPEN
+  DRAFTING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
 enum MatchResultSource {
   PLAYER_CONFIRMED
   CONFIRM_TIMEOUT_FORFEIT
@@ -150,6 +181,7 @@ model GuildConfig {
   verificationChannelId       String?
   rulesChannelId              String?
   searchChannelId             String?
+  searchPanelMessageId        String?
   resultsChannelId            String?
   streaksChannelId            String?
   leaderboardChannelId        String?
@@ -174,7 +206,7 @@ model GuildConfig {
   leaverPenaltyTotalElo       Int      @default(25)
   leaverQueueBanMinutes       Int      @default(120)
   randomAuditPercent          Int      @default(10)
-  requireVideoOnEveryMatch    Boolean  @default(false)
+  requireVideoOnEveryMatch    Boolean  @default(true)
   allowedVideoHosts           String[] @default(["medal.tv", "youtube.com", "youtu.be"])
 
   // Streak Configuration
@@ -285,6 +317,8 @@ model PlayerProfile {
   wins                      Int       @default(0)
   losses                    Int       @default(0)
   draws                     Int       @default(0)
+  battleWins                Int       @default(0)
+  battleLosses              Int       @default(0)
 
   // Streaks
   currentWinStreak          Int       @default(0)
@@ -374,6 +408,15 @@ model Match {
   searchMessageId        String?
   threadId               String?
   resultMessageId        String?
+  roundTrackerMessageId  String?
+  matchmakingNote        String?
+
+  round1Result           RoundOutcome?
+  round2Result           RoundOutcome?
+  round3Result           RoundOutcome?
+  pendingRoundNumber     Int?
+  pendingRoundClaim      RoundOutcome?
+  pendingRoundClaimedBy  String?
 
   submittedByDiscordId   String?
   confirmedByDiscordId   String?
@@ -648,4 +691,48 @@ model SeasonSnapshot {
 
   @@unique([guildId, seasonNumber, discordId])
   @@index([guildId, seasonNumber, finalElo])
+}
+
+model PlayerMatchPreference {
+  id                    String              @id @default(cuid())
+  guildId               String
+  discordId             String
+  topAbilities          String[]            @default([])
+  wantedOpponentAbility String?
+  modePreference        QueueModePreference @default(ANY)
+  allowP2W              Boolean             @default(true)
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  @@unique([guildId, discordId])
+  @@index([guildId])
+}
+
+model OrganizedBattle {
+  id                String          @id @default(cuid())
+  battleCode        String          @unique
+  guildId           String
+  hostDiscordId     String
+  mode              BattleMode
+  teamSetup         BattleTeamSetup @default(AUTO_BALANCE)
+  allowP2W          Boolean         @default(true)
+  status            BattleStatus    @default(OPEN)
+  note              String?
+  channelId         String?
+  lobbyMessageId    String?
+  threadId          String?
+  rosterDiscordIds  String[]        @default([])
+  teamADiscordIds   String[]        @default([])
+  teamBDiscordIds   String[]        @default([])
+  captainADiscordId String?
+  captainBDiscordId String?
+  nextPickCaptain   String?
+  winnerTeam        String?
+  videoUrl          String?
+  startedAt         DateTime?
+  completedAt       DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@index([guildId, status])
 }

@@ -20,6 +20,13 @@ export const MATCH_CONFIRM_BUTTON_PREFIX = 'aacl:match:confirm:';
 export const MATCH_REPORT_BUTTON_PREFIX = 'aacl:match:report:';
 export const MATCH_DC_BUTTON_PREFIX = 'aacl:match:dc:';
 export const MATCH_MUTUAL_CANCEL_BUTTON_PREFIX = 'aacl:match:cancel:';
+export const MATCH_ROUND_WIN_A_PREFIX = 'aacl:match:rwa:';
+export const MATCH_ROUND_WIN_B_PREFIX = 'aacl:match:rwb:';
+export const MATCH_ROUND_DRAW_PREFIX = 'aacl:match:rdraw:';
+export const MATCH_ROUND_CONFIRM_PREFIX = 'aacl:match:rconf:';
+export const MATCH_CLIP_MODAL_OPEN_PREFIX = 'aacl:match:clipopen:';
+export const MATCH_CLIP_MODAL_SUBMIT_PREFIX = 'aacl:match:clipsub:';
+export const MATCH_CLIP_URL_INPUT_ID = 'clip_url';
 
 export function formatCasualRank(
   rank: Pick<RankTierDefinition, 'rankNumber' | 'name'>,
@@ -147,10 +154,10 @@ export function buildMatchBriefingEmbed(params: {
       : '';
 
   const modeLabel = formatMatchModeLabel(match.matchMode);
-  const abilityRuleLine =
-    match.matchMode === 'P2W_VS_F2P'
-      ? `**Mode:** **${modeLabel}** | **Ability:** **${formatMatchAbilityDisplay(match)}** (play all 3 rounds, even at 2-0)`
-      : `**Mode:** **${modeLabel}** | **Mirror Ability:** **${match.abilityName}** (both players use this for all 3 rounds, even at 2-0)`;
+  const queueTag = match.matchmakingNote ? ` (${match.matchmakingNote})` : '';
+  const abilityRuleLine = match.opponentAbilityName && match.opponentAbilityName !== match.abilityName
+    ? `**Mode:** **${modeLabel}**${queueTag} | **Abilities:** P1 **${match.abilityName}** vs P2 **${match.opponentAbilityName}** (play all 3 rounds, even at 2-0)`
+    : `**Mode:** **${modeLabel}**${queueTag} | **Mirror Ability:** **${match.abilityName}** (both players use this for all 3 rounds, even at 2-0)`;
 
   return new EmbedBuilder()
     .setTitle(`match ${match.matchCode} (${modeLabel})`)
@@ -182,7 +189,7 @@ export function buildMatchBriefingEmbed(params: {
       {
         name: 'Recording reminder',
         value:
-          'both players record all 3 rounds and keep the clip for 24h (medal/yt link needed if disputed, disconnect redo, or mod check). when done, post results with `/1vs1-results`',
+          'recording is mandatory on every ranked 1v1 (youtube or medal.tv clip required before Elo is awarded). track each round below and hit Submit Video Clip after round 3',
         inline: false,
       },
     )
@@ -388,6 +395,168 @@ export function buildMatchResultButtons(
         .setLabel('Report')
         .setStyle(ButtonStyle.Danger)
         .setDisabled(disabled),
+    ),
+  ];
+}
+
+function formatRoundOutcomeLabel(
+  outcome: Match['round1Result'],
+  playerALabel: string,
+  playerBLabel: string,
+): string {
+  if (outcome === 'A') return `✅ ${playerALabel} won`;
+  if (outcome === 'B') return `✅ ${playerBLabel} won`;
+  if (outcome === 'DRAW') return '🤝 Draw (0.5 - 0.5)';
+  return '⏳ not played yet';
+}
+
+export function buildRoundTrackerEmbed(params: {
+  match: Match;
+  playerALabel: string;
+  playerBLabel: string;
+}): EmbedBuilder {
+  const { match, playerALabel, playerBLabel } = params;
+  let scoreA = 0;
+  let scoreB = 0;
+  for (const r of [match.round1Result, match.round2Result, match.round3Result]) {
+    if (r === 'A') scoreA += 1;
+    else if (r === 'B') scoreB += 1;
+    else if (r === 'DRAW') {
+      scoreA += 0.5;
+      scoreB += 0.5;
+    }
+  }
+
+  const allLocked =
+    match.round1Result !== null &&
+    match.round2Result !== null &&
+    match.round3Result !== null;
+
+  const lines = [
+    `**Round 1:** ${formatRoundOutcomeLabel(match.round1Result, playerALabel, playerBLabel)}`,
+    `**Round 2:** ${formatRoundOutcomeLabel(match.round2Result, playerALabel, playerBLabel)}`,
+    `**Round 3:** ${formatRoundOutcomeLabel(match.round3Result, playerALabel, playerBLabel)}`,
+    '',
+    `**Score:** ${playerALabel} \`${scoreA}\` - \`${scoreB}\` ${playerBLabel}`,
+  ];
+
+  if (match.status === 'COMPLETED') {
+    lines.push('', '✅ **Match finalized & posted to #1v1-results**');
+  } else if (match.status === 'UNDER_REVIEW') {
+    lines.push('', '🛡️ **Held for mod review**');
+  } else if (match.status === 'DISPUTED') {
+    lines.push('', '🚩 **Frozen as disputed**');
+  } else if (allLocked) {
+    lines.push(
+      '',
+      '📎 all 3 rounds locked! click **Submit Video Clip** with a youtube or medal.tv link to finalize elo',
+    );
+  } else if (match.pendingRoundNumber && match.pendingRoundClaim && match.pendingRoundClaimedBy) {
+    const claimText =
+      match.pendingRoundClaim === 'A'
+        ? `${playerALabel} won`
+        : match.pendingRoundClaim === 'B'
+          ? `${playerBLabel} won`
+          : 'draw';
+    const waitingOn =
+      match.pendingRoundClaimedBy === match.playerADiscordId
+        ? `<@${match.playerBDiscordId}>`
+        : `<@${match.playerADiscordId}>`;
+    lines.push(
+      '',
+      `⏳ Round ${match.pendingRoundNumber} claimed (**${claimText}**) by <@${match.pendingRoundClaimedBy}>, waiting for ${waitingOn} to confirm`,
+    );
+  } else {
+    const nextRound =
+      match.round1Result === null ? 1 : match.round2Result === null ? 2 : 3;
+    lines.push(
+      '',
+      `play all 3 rounds even at 2-0. tap who won **Round ${nextRound}** (if the loser clicks, it locks right away)`,
+    );
+  }
+
+  return new EmbedBuilder()
+    .setTitle(`live round tracker (${match.matchCode})`)
+    .setColor(
+      match.status === 'COMPLETED'
+        ? 0x2ecc71
+        : allLocked
+          ? 0xf1c40f
+          : 0x3498db,
+    )
+    .setDescription(lines.join('\n'))
+    .setTimestamp();
+}
+
+export function buildRoundTrackerButtons(params: {
+  match: Match;
+  playerALabel: string;
+  playerBLabel: string;
+}): ActionRowBuilder<MessageActionRowComponentBuilder>[] {
+  const { match, playerALabel, playerBLabel } = params;
+  if (match.status !== 'IN_PROGRESS') {
+    return [];
+  }
+
+  const allLocked =
+    match.round1Result !== null &&
+    match.round2Result !== null &&
+    match.round3Result !== null;
+
+  if (allLocked) {
+    return [
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${MATCH_CLIP_MODAL_OPEN_PREFIX}${match.matchCode}`)
+          .setLabel('Submit Video Clip')
+          .setStyle(ButtonStyle.Success)
+          .setEmoji('📎'),
+        new ButtonBuilder()
+          .setCustomId(`${MATCH_REPORT_BUTTON_PREFIX}${match.matchCode}`)
+          .setLabel('Report')
+          .setStyle(ButtonStyle.Danger)
+          .setEmoji('🚩'),
+      ),
+    ];
+  }
+
+  const activeRound: 1 | 2 | 3 =
+    match.round1Result === null ? 1 : match.round2Result === null ? 2 : 3;
+
+  if (match.pendingRoundNumber === activeRound && match.pendingRoundClaim) {
+    return [
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${MATCH_ROUND_CONFIRM_PREFIX}${match.matchCode}:${activeRound}`)
+          .setLabel(`Confirm R${activeRound}`)
+          .setStyle(ButtonStyle.Success)
+          .setEmoji('✅'),
+        new ButtonBuilder()
+          .setCustomId(`${MATCH_REPORT_BUTTON_PREFIX}${match.matchCode}`)
+          .setLabel('Report')
+          .setStyle(ButtonStyle.Danger)
+          .setEmoji('🚩'),
+      ),
+    ];
+  }
+
+  const shortA = playerALabel.slice(0, 20);
+  const shortB = playerBLabel.slice(0, 20);
+
+  return [
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${MATCH_ROUND_WIN_A_PREFIX}${match.matchCode}:${activeRound}`)
+        .setLabel(`${shortA} Won R${activeRound}`)
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`${MATCH_ROUND_WIN_B_PREFIX}${match.matchCode}:${activeRound}`)
+        .setLabel(`${shortB} Won R${activeRound}`)
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`${MATCH_ROUND_DRAW_PREFIX}${match.matchCode}:${activeRound}`)
+        .setLabel(`Draw R${activeRound}`)
+        .setStyle(ButtonStyle.Secondary),
     ),
   ];
 }

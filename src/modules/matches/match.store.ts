@@ -7,6 +7,7 @@ import type {
   PairLock,
   PrismaClient,
   QueueBan,
+  RoundOutcome,
   Ticket,
 } from '@prisma/client';
 import {
@@ -74,6 +75,49 @@ export interface ForfeitTransitionInput {
   resultSource: MatchResultSource;
   queueBanMinutes: number;
   queueBanReason: string;
+  now: Date;
+}
+
+export interface CreateActiveMatchedPairInput {
+  guildId: string;
+  seasonNumber: number;
+  matchMode: MatchMode;
+  abilityCode: string;
+  abilityName: string;
+  opponentAbilityCode?: string | null;
+  opponentAbilityName?: string | null;
+  matchmakingNote?: string | null;
+  playerADiscordId: string;
+  playerBDiscordId: string;
+  playerAEloBefore: number;
+  playerBEloBefore: number;
+  priorMatches24h: number;
+  sameOpponentMultiplier: number;
+  now: Date;
+}
+
+export interface UpdateRoundTrackerInput {
+  round1Result?: RoundOutcome | null;
+  round2Result?: RoundOutcome | null;
+  round3Result?: RoundOutcome | null;
+  pendingRoundNumber?: number | null;
+  pendingRoundClaim?: RoundOutcome | null;
+  pendingRoundClaimedBy?: string | null;
+}
+
+export interface FinalizeRoundTrackerTxInput {
+  matchId: string;
+  guildId: string;
+  submittedByDiscordId: string;
+  pointsA: number;
+  pointsB: number;
+  winnerDiscordId: string | null;
+  submitterIsPlayerA: boolean;
+  videoProof: {
+    rawUrl: string;
+    normalizedUrl: string;
+    host: string;
+  };
   now: Date;
 }
 
@@ -172,6 +216,15 @@ export interface MatchStore {
     triggeredForfeit: boolean;
     match: Match;
   }>;
+  createActiveMatchedPair?(input: CreateActiveMatchedPairInput): Promise<Match>;
+  attachRoundTrackerMessage?(matchId: string, messageId: string): Promise<Match>;
+  updateRoundTrackerState?(
+    matchId: string,
+    data: UpdateRoundTrackerInput,
+  ): Promise<Match>;
+  finalizeFromRoundTrackerTx?(
+    input: FinalizeRoundTrackerTxInput,
+  ): Promise<{ claimed: true; match: Match } | { claimed: false }>;
 }
 
 export class PrismaMatchStore implements MatchStore {
@@ -740,6 +793,134 @@ export class PrismaMatchStore implements MatchStore {
       });
 
       return { redo, redoCount: nextCount, triggeredForfeit, match };
+    });
+  }
+
+  async createActiveMatchedPair(
+    input: CreateActiveMatchedPairInput,
+  ): Promise<Match> {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const matchCode = generateTenDigitMatchCode();
+      try {
+        return await this.prisma.match.create({
+          data: {
+            matchCode,
+            guildId: input.guildId,
+            seasonNumber: input.seasonNumber,
+            status: 'IN_PROGRESS',
+            matchMode: input.matchMode,
+            abilityCode: input.abilityCode,
+            abilityName: input.abilityName,
+            opponentAbilityCode: input.opponentAbilityCode ?? null,
+            opponentAbilityName: input.opponentAbilityName ?? null,
+            matchmakingNote: input.matchmakingNote ?? null,
+            creatorDiscordId: input.playerADiscordId,
+            playerADiscordId: input.playerADiscordId,
+            playerBDiscordId: input.playerBDiscordId,
+            playerAEloBefore: input.playerAEloBefore,
+            playerBEloBefore: input.playerBEloBefore,
+            priorMatches24h: input.priorMatches24h,
+            sameOpponentMultiplier: input.sameOpponentMultiplier,
+            startedAt: input.now,
+          },
+        });
+      } catch (err) {
+        const code = (err as { code?: string }).code;
+        if (code === 'P2002' && attempt < 4) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('Failed to generate unique 10-digit match code');
+  }
+
+  async attachRoundTrackerMessage(
+    matchId: string,
+    messageId: string,
+  ): Promise<Match> {
+    return this.prisma.match.update({
+      where: { id: matchId },
+      data: { roundTrackerMessageId: messageId },
+    });
+  }
+
+  async updateRoundTrackerState(
+    matchId: string,
+    data: UpdateRoundTrackerInput,
+  ): Promise<Match> {
+    return this.prisma.match.update({
+      where: { id: matchId },
+      data: {
+        ...(data.round1Result !== undefined
+          ? { round1Result: data.round1Result }
+          : {}),
+        ...(data.round2Result !== undefined
+          ? { round2Result: data.round2Result }
+          : {}),
+        ...(data.round3Result !== undefined
+          ? { round3Result: data.round3Result }
+          : {}),
+        ...(data.pendingRoundNumber !== undefined
+          ? { pendingRoundNumber: data.pendingRoundNumber }
+          : {}),
+        ...(data.pendingRoundClaim !== undefined
+          ? { pendingRoundClaim: data.pendingRoundClaim }
+          : {}),
+        ...(data.pendingRoundClaimedBy !== undefined
+          ? { pendingRoundClaimedBy: data.pendingRoundClaimedBy }
+          : {}),
+      },
+    });
+  }
+
+  async finalizeFromRoundTrackerTx(
+    input: FinalizeRoundTrackerTxInput,
+  ): Promise<{ claimed: true; match: Match } | { claimed: false }> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.match.updateMany({
+        where: {
+          id: input.matchId,
+          status: 'IN_PROGRESS',
+        },
+        data: {
+          status: 'COMPLETED',
+          submittedByDiscordId: input.submittedByDiscordId,
+          confirmedByDiscordId: input.submittedByDiscordId,
+          pointsA: input.pointsA,
+          pointsB: input.pointsB,
+          winnerDiscordId: input.winnerDiscordId,
+          resultSource: 'PLAYER_CONFIRMED',
+          requiresVideoAudit: true,
+          ...(input.submitterIsPlayerA
+            ? { playerAVideoUrl: input.videoProof.rawUrl }
+            : { playerBVideoUrl: input.videoProof.rawUrl }),
+          confirmDeadlineAt: null,
+          confirmTimerPaused: true,
+          submittedAt: input.now,
+          completedAt: input.now,
+        },
+      });
+
+      if (updated.count !== 1) {
+        return { claimed: false };
+      }
+
+      await tx.matchProofSubmission.create({
+        data: {
+          matchId: input.matchId,
+          guildId: input.guildId,
+          submittedByDiscordId: input.submittedByDiscordId,
+          videoUrl: input.videoProof.rawUrl,
+          videoUrlNormalized: input.videoProof.normalizedUrl,
+          host: input.videoProof.host,
+        },
+      });
+
+      const match = await tx.match.findUniqueOrThrow({
+        where: { id: input.matchId },
+      });
+      return { claimed: true, match };
     });
   }
 }

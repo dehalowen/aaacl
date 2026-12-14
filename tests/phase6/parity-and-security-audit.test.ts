@@ -18,6 +18,10 @@ import { createEloCommands } from '../../src/bot/commands/elo/elo.commands.js';
 import { createMatchCommands } from '../../src/bot/commands/matches/match.commands.js';
 import { createPhase5Commands } from '../../src/bot/commands/moderation/moderation.commands.js';
 import { createPhase6Commands } from '../../src/bot/commands/admin/admin.commands.js';
+import { createSearchPanelCommand } from '../../src/modules/matches/smart-queue.discord.js';
+import { createBattleCommands } from '../../src/modules/battles/battle.discord.js';
+import type { SmartQueueService } from '../../src/modules/matches/smart-queue.service.js';
+import type { BattleService } from '../../src/modules/battles/battle.service.js';
 import type { RobloxVerificationService } from '../../src/modules/verification/verification.service.js';
 import type { EloService } from '../../src/modules/elo/elo.service.js';
 import type { MatchmakingService } from '../../src/modules/matches/matchmaking.service.js';
@@ -43,6 +47,15 @@ function buildFullProductionRegistry(): CommandRegistry {
       moderationService: {} as ModerationService,
     }),
     ...createPhase6Commands({} as AdminService),
+    createSearchPanelCommand({
+      smartQueue: {} as SmartQueueService,
+      getClient: () => null,
+      logger: createLogger({ level: 'silent' }),
+    }),
+    ...createBattleCommands({
+      battleService: {} as BattleService,
+      getClient: () => null,
+    }),
   ]);
   return registry;
 }

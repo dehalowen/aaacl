@@ -68,8 +68,30 @@ import {
 import {
   archiveMatchThreadSafe,
   handleMatchButtonInteraction,
+  handleMatchClipModalSubmit,
   provisionPrivateMatchThread,
 } from './modules/matches/match-discord.handlers.js';
+import {
+  PrismaSmartQueueStore,
+  SmartQueueService,
+} from './modules/matches/smart-queue.service.js';
+import {
+  createSearchPanelCommand,
+  handleSmartQueueButtonInteraction,
+  handleSmartQueueModalSubmit,
+  handleSmartQueueSelectInteraction,
+  refreshSearchPanelInGuild,
+  sendBlindOfferAnnouncement,
+} from './modules/matches/smart-queue.discord.js';
+import {
+  BattleService,
+  PrismaBattleStore,
+} from './modules/battles/battle.service.js';
+import {
+  createBattleCommands,
+  handleBattleButtonInteraction,
+  handleBattleWinModalSubmit,
+} from './modules/battles/battle.discord.js';
 import { createMatchCommands } from './bot/commands/matches/match.commands.js';
 import { PrismaIntegrityStore } from './modules/integrity/integrity.store.js';
 import {
@@ -416,6 +438,45 @@ async function bootstrap(): Promise<void> {
   );
   matchmakingService.registerSchedulerHandlers();
 
+  // Smart #1v1-search Matchmaking Queue & Preferences (Phase 8)
+  const smartQueueStore = new PrismaSmartQueueStore(prisma);
+  const smartQueueService = new SmartQueueService(smartQueueStore, logger, {
+    onOfferCreated: async (offer) => {
+      if (!discordClient) return;
+      await sendBlindOfferAnnouncement({
+        client: discordClient,
+        offer,
+        smartQueue: smartQueueService,
+        logger,
+      });
+    },
+    onQueueChanged: async (guildId) => {
+      if (!discordClient) return;
+      await refreshSearchPanelInGuild({
+        client: discordClient,
+        guildId,
+        smartQueue: smartQueueService,
+        logger,
+      });
+    },
+  });
+
+  // Organized Battles (2v2/3v3/4v4 — Strictly separate from 1v1 Elo)
+  const battleStore = new PrismaBattleStore(prisma);
+  const battleService = new BattleService(
+    battleStore,
+    rbacService,
+    async (guildId) => {
+      const config = await guildConfigService.ensureGuildConfig(guildId);
+      return {
+        guildId,
+        founderIds: config.founderIds,
+        moderatorRoleIds: config.moderatorRoleIds,
+        modMaxPenaltiesPerHour: config.modMaxPenaltiesPerHour,
+      };
+    },
+  );
+
   // Founder Setup, Live Config & Season Soft-Reset Service (Phase 6)
   let discordProvisioningAdapter: GuildProvisioningAdapter = {
     findChannelByName: async () => null,
@@ -562,6 +623,15 @@ async function bootstrap(): Promise<void> {
       service: antiRaidService,
       loadPolicy: loadAntiRaidGuildPolicy,
     }),
+    createSearchPanelCommand({
+      smartQueue: smartQueueService,
+      getClient: () => discordClient,
+      logger,
+    }),
+    ...createBattleCommands({
+      battleService,
+      getClient: () => discordClient,
+    }),
   ]);
 
   const router = new HybridCommandRouter({
@@ -603,9 +673,43 @@ async function bootstrap(): Promise<void> {
         );
         if (handledVerifyModal) return;
 
+        const handledQueueModal = await handleSmartQueueModalSubmit({
+          interaction,
+          smartQueue: smartQueueService,
+          logger,
+        });
+        if (handledQueueModal) return;
+
+        const handledBattleModal = await handleBattleWinModalSubmit({
+          interaction,
+          battleService,
+          logger,
+        });
+        if (handledBattleModal) return;
+
+        if (discordClient) {
+          const handledClipModal = await handleMatchClipModalSubmit({
+            interaction,
+            client: discordClient,
+            matchmakingService,
+            loadGuildPolicy: loadMatchGuildPolicy,
+            logger,
+          });
+          if (handledClipModal) return;
+        }
+
         await handleTicketProofModalSubmit({
           interaction,
           ticketService,
+          logger,
+        });
+        return;
+      }
+
+      if (interaction.isStringSelectMenu()) {
+        await handleSmartQueueSelectInteraction({
+          interaction,
+          smartQueue: smartQueueService,
           logger,
         });
         return;
@@ -626,6 +730,24 @@ async function bootstrap(): Promise<void> {
         if (handledLb) return;
 
         if (discordClient) {
+          const handledQueue = await handleSmartQueueButtonInteraction({
+            interaction,
+            client: discordClient,
+            smartQueue: smartQueueService,
+            matchmakingService,
+            loadGuildPolicy: loadMatchGuildPolicy,
+            logger,
+          });
+          if (handledQueue) return;
+
+          const handledBattle = await handleBattleButtonInteraction({
+            interaction,
+            client: discordClient,
+            battleService,
+            logger,
+          });
+          if (handledBattle) return;
+
           const handledMatch = await handleMatchButtonInteraction({
             interaction,
             client: discordClient,
@@ -791,6 +913,7 @@ async function bootstrap(): Promise<void> {
     logger,
   );
   keepAlive.start();
+  smartQueueService.startBackgroundLoop(5_000);
 
   // Start persistent scheduler (if DB reachable)
   try {
@@ -827,6 +950,7 @@ async function bootstrap(): Promise<void> {
   const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, 'Shutting down AACL bot gracefully');
     keepAlive.stop();
+    smartQueueService.stopBackgroundLoop();
     scheduler.stop();
     await httpServer.close().catch(() => undefined);
     discordClient?.destroy();

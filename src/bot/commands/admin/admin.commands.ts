@@ -774,7 +774,8 @@ export function createPhase6Commands(
           {
             name: 'recording & disconnect redo',
             value: [
-              '• both players record all 3 rounds and keep the clip for 24h (medal.tv or youtube only)',
+              '• recording a video clip (youtube or medal.tv) is mandatory for every ranked 1v1 match',
+              '• keep ur full clip for 24h and submit it after round 3 (or in /1vs1-results) to finalize elo',
               '• lagged out? use `/match-disconnect` (`?dc`) with a clip link to replay only that round (max 1 per player)',
               '• 2nd disconnect in the same match counts as an auto forfeit',
             ].join('\n'),
