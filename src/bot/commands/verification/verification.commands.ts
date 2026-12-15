@@ -8,6 +8,7 @@ import {
 import type { HybridCommandDefinition } from '../types.js';
 import type {
   BioVerificationChallenge,
+  GameVerificationChallenge,
   RobloxVerificationService,
 } from '../../../modules/verification/verification.service.js';
 
@@ -15,8 +16,54 @@ export const VERIFY_START_BUTTON_ID = 'aacl:verify:start';
 export const VERIFY_BIO_OPEN_BUTTON_ID = 'aacl:verify:bio:open';
 export const VERIFY_BIO_CHECK_BUTTON_ID = 'aacl:verify:bio:check';
 export const VERIFY_BIO_NEW_CODE_BUTTON_ID = 'aacl:verify:bio:newcode';
+export const VERIFY_GAME_NEW_CODE_BUTTON_ID = 'aacl:verify:game:newcode';
 export const VERIFY_BIO_MODAL_ID = 'aacl:verify:bio:modal';
 export const VERIFY_BIO_USERNAME_INPUT_ID = 'roblox_username';
+
+export function buildGameVerifyReply(
+  challenge: GameVerificationChallenge,
+): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+  ephemeral: true;
+} {
+  const unixExp = Math.floor(challenge.expiresAt.getTime() / 1000);
+  const embed = new EmbedBuilder()
+    .setTitle('verify ur roblox account in-game')
+    .setColor(0x2ecc71)
+    .setDescription(
+      [
+        '1. join the verification place in roblox',
+        '2. enter this one-time code in-game:',
+        `\`\`\`${challenge.code}\`\`\``,
+        '3. once confirmed, u get the **Verified** role and unlock the server',
+        '',
+        `• code expires <t:${unixExp}:R> (single use)`,
+        '• 1 roblox account per discord user, 30+ days old required',
+      ].join('\n'),
+    )
+    .setFooter({ text: 'dont share ur personal code with anyone' });
+
+  const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(VERIFY_GAME_NEW_CODE_BUTTON_ID)
+      .setLabel('New Code')
+      .setStyle(ButtonStyle.Primary)
+      .setEmoji('🔄'),
+  );
+
+  if (challenge.gameUrl) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setLabel('Open Verify Game')
+        .setStyle(ButtonStyle.Link)
+        .setURL(challenge.gameUrl)
+        .setEmoji('🎮'),
+    );
+  }
+
+  return { embeds: [embed], components: [row], ephemeral: true };
+}
 
 export function buildBioPromptReply(ephemeral = true): {
   embeds: EmbedBuilder[];
@@ -158,38 +205,19 @@ export function createVerificationCommands(
     name: 'verify',
     description: 'link your roblox account',
     accessLevel: 'PUBLIC',
-    options: [
-      {
-        name: 'username',
-        description: 'your roblox username',
-        type: 'string',
-        required: false,
-      },
-    ],
     async execute(ctx) {
-      const username =
-        typeof ctx.args.username === 'string' && ctx.args.username.trim().length > 0
-          ? ctx.args.username.trim()
-          : undefined;
-
-      if (username) {
-        const challenge = await verificationService.startBioVerification(
-          ctx.guildId,
-          ctx.actorDiscordId,
-          username,
-        );
-        await ctx.reply(buildBioChallengeReply(challenge));
+      if (ctx.source === 'prefix') {
+        // NEVER leak personal verification codes or OAuth session URLs into public channels via ?verify
+        await ctx.reply(buildPublicVerifyPromptReply());
         return;
       }
 
       if (!verificationService.isOAuthWebEnabled()) {
-        await ctx.reply(buildBioPromptReply(ctx.source === 'slash'));
-        return;
-      }
-
-      if (ctx.source === 'prefix') {
-        // NEVER leak private OAuth session URLs into public channels via ?verify
-        await ctx.reply(buildPublicVerifyPromptReply());
+        const challenge = await verificationService.startGameVerification(
+          ctx.guildId,
+          ctx.actorDiscordId,
+        );
+        await ctx.reply(buildGameVerifyReply(challenge));
         return;
       }
 

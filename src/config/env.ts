@@ -49,6 +49,8 @@ export const envSchema = z.object({
   ROBLOX_CLIENT_ID: z.string().optional().default(''),
   ROBLOX_CLIENT_SECRET: z.string().optional().default(''),
   ROBLOX_REDIRECT_URI: z.union([z.string().url(), z.literal('')]).optional().default(''),
+  VERIFY_GAME_SECRET: z.string().optional().default(''),
+  VERIFY_GAME_URL: z.union([z.string().url(), z.literal('')]).optional().default(''),
   OAUTH_STATE_SECRET: z
     .string()
     .min(16)

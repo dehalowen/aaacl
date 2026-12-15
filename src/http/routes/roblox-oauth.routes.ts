@@ -50,6 +50,73 @@ export function registerRobloxOAuthRoutes(
   app: FastifyInstance,
   verificationService: RobloxVerificationService,
 ): void {
+  // In-Game Verification confirmation endpoint called by Roblox verification place server
+  app.post<{
+    Body?: {
+      code?: unknown;
+      robloxUserId?: unknown;
+      robloxUsername?: unknown;
+      accountAgeDays?: unknown;
+    };
+  }>('/api/verify/game-confirm', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+
+    if (!verificationService.isGameVerifyConfigured()) {
+      return reply.status(503).send({
+        ok: false,
+        error: 'Game verification is not configured.',
+      });
+    }
+
+    const rawHeader = request.headers['x-verify-secret'];
+    const providedSecret = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+    if (!verificationService.verifyGameSecretHeader(providedSecret)) {
+      return reply.status(401).send({
+        ok: false,
+        error: 'Unauthorized.',
+      });
+    }
+
+    const body = request.body ?? {};
+    const code = typeof body.code === 'string' ? body.code : '';
+    const robloxUserId =
+      typeof body.robloxUserId === 'number' || typeof body.robloxUserId === 'string'
+        ? body.robloxUserId
+        : '';
+    const robloxUsername =
+      typeof body.robloxUsername === 'string' ? body.robloxUsername : '';
+
+    if (!code.trim() || !String(robloxUserId).trim() || !robloxUsername.trim()) {
+      return reply.status(400).send({
+        ok: false,
+        error: 'Missing required fields: code, robloxUserId, robloxUsername.',
+      });
+    }
+
+    try {
+      await verificationService.confirmGameVerification({
+        code,
+        robloxUserId,
+        robloxUsername,
+      });
+
+      return reply.status(200).send({
+        ok: true,
+        message: 'Verified! You can close Roblox and return to Discord.',
+      });
+    } catch (err) {
+      const statusCode = err instanceof DomainError ? err.statusCode : 500;
+      const errorMessage =
+        err instanceof DomainError
+          ? err.message
+          : 'Unable to complete verification right now.';
+      return reply.status(statusCode).send({
+        ok: false,
+        error: errorMessage,
+      });
+    }
+  });
+
   app.get<{ Querystring: { session?: string } }>(
     '/api/v1/oauth/roblox/start',
     async (request, reply) => {

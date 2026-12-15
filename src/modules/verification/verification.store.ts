@@ -79,6 +79,14 @@ export interface VerificationStore {
     guildId: string,
     discordId: string,
   ): Promise<BioVerificationSessionRecord | null>;
+  consumeBioSessionByCode?(
+    code: string,
+    now: Date,
+  ): Promise<
+    | { status: 'CONSUMED'; session: BioVerificationSessionRecord }
+    | { status: 'EXPIRED' }
+    | { status: 'NOT_FOUND' }
+  >;
   deleteBioSession?(guildId: string, discordId: string): Promise<void>;
   findPlayerProfile(
     guildId: string,
@@ -400,6 +408,50 @@ export class PrismaVerificationStore implements VerificationStore {
       lastRegeneratedAt: row.lastRegeneratedAt,
       expiresAt: row.expiresAt,
     };
+  }
+
+  async consumeBioSessionByCode(
+    code: string,
+    now: Date,
+  ): Promise<
+    | { status: 'CONSUMED'; session: BioVerificationSessionRecord }
+    | { status: 'EXPIRED' }
+    | { status: 'NOT_FOUND' }
+  > {
+    const normalized = code.trim().toUpperCase();
+    return this.prisma.$transaction(async (tx) => {
+      const found = await tx.bioVerificationSession.findFirst({
+        where: { code: normalized },
+      });
+      if (!found) {
+        return { status: 'NOT_FOUND' as const };
+      }
+
+      const deleted = await tx.bioVerificationSession.deleteMany({
+        where: { id: found.id, code: normalized },
+      });
+      if (deleted.count !== 1) {
+        return { status: 'NOT_FOUND' as const };
+      }
+
+      if (found.expiresAt <= now) {
+        return { status: 'EXPIRED' as const };
+      }
+
+      return {
+        status: 'CONSUMED' as const,
+        session: {
+          guildId: found.guildId,
+          discordId: found.discordId,
+          robloxUserId: found.robloxUserId,
+          robloxUsername: found.robloxUsername,
+          robloxDisplayName: found.robloxDisplayName,
+          code: found.code,
+          lastRegeneratedAt: found.lastRegeneratedAt,
+          expiresAt: found.expiresAt,
+        },
+      };
+    });
   }
 
   async deleteBioSession(guildId: string, discordId: string): Promise<void> {

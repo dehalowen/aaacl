@@ -21,8 +21,10 @@ import {
   VERIFY_BIO_NEW_CODE_BUTTON_ID,
   VERIFY_BIO_OPEN_BUTTON_ID,
   VERIFY_BIO_USERNAME_INPUT_ID,
+  VERIFY_GAME_NEW_CODE_BUTTON_ID,
   VERIFY_START_BUTTON_ID,
   buildBioChallengeReply,
+  buildGameVerifyReply,
   buildPrivateOAuthReply,
 } from '../../bot/commands/verification/verification.commands.js';
 import type {
@@ -150,7 +152,8 @@ export async function handleVerificationButtonInteraction(
     interaction.customId !== VERIFY_START_BUTTON_ID &&
     interaction.customId !== VERIFY_BIO_OPEN_BUTTON_ID &&
     interaction.customId !== VERIFY_BIO_CHECK_BUTTON_ID &&
-    interaction.customId !== VERIFY_BIO_NEW_CODE_BUTTON_ID
+    interaction.customId !== VERIFY_BIO_NEW_CODE_BUTTON_ID &&
+    interaction.customId !== VERIFY_GAME_NEW_CODE_BUTTON_ID
   ) {
     return false;
   }
@@ -163,12 +166,67 @@ export async function handleVerificationButtonInteraction(
     return true;
   }
 
-  // Open username modal for bio verification
+  // Primary In-Game Verification flow when OAuth web flow is not enabled
   if (
-    interaction.customId === VERIFY_BIO_OPEN_BUTTON_ID ||
-    (interaction.customId === VERIFY_START_BUTTON_ID &&
-      !verificationService.isOAuthWebEnabled())
+    (interaction.customId === VERIFY_START_BUTTON_ID ||
+      interaction.customId === VERIFY_BIO_OPEN_BUTTON_ID) &&
+    !verificationService.isOAuthWebEnabled()
   ) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+      const challenge = await verificationService.startGameVerification(
+        interaction.guildId,
+        interaction.user.id,
+      );
+      const reply = buildGameVerifyReply(challenge);
+      await interaction.editReply({
+        embeds: reply.embeds,
+        components: reply.components,
+      });
+    } catch (err) {
+      const message =
+        err instanceof DomainError
+          ? err.message
+          : 'couldnt start verification right now, try again';
+      if (!(err instanceof DomainError)) {
+        logger.error({ err }, 'Unhandled error in game verify start handler');
+      }
+      await interaction.editReply({ content: message });
+    }
+    return true;
+  }
+
+  // Regenerate a brand-new 6-char in-game code and edit the ephemeral card in place
+  if (interaction.customId === VERIFY_GAME_NEW_CODE_BUTTON_ID) {
+    await interaction.deferUpdate();
+    try {
+      const refreshed = await verificationService.regenerateGameVerification(
+        interaction.guildId,
+        interaction.user.id,
+      );
+      const reply = buildGameVerifyReply(refreshed);
+      await interaction.editReply({
+        embeds: reply.embeds,
+        components: reply.components,
+      });
+    } catch (err) {
+      const message =
+        err instanceof DomainError
+          ? err.message
+          : 'couldnt generate a new code right now, try again in a sec';
+      if (!(err instanceof DomainError)) {
+        logger.error({ err }, 'Unhandled error in game new-code handler');
+      }
+      await interaction.followUp({
+        content: message,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+    return true;
+  }
+
+  // Legacy bio username modal when OAuth is enabled
+  if (interaction.customId === VERIFY_BIO_OPEN_BUTTON_ID) {
     await interaction.showModal(buildRobloxUsernameModal());
     return true;
   }

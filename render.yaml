@@ -41,5 +41,9 @@ services:
         value: ""
       - key: ROBLOX_REDIRECT_URI
         value: ""
+      - key: VERIFY_GAME_SECRET
+        value: ""
+      - key: VERIFY_GAME_URL
+        value: ""
       - key: OAUTH_STATE_SECRET
         sync: false

@@ -1,3 +1,4 @@
+import { randomInt, timingSafeEqual } from 'node:crypto';
 import type { PlayerProfile } from '@prisma/client';
 import type { Logger } from 'pino';
 import {
@@ -89,6 +90,24 @@ export interface RobloxVerificationServiceOptions {
   oauthStateSecret: string;
   sessionTtlMs?: number;
   oauthWebEnabled?: boolean;
+  verifyGameSecret?: string;
+  verifyGameUrl?: string;
+}
+
+export interface GameVerificationChallenge {
+  code: string;
+  expiresAt: Date;
+  gameUrl: string;
+}
+
+const GAME_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Excludes ambiguous 0/O/1/I
+
+export function generateGameVerifyCode(): string {
+  let out = '';
+  for (let i = 0; i < 6; i += 1) {
+    out += GAME_CODE_ALPHABET[randomInt(0, GAME_CODE_ALPHABET.length)]!;
+  }
+  return out;
 }
 
 export interface BioVerificationChallenge {
@@ -146,6 +165,8 @@ export class RobloxVerificationService {
   private readonly oauthStateSecret: string;
   private readonly sessionTtlMs: number;
   private readonly oauthWebEnabled: boolean;
+  private readonly verifyGameSecret: string;
+  private readonly verifyGameUrl: string;
   private readonly pendingBioChallenges = new Map<string, PendingBioVerification>();
 
   constructor(
@@ -164,10 +185,226 @@ export class RobloxVerificationService {
     this.oauthStateSecret = options.oauthStateSecret;
     this.sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
     this.oauthWebEnabled = options.oauthWebEnabled ?? true;
+    this.verifyGameSecret = (options.verifyGameSecret ?? '').trim();
+    this.verifyGameUrl = (options.verifyGameUrl ?? '').trim();
   }
 
   isOAuthWebEnabled(): boolean {
     return this.oauthWebEnabled;
+  }
+
+  getVerifyGameUrl(): string {
+    return this.verifyGameUrl;
+  }
+
+  isGameVerifyConfigured(): boolean {
+    return this.verifyGameSecret.length > 0;
+  }
+
+  verifyGameSecretHeader(provided: string | undefined): boolean {
+    if (!this.verifyGameSecret || !provided) return false;
+    const expectedBuf = Buffer.from(this.verifyGameSecret, 'utf8');
+    const providedBuf = Buffer.from(provided, 'utf8');
+    if (expectedBuf.length !== providedBuf.length) return false;
+    return timingSafeEqual(expectedBuf, providedBuf);
+  }
+
+  async startGameVerification(
+    guildId: string,
+    discordId: string,
+    now = new Date(),
+  ): Promise<GameVerificationChallenge> {
+    const existing = await this.store.findPlayerProfile(guildId, discordId);
+    if (existing?.isVerified && existing.robloxUserId && !existing.underageFlagged) {
+      throw new ConflictError(
+        `ur already verified as **@${existing.robloxUsername ?? existing.robloxUserId}**. run \`/unlink\` first if u want to switch accounts`,
+        'ALREADY_VERIFIED',
+      );
+    }
+    if (existing?.relinkCooldownUntil && existing.relinkCooldownUntil > now) {
+      const remainingMinutes = Math.ceil(
+        (existing.relinkCooldownUntil.getTime() - now.getTime()) / 60_000,
+      );
+      throw new ValidationError(
+        `u recently unlinked ur roblox account, wait ${remainingMinutes}m before linking again`,
+        { relinkCooldownUntil: existing.relinkCooldownUntil.toISOString() },
+      );
+    }
+
+    const code = generateGameVerifyCode();
+    const expiresAt = new Date(now.getTime() + this.sessionTtlMs);
+    await this.saveBioSession({
+      guildId,
+      discordId,
+      robloxUserId: '',
+      robloxUsername: '',
+      robloxDisplayName: '',
+      code,
+      lastRegeneratedAt: now,
+      expiresAt,
+    });
+
+    return {
+      code,
+      expiresAt,
+      gameUrl: this.verifyGameUrl,
+    };
+  }
+
+  async regenerateGameVerification(
+    guildId: string,
+    discordId: string,
+    now = new Date(),
+  ): Promise<GameVerificationChallenge> {
+    const pending = await this.loadBioSession(guildId, discordId);
+    if (!pending) {
+      return this.startGameVerification(guildId, discordId, now);
+    }
+
+    const elapsedMs = now.getTime() - pending.lastRegeneratedAt.getTime();
+    if (pending.expiresAt > now && elapsedMs < BIO_REGEN_COOLDOWN_MS) {
+      const waitSec = Math.max(
+        1,
+        Math.ceil((BIO_REGEN_COOLDOWN_MS - elapsedMs) / 1000),
+      );
+      throw new DomainError(
+        'GAME_REGEN_COOLDOWN',
+        `wait ${waitSec}s before generating a new code`,
+        429,
+      );
+    }
+
+    let nextCode = generateGameVerifyCode();
+    for (let i = 0; i < 8 && nextCode === pending.code; i += 1) {
+      nextCode = generateGameVerifyCode();
+    }
+
+    const expiresAt = new Date(now.getTime() + this.sessionTtlMs);
+    await this.saveBioSession({
+      guildId,
+      discordId,
+      robloxUserId: '',
+      robloxUsername: '',
+      robloxDisplayName: '',
+      code: nextCode,
+      lastRegeneratedAt: now,
+      expiresAt,
+    });
+
+    return {
+      code: nextCode,
+      expiresAt,
+      gameUrl: this.verifyGameUrl,
+    };
+  }
+
+  private async consumeSessionByCode(
+    code: string,
+    now: Date,
+  ): Promise<
+    | { status: 'CONSUMED'; session: BioVerificationSessionRecord }
+    | { status: 'EXPIRED' }
+    | { status: 'NOT_FOUND' }
+  > {
+    const normalized = code.trim().toUpperCase();
+    if (this.store.consumeBioSessionByCode) {
+      return this.store.consumeBioSessionByCode(normalized, now);
+    }
+    for (const [key, val] of this.pendingBioChallenges.entries()) {
+      if (val.code.toUpperCase() === normalized) {
+        this.pendingBioChallenges.delete(key);
+        if (val.expiresAt <= now) {
+          return { status: 'EXPIRED' };
+        }
+        return {
+          status: 'CONSUMED',
+          session: {
+            guildId: val.guildId,
+            discordId: val.discordId,
+            robloxUserId: val.robloxUserId,
+            robloxUsername: val.robloxUsername,
+            robloxDisplayName: val.robloxDisplayName,
+            code: val.code,
+            lastRegeneratedAt: val.lastRegeneratedAt,
+            expiresAt: val.expiresAt,
+          },
+        };
+      }
+    }
+    return { status: 'NOT_FOUND' };
+  }
+
+  async confirmGameVerification(params: {
+    code: string;
+    robloxUserId: number | string;
+    robloxUsername: string;
+    now?: Date;
+  }): Promise<VerificationCompletedResult> {
+    const now = params.now ?? new Date();
+    const normalizedCode = String(params.code ?? '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,12}$/.test(normalizedCode)) {
+      throw new ValidationError('Invalid verification code format.');
+    }
+
+    const robloxIdStr = String(params.robloxUserId ?? '').trim();
+    if (!/^\d{1,20}$/.test(robloxIdStr) || Number(robloxIdStr) <= 0) {
+      throw new ValidationError('Invalid robloxUserId.');
+    }
+
+    // 1. Atomically consume single-use code BEFORE touching external API or profile
+    const consumed = await this.consumeSessionByCode(normalizedCode, now);
+    if (consumed.status === 'NOT_FOUND') {
+      throw new NotFoundError(
+        'Verification code is invalid or has already been used.',
+        'GAME_CODE_INVALID',
+      );
+    }
+    if (consumed.status === 'EXPIRED') {
+      throw new DomainError(
+        'GAME_CODE_EXPIRED',
+        'Verification code expired. Run /verify in Discord for a new code.',
+        410,
+      );
+    }
+
+    const { guildId, discordId } = consumed.session;
+
+    // 2. Enforce 1 Roblox account per Discord user
+    const existingDiscordProfile = await this.store.findPlayerProfile(
+      guildId,
+      discordId,
+    );
+    if (
+      existingDiscordProfile?.isVerified &&
+      existingDiscordProfile.robloxUserId &&
+      existingDiscordProfile.robloxUserId !== robloxIdStr
+    ) {
+      throw new ConflictError(
+        'This Discord account is already linked to another Roblox account. Run /unlink in Discord first.',
+        'DISCORD_ALREADY_LINKED',
+      );
+    }
+
+    // 3. Authoritatively fetch official Roblox Users API to verify existence, ban status & 30d age
+    const userProfile = await this.robloxClient.fetchUserProfile(robloxIdStr);
+    if (userProfile.isBanned) {
+      throw new DomainError(
+        'ROBLOX_ACCOUNT_BANNED',
+        'This Roblox account is banned on Roblox.',
+        403,
+      );
+    }
+
+    // 4. Finalize: 30d age gate + 1:1 Roblox->Discord uniqueness + Verified role + remove Locked role
+    return this.finalizeVerifiedRobloxIdentity({
+      guildId,
+      discordId,
+      robloxUserId: robloxIdStr,
+      robloxUsername: userProfile.name || params.robloxUsername.trim(),
+      robloxDisplayName: userProfile.displayName || userProfile.name || params.robloxUsername.trim(),
+      robloxAccountCreatedAt: userProfile.createdAt,
+      now,
+    });
   }
 
   async startBioVerification(

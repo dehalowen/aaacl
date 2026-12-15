@@ -242,6 +242,8 @@ async function bootstrap(): Promise<void> {
             env.PUBLIC_BASE_URL,
           ),
       ),
+      verifyGameSecret: env.VERIFY_GAME_SECRET,
+      verifyGameUrl: env.VERIFY_GAME_URL,
     },
   );
 
