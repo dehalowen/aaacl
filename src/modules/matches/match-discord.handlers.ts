@@ -3,6 +3,7 @@ import {
   ButtonBuilder,
   ButtonStyle,
   ChannelType,
+  EmbedBuilder,
   MessageFlags,
   ModalBuilder,
   TextInputBuilder,
@@ -26,13 +27,18 @@ import {
   MATCH_JOIN_BUTTON_PREFIX,
   MATCH_LEAVE_BUTTON_PREFIX,
   MATCH_LEAVE_CONFIRM_PREFIX,
+  MATCH_MOD_CLOSE_PREFIX,
   MATCH_MUTUAL_CANCEL_BUTTON_PREFIX,
   MATCH_REPORT_BUTTON_PREFIX,
   MATCH_ROUND_CONFIRM_PREFIX,
   MATCH_ROUND_DRAW_PREFIX,
   MATCH_ROUND_WIN_A_PREFIX,
   MATCH_ROUND_WIN_B_PREFIX,
+  MATCH_THREAD_DELETE_CANCEL_PREFIX,
+  MATCH_THREAD_DELETE_CONFIRM_PREFIX,
+  MATCH_THREAD_DELETE_PREFIX,
   buildMatchBriefingEmbed,
+  buildMatchDeleteThreadRow,
   buildMatchResultButtons,
   buildMatchResultEmbed,
   buildMatchThreadButtons,
@@ -161,6 +167,8 @@ export async function disableRoundTrackerMessageSafe(params: {
   threadId: string | null;
   roundTrackerMessageId: string | null;
   statusNote: string;
+  embedTitle?: string;
+  embedColor?: number;
 }): Promise<void> {
   if (!params.client.isReady() || !params.threadId || !params.roundTrackerMessageId) {
     return;
@@ -172,7 +180,14 @@ export async function disableRoundTrackerMessageSafe(params: {
       .fetch(params.roundTrackerMessageId)
       .catch(() => null);
     if (!msg) return;
-    await msg.edit({ content: params.statusNote, components: [] }).catch(() => undefined);
+    const updatedEmbed = new EmbedBuilder()
+      .setTitle(params.embedTitle ?? '1v1 match tracker (closed)')
+      .setColor(params.embedColor ?? 0x64748b)
+      .setDescription(params.statusNote)
+      .setTimestamp();
+    await msg
+      .edit({ content: params.statusNote, embeds: [updatedEmbed], components: [] })
+      .catch(() => undefined);
   } catch {
     // non-fatal UI cleanup
   }
@@ -190,6 +205,18 @@ export async function handleMatchButtonInteraction(params: {
     ticket: Ticket;
     fallbackChannelId: string;
   }) => Promise<string | null>;
+  onModCloseRequested?: (params: {
+    interaction: ButtonInteraction;
+    match: Match;
+  }) => Promise<void>;
+  onDeleteThreadRequested?: (params: {
+    interaction: ButtonInteraction;
+    match: Match;
+  }) => Promise<{ allowed: boolean; reason?: string }>;
+  onDeleteThreadConfirmed?: (params: {
+    interaction: ButtonInteraction;
+    match: Match;
+  }) => Promise<void>;
 }): Promise<boolean> {
   const {
     interaction,
@@ -199,6 +226,9 @@ export async function handleMatchButtonInteraction(params: {
     logger,
     publicBaseUrl,
     onMatchReported,
+    onModCloseRequested,
+    onDeleteThreadRequested,
+    onDeleteThreadConfirmed,
   } = params;
   const customId = interaction.customId;
 
@@ -210,6 +240,10 @@ export async function handleMatchButtonInteraction(params: {
     customId.startsWith(MATCH_REPORT_BUTTON_PREFIX) ||
     customId.startsWith(MATCH_DC_BUTTON_PREFIX) ||
     customId.startsWith(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX) ||
+    customId.startsWith(MATCH_MOD_CLOSE_PREFIX) ||
+    customId.startsWith(MATCH_THREAD_DELETE_PREFIX) ||
+    customId.startsWith(MATCH_THREAD_DELETE_CONFIRM_PREFIX) ||
+    customId.startsWith(MATCH_THREAD_DELETE_CANCEL_PREFIX) ||
     customId.startsWith(MATCH_ROUND_WIN_A_PREFIX) ||
     customId.startsWith(MATCH_ROUND_WIN_B_PREFIX) ||
     customId.startsWith(MATCH_ROUND_DRAW_PREFIX) ||
@@ -569,6 +603,130 @@ export async function handleMatchButtonInteraction(params: {
       return true;
     }
 
+    if (customId.startsWith(MATCH_THREAD_DELETE_CANCEL_PREFIX)) {
+      await interaction.deferUpdate();
+      await interaction.editReply({ content: 'Delete cancelled.', components: [] });
+      return true;
+    }
+
+    if (customId.startsWith(MATCH_MOD_CLOSE_PREFIX)) {
+      const matchCode = customId.slice(MATCH_MOD_CLOSE_PREFIX.length);
+      const match = await matchmakingService.findMatchByCode(
+        interaction.guildId,
+        matchCode,
+      );
+      if (!match) {
+        await interaction.reply({
+          content: `Could not find match \`${matchCode}\`.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+      if (!onModCloseRequested) {
+        await interaction.reply({
+          content: 'Use `/ticket1v1close` to resolve this match.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+      await onModCloseRequested({ interaction, match });
+      return true;
+    }
+
+    if (customId.startsWith(MATCH_THREAD_DELETE_PREFIX)) {
+      const matchCode = customId.slice(MATCH_THREAD_DELETE_PREFIX.length);
+      const match = await matchmakingService.findMatchByCode(
+        interaction.guildId,
+        matchCode,
+      );
+      if (!match) {
+        await interaction.reply({
+          content: `Could not find match \`${matchCode}\`.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+      if (onDeleteThreadRequested) {
+        const check = await onDeleteThreadRequested({ interaction, match });
+        if (!check.allowed) {
+          await interaction.reply({
+            content: check.reason ?? 'Only Moderators can delete this match thread.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return true;
+        }
+      }
+
+      const exp = Date.now() + 10_000;
+      const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${MATCH_THREAD_DELETE_CONFIRM_PREFIX}${matchCode}:${exp}`)
+          .setLabel('Yes, Delete Permanently')
+          .setStyle(ButtonStyle.Danger),
+        new ButtonBuilder()
+          .setCustomId(`${MATCH_THREAD_DELETE_CANCEL_PREFIX}${matchCode}`)
+          .setLabel('Cancel')
+          .setStyle(ButtonStyle.Secondary),
+      );
+      await interaction.reply({
+        content: `Are you sure? This 1v1 thread (\`${matchCode}\`) will be permanently deleted. Confirm within **10 seconds**.`,
+        components: [row],
+        flags: MessageFlags.Ephemeral,
+      });
+      const t = setTimeout(() => {
+        void interaction
+          .deleteReply()
+          .catch(() =>
+            interaction
+              .editReply({
+                content: 'Confirmation expired. Click Delete Thread again.',
+                components: [],
+              })
+              .catch(() => undefined),
+          );
+      }, 10_000);
+      t.unref?.();
+      return true;
+    }
+
+    if (customId.startsWith(MATCH_THREAD_DELETE_CONFIRM_PREFIX)) {
+      await interaction.deferUpdate();
+      const [matchCode, expRaw] = customId
+        .slice(MATCH_THREAD_DELETE_CONFIRM_PREFIX.length)
+        .split(':');
+      const exp = Number(expRaw);
+      if (!matchCode || !Number.isFinite(exp) || Date.now() > exp) {
+        await interaction.editReply({
+          content: 'Confirmation expired. Click Delete Thread again.',
+          components: [],
+        });
+        return true;
+      }
+      const match = await matchmakingService.findMatchByCode(
+        interaction.guildId,
+        matchCode,
+      );
+      if (!match) {
+        await interaction.editReply({
+          content: `Match \`${matchCode}\` not found.`,
+          components: [],
+        });
+        return true;
+      }
+      if (onDeleteThreadConfirmed) {
+        await onDeleteThreadConfirmed({ interaction, match });
+      }
+      if (match.threadId && client.isReady()) {
+        const ch = await client.channels.fetch(match.threadId).catch(() => null);
+        if (ch && 'delete' in ch && typeof ch.delete === 'function') {
+          await ch
+            .delete(`AAL 1v1 thread ${matchCode} deleted by ${interaction.user.id}`)
+            .catch(() => undefined);
+        }
+      }
+      return true;
+    }
+
     if (customId.startsWith(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX)) {
       await interaction.deferUpdate();
       const matchCode = customId.slice(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX.length);
@@ -586,10 +744,13 @@ export async function handleMatchButtonInteraction(params: {
           client,
           threadId: res.match.threadId,
           roundTrackerMessageId: res.match.roundTrackerMessageId,
-          statusNote: `match \`${matchCode}\` mutually cancelled (0 elo change)`,
+          statusNote: 'Match cancelled (0 ELO change).',
+          embedTitle: `1v1 match cancelled (${matchCode})`,
+          embedColor: 0x64748b,
         });
         await interaction.followUp({
-          content: `both players agreed, match \`${matchCode}\` is cancelled (0 elo change)`,
+          content: `Both players agreed — match \`${matchCode}\` is cancelled (0 ELO change).`,
+          components: buildMatchDeleteThreadRow(matchCode),
         });
       } else {
         const other =

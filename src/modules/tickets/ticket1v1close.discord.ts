@@ -24,6 +24,7 @@ import {
   archiveMatchThreadSafe,
   disableRoundTrackerMessageSafe,
 } from '../matches/match-discord.handlers.js';
+import { buildMatchDeleteThreadRow } from '../matches/match-embeds.js';
 import type { TicketLogService } from './ticket-log.service.js';
 
 export const T1V1CLOSE_PICK_PREFIX = 'sng:t1c:pick:';
@@ -317,7 +318,15 @@ export async function handleTicket1v1CloseButtonInteraction(params: {
         client,
         threadId: match.threadId,
         roundTrackerMessageId: match.roundTrackerMessageId,
-        statusNote: `⚖️ Match \`${match.matchCode}\` resolved by <@${interaction.user.id}>: **${verdictLabel}**`,
+        statusNote:
+          action === 'void'
+            ? 'Match cancelled (0 ELO change).'
+            : `⚖️ Match \`${match.matchCode}\` resolved by <@${interaction.user.id}>: **${verdictLabel}**`,
+        embedTitle:
+          action === 'void'
+            ? `1v1 match cancelled (${match.matchCode})`
+            : `1v1 match resolved (${match.matchCode})`,
+        embedColor: action === 'void' ? 0x64748b : 0x22c55e,
       });
 
       // Announce in match thread and #match-results (if not voided)
@@ -326,7 +335,12 @@ export async function handleTicket1v1CloseButtonInteraction(params: {
         if (match.threadId) {
           const ch = await client.channels.fetch(match.threadId).catch(() => null);
           if (ch && ch.isTextBased() && 'send' in ch) {
-            await (ch as TextChannel).send(announceText).catch(() => undefined);
+            await (ch as TextChannel)
+              .send({
+                content: announceText,
+                components: buildMatchDeleteThreadRow(match.matchCode),
+              })
+              .catch(() => undefined);
           }
         }
         if (action !== 'void' && guildInfo.resultsChannelId) {

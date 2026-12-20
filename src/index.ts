@@ -1094,6 +1094,146 @@ async function bootstrap(): Promise<void> {
               }
               return tThreadId;
             },
+            onModCloseRequested: async ({ interaction: btnInt, match }) => {
+              const cfg = await guildConfigService.ensureGuildConfig(match.guildId);
+              const memberRoles = btnInt.member?.roles;
+              const rIds = Array.isArray(memberRoles)
+                ? memberRoles
+                : memberRoles
+                  ? Array.from(memberRoles.cache.keys())
+                  : [];
+              const lvl = rbacService.resolveRoleLevel(
+                {
+                  founderIds:
+                    cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+                  moderatorRoleIds: cfg.moderatorRoleIds,
+                },
+                { discordId: btnInt.user.id, roleIds: rIds },
+              );
+              if (lvl !== 'FOUNDER' && lvl !== 'MODERATOR') {
+                await btnInt.reply({
+                  content: 'Only Moderators can force-close a 1v1 match.',
+                  flags: 64,
+                });
+                return;
+              }
+              const isParticipant =
+                match.playerADiscordId === btnInt.user.id ||
+                match.playerBDiscordId === btnInt.user.id;
+              if (isParticipant && lvl !== 'FOUNDER') {
+                await auditService.record({
+                  guildId: match.guildId,
+                  actorDiscordId: btnInt.user.id,
+                  actorRoleLevel: rbacService.toStaffRoleLevel(lvl),
+                  action: 'match-mod-close',
+                  targetEntityId: match.matchCode,
+                  reason: 'Blocked COI attempt via Close 1v1 (Mod) button',
+                  allowed: false,
+                });
+                await btnInt.reply({
+                  content:
+                    'Conflict of Interest: you cannot close a match you participated in (Founder required).',
+                  flags: 64,
+                });
+                return;
+              }
+              const ids = [match.playerADiscordId, match.playerBDiscordId].filter(
+                (x): x is string => Boolean(x),
+              );
+              const profiles = await prisma.playerProfile.findMany({
+                where: { guildId: match.guildId, discordId: { in: ids } },
+                select: { discordId: true, robloxUsername: true },
+              });
+              const pMap = new Map(profiles.map((p) => [p.discordId, p.robloxUsername]));
+              const labelA =
+                pMap.get(match.playerADiscordId) ??
+                `PlayerA_${match.playerADiscordId.slice(-4)}`;
+              const labelB = match.playerBDiscordId
+                ? pMap.get(match.playerBDiscordId) ??
+                  `PlayerB_${match.playerBDiscordId.slice(-4)}`
+                : 'Player B';
+              await btnInt.reply({
+                content: `⚖️ **Close Match \`${match.matchCode}\`** — Who won?`,
+                components: buildTicket1v1CloseButtons({
+                  matchCode: match.matchCode,
+                  playerALabel: labelA,
+                  playerBLabel: labelB,
+                }),
+                flags: 64,
+              });
+            },
+            onDeleteThreadRequested: async ({ interaction: btnInt, match }) => {
+              const cfg = await guildConfigService.ensureGuildConfig(match.guildId);
+              const memberRoles = btnInt.member?.roles;
+              const rIds = Array.isArray(memberRoles)
+                ? memberRoles
+                : memberRoles
+                  ? Array.from(memberRoles.cache.keys())
+                  : [];
+              const lvl = rbacService.resolveRoleLevel(
+                {
+                  founderIds:
+                    cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+                  moderatorRoleIds: cfg.moderatorRoleIds,
+                },
+                { discordId: btnInt.user.id, roleIds: rIds },
+              );
+              if (lvl !== 'FOUNDER' && lvl !== 'MODERATOR') {
+                return { allowed: false, reason: 'Only Moderators can delete this match thread.' };
+              }
+              if (match.status === 'DISPUTED' && discordClient) {
+                const res = await ticketLogService
+                  .postTranscriptToTicketLogs({
+                    client: discordClient,
+                    guildId: match.guildId,
+                    ticketLogsChannelId: cfg.ticketLogsChannelId,
+                    code: `MATCH-${match.matchCode}`,
+                    category: 'MATCH_DISPUTE',
+                    openerDiscordId: match.playerADiscordId,
+                    closerDiscordId: btnInt.user.id,
+                    verdict: 'Disputed match thread deleted by moderator',
+                    channelIds: match.threadId ? [match.threadId] : [],
+                  })
+                  .catch(() => ({ posted: false, messageId: null, channelId: null }));
+                if (!res.posted) {
+                  return {
+                    allowed: false,
+                    reason:
+                      'Cannot delete disputed match thread: `#ticket-logs` transcript upload failed or is not configured.',
+                  };
+                }
+              }
+              return { allowed: true };
+            },
+            onDeleteThreadConfirmed: async ({ interaction: btnInt, match }) => {
+              const cfg = await guildConfigService.ensureGuildConfig(match.guildId);
+              const memberRoles = btnInt.member?.roles;
+              const rIds = Array.isArray(memberRoles)
+                ? memberRoles
+                : memberRoles
+                  ? Array.from(memberRoles.cache.keys())
+                  : [];
+              const lvl = rbacService.resolveRoleLevel(
+                {
+                  founderIds:
+                    cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+                  moderatorRoleIds: cfg.moderatorRoleIds,
+                },
+                { discordId: btnInt.user.id, roleIds: rIds },
+              );
+              await auditService.record({
+                guildId: match.guildId,
+                actorDiscordId: btnInt.user.id,
+                actorRoleLevel: rbacService.toStaffRoleLevel(lvl),
+                action: 'match-thread-delete',
+                targetEntityId: match.matchCode,
+                reason: `Deleted 1v1 match thread ${match.matchCode}`,
+                allowed: true,
+              });
+              if (match.threadId) {
+                ticketLogService.untrackChannel(match.threadId);
+              }
+            },
           });
           if (handledMatch) return;
 

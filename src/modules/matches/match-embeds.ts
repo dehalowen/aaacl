@@ -21,6 +21,10 @@ export const MATCH_CONFIRM_BUTTON_PREFIX = 'aacl:match:confirm:';
 export const MATCH_REPORT_BUTTON_PREFIX = 'aacl:match:report:';
 export const MATCH_DC_BUTTON_PREFIX = 'aacl:match:dc:';
 export const MATCH_MUTUAL_CANCEL_BUTTON_PREFIX = 'aacl:match:cancel:';
+export const MATCH_MOD_CLOSE_PREFIX = 'aal:match:modclose:';
+export const MATCH_THREAD_DELETE_PREFIX = 'aal:match:thdel:';
+export const MATCH_THREAD_DELETE_CONFIRM_PREFIX = 'aal:match:thdelconf:';
+export const MATCH_THREAD_DELETE_CANCEL_PREFIX = 'aal:match:thdelcan:';
 export const MATCH_ROUND_WIN_A_PREFIX = 'aacl:match:rwa:';
 export const MATCH_ROUND_WIN_B_PREFIX = 'aacl:match:rwb:';
 export const MATCH_ROUND_DRAW_PREFIX = 'aacl:match:rdraw:';
@@ -218,6 +222,26 @@ export function buildMatchThreadButtons(
         .setLabel('Cancel Match')
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(disabled),
+      new ButtonBuilder()
+        .setCustomId(`${MATCH_MOD_CLOSE_PREFIX}${matchCode}`)
+        .setLabel('Close 1v1 (Mod)')
+        .setEmoji('⚖️')
+        .setStyle(ButtonStyle.Primary)
+        .setDisabled(disabled),
+    ),
+  ];
+}
+
+export function buildMatchDeleteThreadRow(
+  matchCode: string,
+): ActionRowBuilder<MessageActionRowComponentBuilder>[] {
+  return [
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${MATCH_THREAD_DELETE_PREFIX}${matchCode}`)
+        .setLabel('Delete Thread')
+        .setEmoji('🗑️')
+        .setStyle(ButtonStyle.Danger),
     ),
   ];
 }
@@ -399,7 +423,7 @@ export function buildMatchResultButtons(
   disabled = false,
   publicBaseUrl?: string,
 ): ActionRowBuilder<MessageActionRowComponentBuilder>[] {
-  const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+  const row1 = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${MATCH_CONFIRM_BUTTON_PREFIX}${matchCode}`)
       .setLabel('Confirm Results')
@@ -415,6 +439,12 @@ export function buildMatchResultButtons(
       .setLabel('Mutual Cancel')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId(`${MATCH_MOD_CLOSE_PREFIX}${matchCode}`)
+      .setLabel('Close 1v1 (Mod)')
+      .setEmoji('⚖️')
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(disabled),
   );
 
   const cleanBase = publicBaseUrl?.trim().replace(/\/+$/, '');
@@ -423,7 +453,7 @@ export function buildMatchResultButtons(
     /^https?:\/\/.+/i.test(cleanBase) &&
     !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(cleanBase)
   ) {
-    row.addComponents(
+    row1.addComponents(
       new ButtonBuilder()
         .setLabel('Match Card')
         .setStyle(ButtonStyle.Link)
@@ -432,7 +462,7 @@ export function buildMatchResultButtons(
     );
   }
 
-  return [row];
+  return [row1];
 }
 
 function formatRoundOutcomeLabel(
@@ -476,7 +506,9 @@ export function buildRoundTrackerEmbed(params: {
     `**Score:** ${playerALabel} \`${scoreA}\` - \`${scoreB}\` ${playerBLabel}`,
   ];
 
-  if (match.status === 'COMPLETED') {
+  if (match.status === 'CANCELLED') {
+    lines.push('', '🚫 **Match cancelled (0 ELO change).**');
+  } else if (match.status === 'COMPLETED') {
     lines.push('', '✅ **Match finalized & posted to #1v1-results**');
   } else if (match.status === 'UNDER_REVIEW') {
     lines.push('', '🛡️ **Held for mod review**');

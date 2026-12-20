@@ -13,6 +13,7 @@ import type {
   PortalOverviewStats,
   PortalPlayerProfile,
 } from './portal.data.js';
+import { renderAalLogoMark } from './aal-brand.js';
 import {
   buildPortalLayout,
   renderSngCrystalEmblem,
@@ -170,7 +171,7 @@ export function renderHomePage(stats: PortalOverviewStats): RenderedPortalPage {
 </div>
 
 <section class="hero">
-  <div class="hero-ring">${renderSngCrystalEmblem(68)}</div>
+  <div class="hero-ring">${renderAalLogoMark(108, 'aal-emblem', 'plate')}</div>
   <span class="pill">Official Roblox OAuth 2.0 Portal</span>
   <h1>Ability Arena League (AAL)<br/>Competitive Arena Portal</h1>
   <p class="hero-lead">
