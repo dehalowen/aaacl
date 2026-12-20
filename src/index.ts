@@ -123,6 +123,7 @@ import {
   handleBattleWinModalSubmit,
 } from './modules/battles/battle.discord.js';
 import { createMatchCommands } from './bot/commands/matches/match.commands.js';
+import { createMatchLookupCommand } from './bot/commands/matches/match-lookup.command.js';
 import { PrismaIntegrityStore } from './modules/integrity/integrity.store.js';
 import {
   IntegrityService,
@@ -881,6 +882,97 @@ async function bootstrap(): Promise<void> {
         oauthConfigured: verificationService.isOAuthConfigured(),
         publicBaseUrl: env.PUBLIC_BASE_URL,
       }),
+    }),
+    createMatchLookupCommand({
+      loadMatchDossier: async (guildId, rawQuery) => {
+        const cleaned = rawQuery.trim().replace(/^#/, '');
+        const match = await prisma.match.findFirst({
+          where: {
+            guildId,
+            OR: [{ matchCode: cleaned }, { id: cleaned }],
+          },
+        });
+        if (!match) return null;
+
+        const [profA, profB, ledgers, ticket] = await Promise.all([
+          prisma.playerProfile.findUnique({
+            where: { guildId_discordId: { guildId, discordId: match.playerADiscordId } },
+            select: { robloxUsername: true },
+          }),
+          match.playerBDiscordId
+            ? prisma.playerProfile.findUnique({
+                where: { guildId_discordId: { guildId, discordId: match.playerBDiscordId } },
+                select: { robloxUsername: true },
+              })
+            : Promise.resolve(null),
+          prisma.eloLedger.findMany({
+            where: { matchId: match.id, reason: { in: ['MATCH_RESULT', 'LEAVER_PENALTY_BURN'] } },
+          }),
+          prisma.ticket.findFirst({
+            where: { guildId, matchId: match.id },
+            orderBy: { createdAt: 'desc' },
+            select: { threadId: true },
+          }),
+        ]);
+        const legA = ledgers.find((l) => l.discordId === match.playerADiscordId);
+        const legB = match.playerBDiscordId
+          ? ledgers.find((l) => l.discordId === match.playerBDiscordId)
+          : undefined;
+        const audit = await prisma.staffAuditLog.findFirst({
+          where: {
+            guildId,
+            targetEntityId: match.matchCode,
+            allowed: true,
+            action: { startsWith: 'match-resolve:' },
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { actorDiscordId: true, reason: true },
+        });
+        return {
+          match,
+          playerARobloxUsername: profA?.robloxUsername ?? null,
+          playerBRobloxUsername: profB?.robloxUsername ?? null,
+          eloBeforeA: legA?.eloBefore ?? match.playerAEloBefore ?? null,
+          eloAfterA: legA?.eloAfter ?? match.playerAEloAfter ?? null,
+          deltaA: legA?.delta ?? match.playerAEloDelta ?? null,
+          eloBeforeB: legB?.eloBefore ?? match.playerBEloBefore ?? null,
+          eloAfterB: legB?.eloAfter ?? match.playerBEloAfter ?? null,
+          deltaB: legB?.delta ?? match.playerBEloDelta ?? null,
+          resolvingModDiscordId: audit?.actorDiscordId ?? null,
+          resolutionReason: audit?.reason ?? null,
+          disputeTicketThreadId: ticket?.threadId ?? null,
+        };
+      },
+      autocompleteMatches: async (guildId, query) => {
+        const q = query.trim().replace(/^#/, '').toLowerCase();
+        const rows = await prisma.match.findMany({
+          where: q
+            ? {
+                guildId,
+                matchCode: { startsWith: q },
+              }
+            : { guildId },
+          orderBy: { createdAt: 'desc' },
+          take: 25,
+          select: {
+            matchCode: true,
+            status: true,
+            pointsA: true,
+            pointsB: true,
+            playerADiscordId: true,
+            playerBDiscordId: true,
+          },
+        });
+        return rows.map((m) => {
+          const score =
+            m.pointsA !== null && m.pointsB !== null ? ` • ${m.pointsA}-${m.pointsB}` : '';
+          const p2 = m.playerBDiscordId ? m.playerBDiscordId.slice(-4) : 'OPEN';
+          return {
+            name: `${m.matchCode} • ${m.playerADiscordId.slice(-4)} vs ${p2}${score} (${m.status})`.slice(0, 100),
+            value: m.matchCode,
+          };
+        });
+      },
     }),
     createQuarantineSyncCommand({
       getClient: () => discordClient,

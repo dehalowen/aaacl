@@ -12,6 +12,7 @@ import { createLaunchCheckCommand } from './commands/builtins/launch-check.comma
 import { createVerificationCommands } from './commands/verification/verification.commands.js';
 import { createEloCommands } from './commands/elo/elo.commands.js';
 import { createMatchCommands } from './commands/matches/match.commands.js';
+import { createMatchLookupCommand } from './commands/matches/match-lookup.command.js';
 import { createPhase5Commands } from './commands/moderation/moderation.commands.js';
 import { createPhase6Commands } from './commands/admin/admin.commands.js';
 import { createSearchPanelCommand } from '../modules/matches/smart-queue.discord.js';
@@ -145,6 +146,10 @@ async function runCli(): Promise<void> {
         oauthConfigured: true,
         publicBaseUrl: 'https://aacl-bot.onrender.com',
       }),
+    }),
+    createMatchLookupCommand({
+      loadMatchDossier: async () => null,
+      autocompleteMatches: async () => [],
     }),
     createDirectDuelCommand({
       matchmakingService: {} as MatchmakingService,
