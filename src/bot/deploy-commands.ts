@@ -16,6 +16,8 @@ import { createPhase6Commands } from './commands/admin/admin.commands.js';
 import { createSearchPanelCommand } from '../modules/matches/smart-queue.discord.js';
 import { createBattleCommands } from '../modules/battles/battle.discord.js';
 import { createTicketPanelCommand } from '../modules/tickets/ticket-discord.handlers.js';
+import { createTicket1v1CloseCommand } from '../modules/tickets/ticket1v1close.discord.js';
+import { createQuarantineSyncCommand } from '../modules/security/quarantine-sync.service.js';
 import {
   createClearCommand,
   type ClearMessagesService,
@@ -102,6 +104,27 @@ async function runCli(): Promise<void> {
     createTicketPanelCommand({
       getClient: () => null,
       logger,
+    }),
+    createQuarantineSyncCommand({
+      getClient: () => null,
+      rbacService: {} as never,
+      auditService: {} as never,
+      loadPolicy: async () => ({
+        rbacPolicy: {} as never,
+        config: {
+          quarantinedRoleId: null,
+          rulesChannelId: null,
+          doNotTypeChannelId: null,
+        },
+      }),
+      saveConfig: async () => undefined,
+      logger,
+    }),
+    createTicket1v1CloseCommand({
+      prisma: {} as never,
+      rbacService: {} as never,
+      auditService: {} as never,
+      loadPolicy: async () => ({} as never),
     }),
   ]);
 

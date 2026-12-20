@@ -264,21 +264,74 @@ export function buildPreferencesPayload(params: {
   return { embeds: [embed], components: rows };
 }
 
+function formatOfferModePref(mode: QueueModePreference): string {
+  switch (mode) {
+    case 'MIRROR':
+      return 'Mirror Only';
+    case 'OPEN':
+      return 'Open (Different Abilities)';
+    case 'ANY':
+    default:
+      return 'Any Mode';
+  }
+}
+
 export function buildBlindOfferPayload(offer: BlindMatchOffer): {
   embeds: EmbedBuilder[];
   components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
 } {
   const expUnix = Math.floor(offer.expiresAt.getTime() / 1000);
+  const modeLabel =
+    offer.matchMode === 'P2W_VS_P2W'
+      ? 'P2W vs P2W'
+      : offer.matchMode === 'P2W_VS_F2P'
+        ? 'P2W vs F2P'
+        : 'F2P vs F2P';
+
+  const ruleLine =
+    offer.abilityA.code === offer.abilityB.code
+      ? `**Mirror Match:** Both use **${offer.abilityA.name}** (${offer.abilityA.tier})`
+      : `**Open Match:** **${offer.abilityA.name}** (${offer.abilityA.tier}) vs **${offer.abilityB.name}** (${offer.abilityB.tier})`;
+
+  const prefLine = (
+    label: string,
+    ability: AbilityOption,
+    pref: PlayerMatchPreference,
+  ) =>
+    [
+      `**Ability:** ${ability.name} (${ability.tier})`,
+      `**Mode:** ${formatOfferModePref(pref.modePreference)}`,
+      `**Pool:** ${pref.allowP2W ? 'F2P + P2W Allowed' : 'F2P Only'}`,
+      pref.wantedOpponentAbility
+        ? `**Wanted Opp:** ${pref.wantedOpponentAbility}`
+        : null,
+    ]
+      .filter((x): x is string => Boolean(x))
+      .join('\n') || label;
+
   const embed = new EmbedBuilder()
-    .setTitle('⚔️ match found!')
+    .setTitle('⚔️ match found — ready check!')
     .setColor(0xf1c40f)
     .setDescription(
       [
         `match found! click accept within 30s (expires <t:${expUnix}:R>)`,
+        `**Format:** \`${modeLabel}\` • ${ruleLine}`,
         '',
-        `ready: ${offer.acceptedA ? '✅' : '⏳'} player 1 | ${offer.acceptedB ? '✅' : '⏳'} player 2`,
-        'opponent name and elo stay hidden until both players accept',
+        `ready: ${offer.acceptedA ? '✅' : '⏳'} Player 1 | ${offer.acceptedB ? '✅' : '⏳'} Player 2`,
+        '🔒 *opponent username, mention, and ELO stay hidden until both players accept (anti-dodge)*',
       ].join('\n'),
+    )
+    .addFields(
+      {
+        name: 'Player 1 Preferences',
+        value: prefLine('Player 1', offer.abilityA, offer.playerA.preference),
+        inline: true,
+      },
+      {
+        name: 'Player 2 Preferences',
+        value: prefLine('Player 2', offer.abilityB, offer.playerB.preference),
+        inline: true,
+      },
     );
 
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(

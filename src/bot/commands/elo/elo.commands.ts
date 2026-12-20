@@ -33,9 +33,18 @@ const SNG_COLOR_VIOLET = 0x7c3aed;
 function normalizePublicBaseUrl(raw?: string): string | null {
   if (!raw) return null;
   const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!/^https?:\/\/.+/i.test(trimmed)) return null;
-  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed)) return null;
-  return trimmed;
+  if (!trimmed || trimmed.length > 480) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
 }
 
 export async function buildLeaderboardMessagePayload(
@@ -48,13 +57,27 @@ export async function buildLeaderboardMessagePayload(
   embeds: EmbedBuilder[];
   components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
 }> {
-  const data = await eloService.getLeaderboardPage(guildId, page, pageSize);
-  const startRank = (data.page - 1) * pageSize + 1;
+  const safePageInput =
+    Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
+  const safePageSize =
+    Number.isFinite(pageSize) && pageSize >= 1 ? Math.min(25, Math.floor(pageSize)) : 10;
+
+  const data = await eloService.getLeaderboardPage(
+    guildId,
+    safePageInput,
+    safePageSize,
+  );
+  const items = Array.isArray(data.items) ? data.items : [];
+  const ranks = Array.isArray(data.ranks) ? data.ranks : [];
+  const totalPages = Math.max(1, Number(data.totalPages) || 1);
+  const currentPage = Math.min(totalPages, Math.max(1, Number(data.page) || 1));
+  const total = Math.max(0, Number(data.total) || items.length);
+  const startRank = (currentPage - 1) * safePageSize + 1;
 
   const lines =
-    data.items.length === 0
+    items.length === 0
       ? ['No verified ranked players yet. Complete `/verify` and play your first 1v1!']
-      : data.items.map((p, idx) => {
+      : items.map((p, idx) => {
           const position = startRank + idx;
           const medal =
             position === 1
@@ -64,42 +87,52 @@ export async function buildLeaderboardMessagePayload(
                 : position === 3
                   ? '🥉'
                   : `\`#${position}\``;
-          const tier = resolveRankForElo(p.elo, data.ranks);
+          const elo = Number.isFinite(p.elo) ? p.elo : 1000;
+          const wins = Number(p.wins) || 0;
+          const losses = Number(p.losses) || 0;
+          const draws = Number(p.draws) || 0;
+          const streak = Number(p.currentWinStreak) || 0;
+          const ks = Number(p.kingslayerCount) || 0;
+          const tier = ranks.length > 0 ? resolveRankForElo(elo, ranks) : null;
+          const rankLabel = tier ? formatRankDisplay(tier) : (p.currentRankCode ?? 'r4');
           const robloxTag = p.robloxUsername ? `(\`@${p.robloxUsername}\`)` : '';
-          const streakBadge = isBountyActive(p.currentWinStreak)
-            ? ` • 🔥 **BOUNTY (${p.currentWinStreak}W)**`
-            : p.currentWinStreak >= 2
-              ? ` • 🔥${p.currentWinStreak}`
+          const streakBadge = isBountyActive(streak)
+            ? ` • 🔥 **BOUNTY (${streak}W)**`
+            : streak >= 2
+              ? ` • 🔥${streak}`
               : '';
           const kingslayerBadge =
-            p.kingslayerCount > 0
-              ? ` • 👑${p.kingslayerCount > 1 ? `×${p.kingslayerCount}` : ''}`
-              : '';
-          return `${medal} <@${p.discordId}> ${robloxTag} | **${p.elo} elo** | ${formatRankDisplay(tier)} | ${p.wins}W-${p.losses}L${p.draws > 0 ? `-${p.draws}D` : ''}${streakBadge}${kingslayerBadge}`;
+            ks > 0 ? ` • 👑${ks > 1 ? `×${ks}` : ''}` : '';
+          return `${medal} <@${p.discordId}> ${robloxTag} | **${elo} elo** | ${rankLabel} | ${wins}W-${losses}L${draws > 0 ? `-${draws}D` : ''}${streakBadge}${kingslayerBadge}`;
         });
+
+  let description = lines.join('\n');
+  if (description.length > 4000) {
+    description = `${description.slice(0, 3990)}\n...`;
+  }
 
   const embed = new EmbedBuilder()
     .setTitle('🏆 SINGULARITY (SNG) • Competitive 1v1 Leaderboard')
     .setColor(SNG_COLOR_VIOLET)
-    .setDescription(lines.join('\n'))
+    .setDescription(description)
     .setFooter({
-      text: `SINGULARITY (SNG) • Page ${data.page} of ${data.totalPages} • ${data.total} verified operator(s)`,
+      text: `SINGULARITY (SNG) • Page ${currentPage} of ${totalPages} • ${total} verified operator(s)`,
     })
     .setTimestamp();
 
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
     new ButtonBuilder()
-      .setCustomId(`${LEADERBOARD_PAGE_BUTTON_PREFIX}${Math.max(1, data.page - 1)}`)
+      .setCustomId(`${LEADERBOARD_PAGE_BUTTON_PREFIX}${Math.max(1, currentPage - 1)}`)
       .setLabel('Previous')
       .setStyle(ButtonStyle.Secondary)
       .setEmoji('◀️')
-      .setDisabled(data.page <= 1),
+      .setDisabled(currentPage <= 1),
     new ButtonBuilder()
-      .setCustomId(`${LEADERBOARD_PAGE_BUTTON_PREFIX}${Math.min(data.totalPages, data.page + 1)}`)
+      .setCustomId(`${LEADERBOARD_PAGE_BUTTON_PREFIX}${Math.min(totalPages, currentPage + 1)}`)
       .setLabel('Next')
       .setStyle(ButtonStyle.Secondary)
       .setEmoji('▶️')
-      .setDisabled(data.page >= data.totalPages),
+      .setDisabled(currentPage >= totalPages),
   );
 
   const safeBase = normalizePublicBaseUrl(publicBaseUrl);
@@ -120,6 +153,7 @@ export async function handleLeaderboardButtonInteraction(
   interaction: ButtonInteraction,
   eloService: EloService,
   publicBaseUrl?: string,
+  logger?: { error: (obj: Record<string, unknown>, msg: string) => void },
 ): Promise<boolean> {
   if (!interaction.customId.startsWith(LEADERBOARD_PAGE_BUTTON_PREFIX)) {
     return false;
@@ -128,18 +162,31 @@ export async function handleLeaderboardButtonInteraction(
 
   await interaction.deferUpdate();
 
-  const rawPage = interaction.customId.slice(
-    LEADERBOARD_PAGE_BUTTON_PREFIX.length,
-  );
-  const targetPage = Math.max(1, Number.parseInt(rawPage, 10) || 1);
-  const payload = await buildLeaderboardMessagePayload(
-    eloService,
-    interaction.guildId,
-    targetPage,
-    10,
-    publicBaseUrl,
-  );
-  await interaction.editReply(payload);
+  try {
+    const rawPage = interaction.customId.slice(
+      LEADERBOARD_PAGE_BUTTON_PREFIX.length,
+    );
+    const parsedPage = Number.parseInt(rawPage, 10);
+    const targetPage =
+      Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+    const payload = await buildLeaderboardMessagePayload(
+      eloService,
+      interaction.guildId,
+      targetPage,
+      10,
+      publicBaseUrl,
+    );
+    await interaction.editReply(payload);
+  } catch (err) {
+    logger?.error(
+      { command: 'leaderboard', guildId: interaction.guildId, customId: interaction.customId, err },
+      'Failed to paginate leaderboard button interaction',
+    );
+    await interaction.followUp({
+      content: 'Could not load that leaderboard page right now. Try running `/leaderboard` again.',
+      ephemeral: true,
+    }).catch(() => undefined);
+  }
   return true;
 }
 
@@ -433,15 +480,31 @@ export function createEloCommands(
       },
     ],
     async execute(ctx) {
-      const page = typeof ctx.args.page === 'number' ? ctx.args.page : 1;
-      const payload = await buildLeaderboardMessagePayload(
-        eloService,
-        ctx.guildId,
-        page,
-        10,
-        safeBaseUrl ?? undefined,
-      );
-      await ctx.reply(payload);
+      const page =
+        typeof ctx.args.page === 'number' && Number.isFinite(ctx.args.page)
+          ? ctx.args.page
+          : 1;
+      try {
+        const payload = await buildLeaderboardMessagePayload(
+          eloService,
+          ctx.guildId,
+          page,
+          10,
+          safeBaseUrl ?? undefined,
+        );
+        await ctx.reply(payload);
+      } catch (err) {
+        console.error(
+          JSON.stringify({
+            command: 'leaderboard',
+            guildId: ctx.guildId,
+            page,
+            error: err instanceof Error ? err.message : String(err),
+            stack: err instanceof Error ? err.stack : undefined,
+          }),
+        );
+        throw err;
+      }
     },
   };
 

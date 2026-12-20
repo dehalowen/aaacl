@@ -23,6 +23,19 @@ import {
 } from './modules/security/anti-raid.service.js';
 import { bindSilentMessageLogger } from './modules/security/message-log.service.js';
 import {
+  bindQuarantineChannelCreateListener,
+  createQuarantineSyncCommand,
+} from './modules/security/quarantine-sync.service.js';
+import {
+  PrismaTicketLogStore,
+  TicketLogService,
+  bindTicketMessageLogListeners,
+} from './modules/tickets/ticket-log.service.js';
+import {
+  createTicket1v1CloseCommand,
+  handleTicket1v1CloseButtonInteraction,
+} from './modules/tickets/ticket1v1close.discord.js';
+import {
   JobSchedulerService,
   PrismaScheduledJobStore,
 } from './modules/scheduler/job-scheduler.service.js';
@@ -374,6 +387,8 @@ async function bootstrap(): Promise<void> {
   };
 
   const ticketStore = new PrismaTicketStore(prisma);
+  const ticketLogStore = new PrismaTicketLogStore(prisma);
+  const ticketLogService = new TicketLogService(ticketLogStore, logger);
   const ticketService = new TicketService(
     ticketStore,
     integrityService,
@@ -721,6 +736,45 @@ async function bootstrap(): Promise<void> {
       getClient: () => discordClient,
       logger,
     }),
+    createQuarantineSyncCommand({
+      getClient: () => discordClient,
+      rbacService,
+      auditService,
+      loadPolicy: async (guildId) => {
+        const cfg = await guildConfigService.ensureGuildConfig(guildId);
+        return {
+          rbacPolicy: {
+            guildId,
+            founderIds: cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+            moderatorRoleIds: cfg.moderatorRoleIds,
+            modMaxPenaltiesPerHour: cfg.modMaxPenaltiesPerHour,
+          },
+          config: {
+            quarantinedRoleId: cfg.quarantinedRoleId,
+            rulesChannelId: cfg.rulesChannelId,
+            doNotTypeChannelId: cfg.doNotTypeChannelId,
+          },
+        };
+      },
+      saveConfig: async (guildId, patch) => {
+        await adminStore.updateGuildConfig(guildId, patch);
+      },
+      logger,
+    }),
+    createTicket1v1CloseCommand({
+      prisma,
+      rbacService,
+      auditService,
+      loadPolicy: async (guildId) => {
+        const cfg = await guildConfigService.ensureGuildConfig(guildId);
+        return {
+          guildId,
+          founderIds: cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+          moderatorRoleIds: cfg.moderatorRoleIds,
+          modMaxPenaltiesPerHour: cfg.modMaxPenaltiesPerHour,
+        };
+      },
+    }),
   ]);
 
   const router = new HybridCommandRouter({
@@ -835,10 +889,36 @@ async function bootstrap(): Promise<void> {
           interaction,
           eloService,
           env.PUBLIC_BASE_URL,
+          logger,
         );
         if (handledLb) return;
 
         if (discordClient) {
+          const handledT1C = await handleTicket1v1CloseButtonInteraction({
+            interaction,
+            client: discordClient,
+            prisma,
+            moderationService,
+            rbacService,
+            auditService,
+            ticketLogService,
+            loadGuildInfo: async (guildId) => {
+              const cfg = await guildConfigService.ensureGuildConfig(guildId);
+              return {
+                rbacPolicy: {
+                  guildId,
+                  founderIds:
+                    cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+                  moderatorRoleIds: cfg.moderatorRoleIds,
+                  modMaxPenaltiesPerHour: cfg.modMaxPenaltiesPerHour,
+                },
+                resultsChannelId: cfg.resultsChannelId,
+                ticketLogsChannelId: cfg.ticketLogsChannelId,
+              };
+            },
+            logger,
+          });
+          if (handledT1C) return;
           const handledQueue = await handleSmartQueueButtonInteraction({
             interaction,
             client: discordClient,
@@ -867,7 +947,7 @@ async function bootstrap(): Promise<void> {
             onMatchReported: async ({ match, ticket, fallbackChannelId }) => {
               if (!discordClient) return null;
               const tPolicy = await loadTicketGuildPolicy(match.guildId);
-              return provisionPrivateTicketThread({
+              const tThreadId = await provisionPrivateTicketThread({
                 client: discordClient,
                 ticket,
                 linkedMatch: match,
@@ -876,6 +956,21 @@ async function bootstrap(): Promise<void> {
                 ticketService,
                 logger,
               });
+              if (tThreadId) {
+                ticketLogService.trackChannel(tThreadId, {
+                  guildId: match.guildId,
+                  ticketId: ticket.id,
+                  matchId: match.id,
+                });
+              }
+              if (match.threadId) {
+                ticketLogService.trackChannel(match.threadId, {
+                  guildId: match.guildId,
+                  ticketId: ticket.id,
+                  matchId: match.id,
+                });
+              }
+              return tThreadId;
             },
           });
           if (handledMatch) return;
@@ -885,6 +980,21 @@ async function bootstrap(): Promise<void> {
             client: discordClient,
             ticketService,
             logger,
+            onTicketClosed: async (closed, closerDiscordId) => {
+              if (!discordClient) return;
+              const cfg = await guildConfigService.ensureGuildConfig(closed.guildId);
+              await ticketLogService.postTranscriptToTicketLogs({
+                client: discordClient,
+                guildId: closed.guildId,
+                ticketLogsChannelId: cfg.ticketLogsChannelId,
+                code: closed.ticketCode,
+                category: closed.category,
+                openerDiscordId: closed.openerDiscordId,
+                closerDiscordId,
+                verdict: closed.resolutionSummary ?? 'Closed via ticket button',
+                channelIds: closed.threadId ? [closed.threadId] : [],
+              });
+            },
           });
         }
       }
@@ -974,6 +1084,26 @@ async function bootstrap(): Promise<void> {
     logger,
   );
 
+  bindQuarantineChannelCreateListener({
+    client: discordClient,
+    loadConfig: async (guildId) => {
+      const cfg = await guildConfigService.findByGuildId(guildId);
+      if (!cfg) return null;
+      return {
+        quarantinedRoleId: cfg.quarantinedRoleId,
+        rulesChannelId: cfg.rulesChannelId,
+        doNotTypeChannelId: cfg.doNotTypeChannelId,
+      };
+    },
+    logger,
+  });
+
+  bindTicketMessageLogListeners(discordClient, ticketLogService, logger);
+  void ticketLogService
+    .hydrate()
+    .then((count) => logger.info({ count }, 'Hydrated tracked ticket/match channels'))
+    .catch((err) => logger.warn({ err }, 'Failed to hydrate tracked ticket channels'));
+
   // Silent no-ping message & deleted history logger (intentionally no commands)
   const messageLogChannelCache = new Map<string, { channelId: string | null; expiresAt: number }>();
   bindSilentMessageLogger(
@@ -1023,8 +1153,9 @@ async function bootstrap(): Promise<void> {
     );
     antiRaidService.pruneExpired(now.getTime());
     antiNukeWatchdog.pruneWindows(now.getTime());
+    const ticketLogsPruned = await ticketLogService.pruneOldLogs(30, now).catch(() => 0);
     logger.info(
-      { ...verificationPruned, jobsPruned },
+      { ...verificationPruned, jobsPruned, ticketLogsPruned },
       'Completed scheduled TTL cleanup',
     );
     // Reschedule next TTL cleanup in 6 hours

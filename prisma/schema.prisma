@@ -182,11 +182,13 @@ model GuildConfig {
   verifiedRoleId              String?
   lockedRoleId                String?
   quarantineRoleId            String?
+  quarantinedRoleId           String?
 
   // Public & Competitive Channels
   welcomeChannelId            String?
   verificationChannelId       String?
   rulesChannelId              String?
+  doNotTypeChannelId          String?
   searchChannelId             String?
   searchPanelMessageId        String?
   resultsChannelId            String?
@@ -194,6 +196,7 @@ model GuildConfig {
   leaderboardChannelId        String?
   botCommandsChannelId        String?
   ticketsChannelId            String?
+  ticketLogsChannelId         String?
   honeypotChannelId           String?
 
   // Locked Staff Channels
@@ -629,6 +632,28 @@ model Ticket {
   match               Match?         @relation(fields: [matchId], references: [id], onDelete: SetNull)
 
   @@index([guildId, status])
+  @@index([matchId])
+}
+
+model TicketMessageLog {
+  id              String    @id @default(cuid())
+  guildId         String
+  channelId       String
+  ticketId        String?
+  matchId         String?
+  messageId       String    @unique
+  authorDiscordId String
+  authorTag       String
+  content         String
+  attachmentsJson Json?
+  editHistoryJson Json?
+  isDeleted       Boolean   @default(false)
+  deletedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([channelId, createdAt])
+  @@index([ticketId])
   @@index([matchId])
 }
 

@@ -718,8 +718,9 @@ export async function handleTicketButtonInteraction(params: {
   client: Client;
   ticketService: TicketService;
   logger: Logger;
+  onTicketClosed?: (closed: Ticket, closerDiscordId: string) => Promise<void>;
 }): Promise<boolean> {
-  const { interaction, client, ticketService, logger } = params;
+  const { interaction, client, ticketService, logger, onTicketClosed } = params;
   const id = interaction.customId;
 
   const isTicketBtn =
@@ -787,6 +788,12 @@ export async function handleTicketButtonInteraction(params: {
       await interaction.followUp({
         content: `🔒 Ticket \`${ticketCode}\` closed by <@${interaction.user.id}>`,
       });
+
+      if (onTicketClosed) {
+        await onTicketClosed(closed, interaction.user.id).catch((err) => {
+          logger.warn({ err, ticketCode }, 'Failed to post ticket transcript on close button');
+        });
+      }
 
       if (closed.threadId && client.isReady()) {
         const ch = await client.channels.fetch(closed.threadId).catch(() => null);

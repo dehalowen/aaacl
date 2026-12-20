@@ -309,6 +309,9 @@ export async function handleMatchButtonInteraction(params: {
         roundTrackerMessageId: confirmed.match.roundTrackerMessageId,
         statusNote: `✅ match \`${matchCode}\` confirmed & finalized`,
       });
+      if (confirmed.match.threadId) {
+        await archiveMatchThreadSafe(client, confirmed.match.threadId, logger);
+      }
       return true;
     }
 
@@ -350,8 +353,8 @@ export async function handleMatchButtonInteraction(params: {
       });
       await interaction.followUp({
         content: ticketThreadId
-          ? `match \`${matchCode}\` is now frozen as disputed (30m timer paused). ticket \`${reported.ticket.ticketCode}\` opened → <#${ticketThreadId}>\nboth players keep ur medal/yt clips ready for a mod`
-          : `match \`${matchCode}\` is now frozen as disputed (30m timer paused, ticket \`${reported.ticket.ticketCode}\` opened). both players keep ur medal/yt clips ready for a mod`,
+          ? `match \`${matchCode}\` is now frozen as disputed (buttons locked, 30m timer paused). ticket \`${reported.ticket.ticketCode}\` opened → <#${ticketThreadId}>\nonly a moderator can resolve this match via \`/ticket1v1close\`. both players keep ur medal/yt clips ready`
+          : `match \`${matchCode}\` is now frozen as disputed (buttons locked, 30m timer paused, ticket \`${reported.ticket.ticketCode}\` opened). only a moderator can resolve this match via \`/ticket1v1close\`. both players keep ur medal/yt clips ready`,
       });
       return true;
     }
