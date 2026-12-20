@@ -6,47 +6,186 @@ import {
   EmbedBuilder,
   MessageFlags,
   ModalBuilder,
+  OverwriteType,
+  PermissionFlagsBits,
+  StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder,
   TextInputBuilder,
   TextInputStyle,
   type ButtonInteraction,
   type Client,
   type MessageActionRowComponentBuilder,
   type ModalSubmitInteraction,
+  type StringSelectMenuInteraction,
   type TextChannel,
   type ThreadChannel,
 } from 'discord.js';
-import type { Match, Ticket } from '@prisma/client';
+import type { Match, Ticket, TicketCategory } from '@prisma/client';
 import type { Logger } from 'pino';
 import { DomainError } from '../../shared/errors.js';
+import type { HybridCommandDefinition } from '../../bot/commands/types.js';
 import type { TicketGuildPolicy, TicketService } from './ticket.service.js';
 
 export const TICKET_PROOF_BUTTON_PREFIX = 'aacl:ticket:proof:';
 export const TICKET_CLAIM_BUTTON_PREFIX = 'aacl:ticket:claim:';
 export const TICKET_CLOSE_BUTTON_PREFIX = 'aacl:ticket:close:';
 export const TICKET_PROOF_MODAL_PREFIX = 'aacl:ticket:proofmodal:';
+export const TICKET_PANEL_SELECT_ID = 'sng:ticket:panel:category';
+export const TICKET_PANEL_MODAL_PREFIX = 'sng:ticket:panel:modal:';
+export const TICKET_PANEL_TARGET_INPUT_ID = 'reported_username';
+export const TICKET_PANEL_SUMMARY_INPUT_ID = 'incident_summary';
+
+const SNG_COLOR_VIOLET = 0x7c3aed;
+
+export interface TicketPanelCategoryDef {
+  value: TicketCategory;
+  label: string;
+  description: string;
+  emoji: string;
+  founderOnly?: boolean;
+}
+
+export const TICKET_PANEL_CATEGORIES: readonly TicketPanelCategoryDef[] = [
+  {
+    value: 'MATCH_DISPUTE',
+    label: 'Match Disputes',
+    description: 'Report disputed scores, fake clips, dodging, or frozen ranked matches.',
+    emoji: '⚔️',
+  },
+  {
+    value: 'PLAYER_REPORT',
+    label: 'Player Reports',
+    description: 'Report a player for misconduct, cheating, alt-accounts, clan jumping, or toxicity.',
+    emoji: '🚨',
+  },
+  {
+    value: 'APPEAL',
+    label: 'Appeals',
+    description: 'Appeal a queue ban, ELO penalty, or competitive sanction.',
+    emoji: '⚖️',
+  },
+  {
+    value: 'STAFF_REPORT',
+    label: 'Staff Reports',
+    description: 'Report misconduct by a staff member (Founders / Management only).',
+    emoji: '🛡️',
+    founderOnly: true,
+  },
+  {
+    value: 'OTHER',
+    label: 'General / Clan Support',
+    description: 'Missing roles, OAuth linking issues, bugs, or clan-related questions.',
+    emoji: '💬',
+  },
+];
+
+function getCategoryMeta(category: TicketCategory): {
+  label: string;
+  emoji: string;
+  founderOnly: boolean;
+} {
+  const found = TICKET_PANEL_CATEGORIES.find((c) => c.value === category);
+  if (found) {
+    return {
+      label: found.label,
+      emoji: found.emoji,
+      founderOnly: Boolean(found.founderOnly),
+    };
+  }
+  return {
+    label: category.replaceAll('_', ' '),
+    emoji: '🎫',
+    founderOnly: false,
+  };
+}
+
+export function buildTicketPanelPayload(): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+} {
+  const description = [
+    'To open a support ticket, please select one of the categories from the menu below. Please read the description of each category before opening a ticket.',
+    '',
+    '• **⚔️ Match Disputes**',
+    '> Report disputed scores, fake clips, dodging, or frozen ranked matches.',
+    '',
+    '• **🚨 Player Reports**',
+    '> Report a player for misconduct, cheating, alt-accounts, clan jumping, or toxicity (in-game or Discord).',
+    '',
+    '• **⚖️ Appeals**',
+    '> Appeal a queue ban, ELO penalty, or competitive sanction.',
+    '',
+    '• **🛡️ Staff Reports**',
+    '> Report misconduct by a staff member (restricted to Founders / Management only).',
+    '',
+    '• **💬 General / Clan Support**',
+    '> Missing roles, OAuth linking issues, bugs, or clan-related questions.',
+    '',
+    '**Please ensure you do not misuse tickets. False reports or trolling in tickets may result in a ticket blacklist or queue ban.**',
+  ].join('\n');
+
+  const embed = new EmbedBuilder()
+    .setTitle('🎫 SINGULARITY — Support Tickets')
+    .setColor(SNG_COLOR_VIOLET)
+    .setDescription(description)
+    .setFooter({ text: 'SINGULARITY (SNG) • Private & Audited Ticket System' })
+    .setTimestamp();
+
+  const select = new StringSelectMenuBuilder()
+    .setCustomId(TICKET_PANEL_SELECT_ID)
+    .setPlaceholder('Select a category...')
+    .addOptions(
+      TICKET_PANEL_CATEGORIES.map((c) =>
+        new StringSelectMenuOptionBuilder()
+          .setValue(c.value)
+          .setLabel(c.label)
+          .setDescription(c.description.slice(0, 100))
+          .setEmoji(c.emoji),
+      ),
+    );
+
+  return {
+    embeds: [embed],
+    components: [
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(select),
+    ],
+  };
+}
 
 export function buildTicketSummaryEmbed(params: {
   ticket: Ticket;
   linkedMatch: Match | null;
   playerARoblox?: string | null;
   playerBRoblox?: string | null;
+  reportedUsernameLabel?: string | null;
 }): EmbedBuilder {
-  const { ticket, linkedMatch, playerARoblox, playerBRoblox } = params;
+  const {
+    ticket,
+    linkedMatch,
+    playerARoblox,
+    playerBRoblox,
+    reportedUsernameLabel,
+  } = params;
+
+  const meta = getCategoryMeta(ticket.category);
+  const color =
+    ticket.status === 'CLOSED' || ticket.status === 'RESOLVED'
+      ? 0x64748b
+      : ticket.status === 'CLAIMED'
+        ? 0x3b82f6
+        : meta.founderOnly
+          ? 0xef4444
+          : SNG_COLOR_VIOLET;
 
   const embed = new EmbedBuilder()
-    .setTitle(`ticket ${ticket.ticketCode}`)
-    .setColor(
-      ticket.status === 'CLOSED' || ticket.status === 'RESOLVED'
-        ? 0x95a5a6
-        : ticket.status === 'CLAIMED'
-          ? 0x3498db
-          : 0xf39c12,
-    )
+    .setTitle(`🎫 SINGULARITY Ticket • ${ticket.ticketCode}`)
+    .setColor(color)
     .setDescription(ticket.description)
     .addFields(
-      { name: 'Category', value: ticket.category, inline: true },
-      { name: 'Status', value: ticket.status, inline: true },
-      { name: 'Opened by', value: `<@${ticket.openerDiscordId}>`, inline: true },
+      { name: 'Ticket Code', value: `\`${ticket.ticketCode}\``, inline: true },
+      { name: 'Category', value: `${meta.emoji} ${meta.label}`, inline: true },
+      { name: 'Status', value: `**${ticket.status}**`, inline: true },
+      { name: 'Reporter', value: `<@${ticket.openerDiscordId}>`, inline: true },
     )
     .setTimestamp(ticket.createdAt);
 
@@ -59,15 +198,24 @@ export function buildTicketSummaryEmbed(params: {
         ? `<@${linkedMatch.playerBDiscordId}> (\`@${playerBRoblox}\`)`
         : `<@${linkedMatch.playerBDiscordId}>`
       : 'none';
+    const matchLink = linkedMatch.threadId
+      ? `\`${linkedMatch.matchCode}\` • <#${linkedMatch.threadId}>`
+      : `\`${linkedMatch.matchCode}\``;
 
     embed.addFields(
-      { name: 'Match ID', value: `\`${linkedMatch.matchCode}\``, inline: true },
+      { name: 'Match', value: matchLink, inline: true },
       { name: 'Ability', value: linkedMatch.abilityName, inline: true },
       { name: 'Players', value: `${pALabel} vs ${pBLabel}`, inline: false },
     );
+  } else if (reportedUsernameLabel) {
+    embed.addFields({
+      name: 'Reported User / Subject',
+      value: reportedUsernameLabel,
+      inline: true,
+    });
   } else if (ticket.againstDiscordId) {
     embed.addFields({
-      name: 'Reported player',
+      name: 'Reported User',
       value: `<@${ticket.againstDiscordId}>`,
       inline: true,
     });
@@ -75,9 +223,19 @@ export function buildTicketSummaryEmbed(params: {
 
   if (ticket.claimedByDiscordId) {
     embed.addFields({
-      name: 'Claimed by',
+      name: 'Claimed By',
       value: `<@${ticket.claimedByDiscordId}>`,
       inline: true,
+    });
+  }
+
+  if (meta.founderOnly) {
+    embed.setFooter({
+      text: 'RESTRICTED • Founders / Management Only — Regular moderators are excluded.',
+    });
+  } else {
+    embed.setFooter({
+      text: 'SINGULARITY (SNG) • Attach Medal.tv or YouTube proof clips using the button below.',
     });
   }
 
@@ -91,22 +249,82 @@ export function buildTicketButtons(
   return [
     new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
       new ButtonBuilder()
-        .setCustomId(`${TICKET_PROOF_BUTTON_PREFIX}${ticketCode}`)
-        .setLabel('Submit Clip')
-        .setStyle(ButtonStyle.Primary)
-        .setDisabled(disabled),
-      new ButtonBuilder()
         .setCustomId(`${TICKET_CLAIM_BUTTON_PREFIX}${ticketCode}`)
         .setLabel('Claim Ticket')
+        .setEmoji('🙋')
         .setStyle(ButtonStyle.Secondary)
+        .setDisabled(disabled),
+      new ButtonBuilder()
+        .setCustomId(`${TICKET_PROOF_BUTTON_PREFIX}${ticketCode}`)
+        .setLabel('Attach Proof / Clip')
+        .setEmoji('🎬')
+        .setStyle(ButtonStyle.Primary)
         .setDisabled(disabled),
       new ButtonBuilder()
         .setCustomId(`${TICKET_CLOSE_BUTTON_PREFIX}${ticketCode}`)
         .setLabel('Close Ticket')
+        .setEmoji('🔒')
         .setStyle(ButtonStyle.Danger)
         .setDisabled(disabled),
     ),
   ];
+}
+
+async function resolveTicketsParentChannel(params: {
+  client: Client;
+  guildId: string;
+  configuredChannelId: string | null;
+  fallbackChannelId?: string | null;
+  logger: Logger;
+}): Promise<TextChannel | null> {
+  const { client, guildId, configuredChannelId, fallbackChannelId, logger } = params;
+
+  if (configuredChannelId) {
+    const ch = await client.channels.fetch(configuredChannelId).catch(() => null);
+    if (ch && ch.type === ChannelType.GuildText) {
+      return ch as TextChannel;
+    }
+    logger.warn(
+      { guildId, configuredChannelId },
+      'Configured ticketsChannelId was not found or is not a GuildText channel; searching fallback #tickets channel',
+    );
+  }
+
+  // Fallback: look for a text channel named "tickets" or containing "tickets"
+  const guild = await client.guilds.fetch(guildId).catch(() => null);
+  if (guild) {
+    const channels = await guild.channels.fetch().catch(() => null);
+    if (channels) {
+      const exact = channels.find(
+        (c): c is TextChannel =>
+          Boolean(c) &&
+          c!.type === ChannelType.GuildText &&
+          c!.name.toLowerCase() === 'tickets',
+      );
+      if (exact) return exact;
+
+      const partial = channels.find(
+        (c): c is TextChannel =>
+          Boolean(c) &&
+          c!.type === ChannelType.GuildText &&
+          c!.name.toLowerCase().includes('tickets'),
+      );
+      if (partial) return partial;
+    }
+  }
+
+  if (fallbackChannelId) {
+    const fb = await client.channels.fetch(fallbackChannelId).catch(() => null);
+    if (fb && fb.type === ChannelType.GuildText) {
+      return fb as TextChannel;
+    }
+  }
+
+  logger.warn(
+    { guildId },
+    'No #tickets channel configured or found. Run /guild-config or create a #tickets channel.',
+  );
+  return null;
 }
 
 export async function provisionPrivateTicketThread(params: {
@@ -114,54 +332,385 @@ export async function provisionPrivateTicketThread(params: {
   ticket: Ticket;
   linkedMatch: Match | null;
   policy: TicketGuildPolicy;
-  fallbackChannelId: string;
+  fallbackChannelId?: string | null;
   ticketService: TicketService;
   logger: Logger;
+  reportedUsernameLabel?: string | null;
 }): Promise<string | null> {
-  const { client, ticket, linkedMatch, policy, fallbackChannelId, ticketService, logger } =
-    params;
+  const {
+    client,
+    ticket,
+    linkedMatch,
+    policy,
+    fallbackChannelId,
+    ticketService,
+    logger,
+    reportedUsernameLabel,
+  } = params;
   if (!client.isReady()) return null;
 
-  const parentChannelId = policy.ticketsChannelId ?? fallbackChannelId;
+  const meta = getCategoryMeta(ticket.category);
+  const founderOnly = meta.founderOnly;
+  const threadName = `ticket-${ticket.ticketCode.toLowerCase()}`;
+
+  const pingParts: string[] = [`<@${ticket.openerDiscordId}>`];
+  if (ticket.againstDiscordId && ticket.againstDiscordId !== ticket.openerDiscordId) {
+    pingParts.push(`<@${ticket.againstDiscordId}>`);
+  }
+  if (founderOnly) {
+    for (const fid of policy.rbacPolicy.founderIds) {
+      if (fid && !pingParts.includes(`<@${fid}>`)) {
+        pingParts.push(`<@${fid}>`);
+      }
+    }
+  } else {
+    for (const rid of policy.moderatorRoleIds) {
+      pingParts.push(`<@&${rid}>`);
+    }
+  }
+
+  const embed = buildTicketSummaryEmbed({
+    ticket,
+    linkedMatch,
+    reportedUsernameLabel,
+  });
+  const components = buildTicketButtons(ticket.ticketCode, false);
+
+  const parentChannel = await resolveTicketsParentChannel({
+    client,
+    guildId: ticket.guildId,
+    configuredChannelId: policy.ticketsChannelId,
+    fallbackChannelId,
+    logger,
+  });
+
+  // Primary: PrivateThread inside #tickets
+  if (parentChannel) {
+    try {
+      const thread = await parentChannel.threads.create({
+        name: threadName,
+        type: ChannelType.PrivateThread,
+        invitable: false,
+        autoArchiveDuration: 1440,
+        reason: `SNG ticket ${ticket.ticketCode}${founderOnly ? ' (Founder-only)' : ''}`,
+      });
+
+      const memberIdsToAdd = new Set<string>([ticket.openerDiscordId]);
+      if (ticket.againstDiscordId && !founderOnly) {
+        memberIdsToAdd.add(ticket.againstDiscordId);
+      }
+      if (founderOnly) {
+        for (const fid of policy.rbacPolicy.founderIds) {
+          if (fid) memberIdsToAdd.add(fid);
+        }
+      }
+
+      await Promise.allSettled(
+        Array.from(memberIdsToAdd).map((uid) => thread.members.add(uid)),
+      );
+
+      await thread.send({
+        content: pingParts.join(' '),
+        embeds: [embed],
+        components,
+      });
+
+      await ticketService.attachTicketThread(ticket.id, thread.id);
+      return thread.id;
+    } catch (err) {
+      logger.warn(
+        { err, ticketCode: ticket.ticketCode, parentChannelId: parentChannel.id },
+        'Failed to create private ticket thread; attempting private text channel fallback',
+      );
+    }
+  }
+
+  // Fallback: Private GuildText channel under the same category (or top-level)
   try {
-    const ch = await client.channels.fetch(parentChannelId);
-    if (!ch || ch.type !== ChannelType.GuildText) return null;
+    const guild = await client.guilds.fetch(ticket.guildId);
+    const botId = client.user?.id;
+    const overwrites: Array<{
+      id: string;
+      type: OverwriteType;
+      allow?: bigint[];
+      deny?: bigint[];
+    }> = [
+      {
+        id: guild.roles.everyone.id,
+        type: OverwriteType.Role,
+        deny: [PermissionFlagsBits.ViewChannel],
+      },
+      {
+        id: ticket.openerDiscordId,
+        type: OverwriteType.Member,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.AttachFiles,
+        ],
+      },
+    ];
 
-    const textChannel = ch as TextChannel;
-    const thread = await textChannel.threads.create({
-      name: `ticket-${ticket.ticketCode.toLowerCase()}`,
-      type: ChannelType.PrivateThread,
-      invitable: false,
-      autoArchiveDuration: 1440,
-      reason: `AACL ticket ${ticket.ticketCode}`,
+    if (botId) {
+      overwrites.push({
+        id: botId,
+        type: OverwriteType.Member,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ManageChannels,
+          PermissionFlagsBits.ManageMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+        ],
+      });
+    }
+
+    if (ticket.againstDiscordId && !founderOnly) {
+      overwrites.push({
+        id: ticket.againstDiscordId,
+        type: OverwriteType.Member,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.AttachFiles,
+        ],
+      });
+    }
+
+    if (founderOnly) {
+      for (const fid of policy.rbacPolicy.founderIds) {
+        if (!fid) continue;
+        overwrites.push({
+          id: fid,
+          type: OverwriteType.Member,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+          ],
+        });
+      }
+    } else {
+      for (const rid of policy.moderatorRoleIds) {
+        overwrites.push({
+          id: rid,
+          type: OverwriteType.Role,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+          ],
+        });
+      }
+    }
+
+    const privateChannel = await guild.channels.create({
+      name: threadName,
+      type: ChannelType.GuildText,
+      parent: parentChannel?.parentId ?? undefined,
+      permissionOverwrites: overwrites,
+      reason: `SNG ticket ${ticket.ticketCode} (private channel fallback)`,
     });
 
-    await Promise.allSettled([
-      thread.members.add(ticket.openerDiscordId),
-      ...(ticket.againstDiscordId
-        ? [thread.members.add(ticket.againstDiscordId)]
-        : []),
-    ]);
-
-    const staffPings = policy.moderatorRoleIds
-      .map((id) => `<@&${id}>`)
-      .join(' ');
-
-    await thread.send({
-      content: `<@${ticket.openerDiscordId}>${ticket.againstDiscordId ? ` <@${ticket.againstDiscordId}>` : ''}${staffPings ? ` ${staffPings}` : ''}`,
-      embeds: [buildTicketSummaryEmbed({ ticket, linkedMatch })],
-      components: buildTicketButtons(ticket.ticketCode, false),
+    await privateChannel.send({
+      content: pingParts.join(' '),
+      embeds: [embed],
+      components,
     });
 
-    await ticketService.attachTicketThread(ticket.id, thread.id);
-    return thread.id;
+    await ticketService.attachTicketThread(ticket.id, privateChannel.id);
+    return privateChannel.id;
   } catch (err) {
-    logger.warn(
-      { err, ticketCode: ticket.ticketCode, parentChannelId },
-      'Failed to create private ticket thread',
+    logger.error(
+      { err, ticketCode: ticket.ticketCode, guildId: ticket.guildId },
+      'Failed to create fallback private ticket text channel',
     );
     return null;
   }
+}
+
+export function createTicketPanelCommand(deps: {
+  getClient: () => Client | null;
+  logger: Logger;
+}): HybridCommandDefinition {
+  return {
+    name: 'ticket-panel',
+    description: 'post the SINGULARITY categorized support ticket panel',
+    accessLevel: 'MODERATOR',
+    sensitiveStaffOnly: true,
+    options: [
+      {
+        name: 'channel',
+        description: 'optional channel to post the ticket panel in (defaults to current)',
+        type: 'channel',
+        required: false,
+      },
+      {
+        name: 'pin',
+        description: 'pin the ticket panel message (default false)',
+        type: 'boolean',
+        required: false,
+      },
+    ],
+    async execute(ctx) {
+      const client = deps.getClient();
+      if (!client || !client.isReady()) {
+        await ctx.reply({
+          content: 'Discord client is not ready yet.',
+          ephemeral: true,
+        });
+        return;
+      }
+
+      const targetChannelId =
+        typeof ctx.args.channel === 'string' && ctx.args.channel.trim().length > 0
+          ? ctx.args.channel.trim()
+          : ctx.channelId;
+      const shouldPin = ctx.args.pin === true;
+
+      const ch = await client.channels.fetch(targetChannelId).catch(() => null);
+      if (!ch || !ch.isTextBased() || !('send' in ch)) {
+        await ctx.reply({
+          content: 'Please choose a valid text channel for the ticket panel.',
+          ephemeral: true,
+        });
+        return;
+      }
+
+      const payload = buildTicketPanelPayload();
+      const sent = await (ch as TextChannel).send(payload);
+      if (shouldPin && 'pin' in sent) {
+        await sent.pin().catch((err) => {
+          deps.logger.warn({ err, targetChannelId }, 'Failed to pin ticket panel message');
+        });
+      }
+
+      await ctx.reply({
+        content: `✅ Ticket panel posted in <#${targetChannelId}>${shouldPin ? ' and pinned' : ''}.`,
+        ephemeral: true,
+      });
+    },
+  };
+}
+
+export async function handleTicketPanelSelectInteraction(params: {
+  interaction: StringSelectMenuInteraction;
+}): Promise<boolean> {
+  const { interaction } = params;
+  if (interaction.customId !== TICKET_PANEL_SELECT_ID) return false;
+  if (!interaction.guildId) return true;
+
+  const selectedRaw = interaction.values[0] ?? 'OTHER';
+  const def =
+    TICKET_PANEL_CATEGORIES.find((c) => c.value === selectedRaw) ??
+    TICKET_PANEL_CATEGORIES[TICKET_PANEL_CATEGORIES.length - 1]!;
+
+  // Do NOT defer before showModal!
+  const modal = new ModalBuilder()
+    .setCustomId(`${TICKET_PANEL_MODAL_PREFIX}${def.value}`)
+    .setTitle(`${def.emoji} ${def.label}`.slice(0, 45));
+
+  const targetInput = new TextInputBuilder()
+    .setCustomId(TICKET_PANEL_TARGET_INPUT_ID)
+    .setLabel('Username of the person you are reporting')
+    .setPlaceholder('Roblox or Discord username (write N/A if general support)')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMaxLength(120);
+
+  const summaryInput = new TextInputBuilder()
+    .setCustomId(TICKET_PANEL_SUMMARY_INPUT_ID)
+    .setLabel('Briefly summarize what happened')
+    .setPlaceholder(
+      'Explain what happened clearly. Include Match ID or Medal/YouTube clip link if available...',
+    )
+    .setStyle(TextInputStyle.Paragraph)
+    .setRequired(true)
+    .setMinLength(5)
+    .setMaxLength(1500);
+
+  modal.addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(targetInput),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(summaryInput),
+  );
+
+  await interaction.showModal(modal);
+  return true;
+}
+
+export async function handleTicketPanelModalSubmit(params: {
+  interaction: ModalSubmitInteraction;
+  client: Client;
+  ticketService: TicketService;
+  loadGuildPolicy: (guildId: string) => Promise<TicketGuildPolicy>;
+  logger: Logger;
+}): Promise<boolean> {
+  const { interaction, client, ticketService, loadGuildPolicy, logger } = params;
+  if (!interaction.customId.startsWith(TICKET_PANEL_MODAL_PREFIX)) return false;
+  if (!interaction.guildId) return true;
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const categoryRaw = interaction.customId.slice(TICKET_PANEL_MODAL_PREFIX.length);
+  const validCat = TICKET_PANEL_CATEGORIES.find((c) => c.value === categoryRaw);
+  const category: TicketCategory = validCat ? validCat.value : 'OTHER';
+
+  const reportedUsername = interaction.fields
+    .getTextInputValue(TICKET_PANEL_TARGET_INPUT_ID)
+    .trim();
+  const summary = interaction.fields
+    .getTextInputValue(TICKET_PANEL_SUMMARY_INPUT_ID)
+    .trim();
+
+  const memberRoles = interaction.member?.roles;
+  const roleIds = Array.isArray(memberRoles)
+    ? memberRoles
+    : memberRoles
+      ? Array.from(memberRoles.cache.keys())
+      : [];
+
+  const fullDescription = `**Reported User / Subject:** ${reportedUsername}\n\n**Summary:**\n${summary}`;
+
+  try {
+    const created = await ticketService.createTicket({
+      guildId: interaction.guildId,
+      openerDiscordId: interaction.user.id,
+      openerRoleIds: roleIds,
+      category,
+      description: fullDescription,
+    });
+
+    const policy = await loadGuildPolicy(interaction.guildId);
+    const threadId = await provisionPrivateTicketThread({
+      client,
+      ticket: created.ticket,
+      linkedMatch: created.linkedMatch,
+      policy,
+      fallbackChannelId: interaction.channelId,
+      ticketService,
+      logger,
+      reportedUsernameLabel: reportedUsername,
+    });
+
+    await interaction.editReply({
+      content: threadId
+        ? `✅ Ticket \`${created.ticket.ticketCode}\` opened → <#${threadId}>`
+        : `⚠️ Ticket \`${created.ticket.ticketCode}\` was created, but the bot could not create a private thread/channel in \`#tickets\`. Please ask staff to check bot permissions (\`Create Private Threads\`, \`Manage Channels\`, \`Send Messages\`).`,
+    });
+  } catch (err) {
+    const msg =
+      err instanceof DomainError
+        ? err.message
+        : 'Could not open your ticket right now. Please try again shortly.';
+    if (!(err instanceof DomainError)) {
+      logger.error({ err, category }, 'Unhandled ticket panel modal submit error');
+    }
+    await interaction.editReply({ content: msg });
+  }
+
+  return true;
 }
 
 export async function handleTicketButtonInteraction(params: {
@@ -218,7 +767,7 @@ export async function handleTicketButtonInteraction(params: {
         actor: { discordId: interaction.user.id, roleIds },
       });
       await interaction.editReply({
-        content: `<@${interaction.user.id}> claimed ticket \`${ticketCode}\``,
+        content: `🙋 <@${interaction.user.id}> claimed ticket \`${ticketCode}\``,
       });
       return true;
     }
@@ -236,15 +785,25 @@ export async function handleTicketButtonInteraction(params: {
         components: buildTicketButtons(ticketCode, true),
       });
       await interaction.followUp({
-        content: `ticket \`${ticketCode}\` closed by <@${interaction.user.id}>`,
+        content: `🔒 Ticket \`${ticketCode}\` closed by <@${interaction.user.id}>`,
       });
 
       if (closed.threadId && client.isReady()) {
         const ch = await client.channels.fetch(closed.threadId).catch(() => null);
         if (ch && ch.isThread()) {
           const thread = ch as ThreadChannel;
-          await thread.setLocked(true, 'AACL ticket closed').catch(() => undefined);
-          await thread.setArchived(true, 'AACL ticket closed').catch(() => undefined);
+          await thread.setLocked(true, 'SNG ticket closed').catch(() => undefined);
+          await thread.setArchived(true, 'SNG ticket closed').catch(() => undefined);
+        } else if (ch && ch.type === ChannelType.GuildText) {
+          const textCh = ch as TextChannel;
+          await textCh.permissionOverwrites
+            .edit(closed.openerDiscordId, { SendMessages: false })
+            .catch(() => undefined);
+          if (closed.againstDiscordId) {
+            await textCh.permissionOverwrites
+              .edit(closed.againstDiscordId, { SendMessages: false })
+              .catch(() => undefined);
+          }
         }
       }
       return true;
@@ -300,7 +859,7 @@ export async function handleTicketProofModalSubmit(params: {
     });
 
     await interaction.editReply({
-      content: `clip logged for \`${saved.ticket.ticketCode}\` by <@${interaction.user.id}>: ${saved.videoUrl}`,
+      content: `🎬 clip logged for \`${saved.ticket.ticketCode}\` by <@${interaction.user.id}>: ${saved.videoUrl}`,
     });
   } catch (err) {
     const msg =

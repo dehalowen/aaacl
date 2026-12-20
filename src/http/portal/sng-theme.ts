@@ -38,7 +38,16 @@ export function renderSngCrystalEmblem(size = 44, className = 'sng-emblem'): str
 export interface PortalLayoutOptions {
   title: string;
   description: string;
-  activePath?: '/' | '/leaderboard' | '/privacy' | '/terms' | '';
+  activePath?:
+    | '/'
+    | '/leaderboard'
+    | '/matches'
+    | '/meta'
+    | '/compare'
+    | '/ranks'
+    | '/privacy'
+    | '/terms'
+    | '';
   bodyHtml: string;
   extraHeadHtml?: string;
   extraStyles?: string;
@@ -110,6 +119,23 @@ a:hover{color:var(--lilac-soft)}
 .footer-links a{color:var(--muted)}
 .footer-links a:hover{color:var(--lilac-soft)}
 .sng-emblem{filter:drop-shadow(0 0 12px rgba(147,51,234,0.55));flex-shrink:0}
+.cmd-trigger{display:inline-flex;align-items:center;gap:8px;padding:7px 12px;border-radius:999px;background:rgba(124,58,237,0.14);border:1px solid var(--border);color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;transition:all .2s ease}
+.cmd-trigger:hover{color:#fff;border-color:var(--border-bright);background:rgba(124,58,237,0.24)}
+.cmd-kbd{padding:2px 6px;border-radius:6px;background:rgba(5,5,10,0.7);border:1px solid var(--border);font-size:10px;color:var(--lilac-soft)}
+.cmd-backdrop{position:fixed;inset:0;z-index:100;background:rgba(3,3,8,0.74);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);display:none;align-items:flex-start;justify-content:center;padding:12vh 16px 16px}
+.cmd-backdrop.open{display:flex}
+.cmd-modal{width:100%;max-width:600px;background:rgba(14,12,26,0.96);border:1px solid var(--border-bright);border-radius:18px;box-shadow:0 32px 90px rgba(0,0,0,0.75),0 0 40px rgba(124,58,237,0.28);overflow:hidden}
+.cmd-input-wrap{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--border)}
+.cmd-input{flex:1;background:transparent;border:none;outline:none;color:#fff;font-size:15px}
+.cmd-input::placeholder{color:var(--dim)}
+.cmd-results{max-height:360px;overflow-y:auto;padding:8px}
+.cmd-group{font-size:10px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);padding:8px 10px 4px}
+.cmd-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;color:#E2E8F0;font-size:13px;font-weight:600}
+.cmd-item:hover,.cmd-item.sel{background:rgba(124,58,237,0.26);color:#fff}
+.cmd-empty{padding:24px;text-align:center;color:var(--muted);font-size:13px}
+.cmd-foot{display:flex;justify-content:space-between;padding:8px 14px;border-top:1px solid var(--border);font-size:11px;color:var(--dim);background:rgba(5,5,10,0.6)}
+.sng-toast{position:fixed;bottom:22px;right:22px;z-index:120;padding:11px 16px;border-radius:12px;background:rgba(18,14,34,0.95);border:1px solid var(--border-bright);color:#F3E8FF;font-size:13px;font-weight:700;box-shadow:0 16px 40px rgba(0,0,0,0.6);opacity:0;transform:translateY(8px);pointer-events:none;transition:all .2s ease}
+.sng-toast.show{opacity:1;transform:translateY(0)}
 @media (max-width:640px){
   .main{padding:22px 14px 48px}
   .glass-card{padding:20px}
@@ -209,6 +235,101 @@ const EVENT_HORIZON_SCRIPT = `
 })();
 `;
 
+const CMD_PALETTE_SCRIPT = `
+(function(){
+  var bd=document.getElementById('cmd-backdrop');
+  var trig=document.getElementById('cmd-trigger');
+  var inp=document.getElementById('cmd-input');
+  var box=document.getElementById('cmd-results');
+  if(!bd||!inp||!box)return;
+  var items=[],sel=0,timer=null;
+  var quickLinks=[
+    {label:'Verification Portal',sub:'Home Hub',href:'/',tag:'Page'},
+    {label:'Leaderboard',sub:'Top 50 Rankings',href:'/leaderboard',tag:'Page'},
+    {label:'Live Match Center',sub:'Matches & Clips',href:'/matches',tag:'Page'},
+    {label:'Ability Meta Intel',sub:'F2P & P2W Pool',href:'/meta',tag:'Page'},
+    {label:'Compare & ELO Simulator',sub:'Tale of the Tape',href:'/compare',tag:'Page'},
+    {label:'Rank Pyramid (r1-r10)',sub:'ELO Calculator',href:'/ranks',tag:'Page'}
+  ];
+  function clearEl(el){while(el.firstChild)el.removeChild(el.firstChild);}
+  function renderList(list,emptyMsg){
+    clearEl(box);items=list;sel=0;
+    if(!list.length){
+      var em=document.createElement('div');em.className='cmd-empty';em.textContent=emptyMsg||'No matching results found.';box.appendChild(em);return;
+    }
+    var lastGrp='';
+    for(var i=0;i<list.length;i++){
+      var it=list[i];
+      if(it.group&&it.group!==lastGrp){
+        lastGrp=it.group;
+        var g=document.createElement('div');g.className='cmd-group';g.textContent=it.group;box.appendChild(g);
+      }
+      var a=document.createElement('a');a.className='cmd-item'+(i===0?' sel':'');a.href=it.href;a.setAttribute('data-idx',String(i));
+      var left=document.createElement('span');left.textContent=it.label+(it.sub?'  •  '+it.sub:'');
+      var right=document.createElement('span');right.className='mono';right.style.fontSize='11px';right.style.color='var(--lilac)';right.textContent=it.tag||'';
+      a.appendChild(left);a.appendChild(right);box.appendChild(a);
+    }
+  }
+  function updateSel(){
+    var els=box.querySelectorAll('.cmd-item');
+    for(var i=0;i<els.length;i++){els[i].classList.toggle('sel',i===sel);}
+    if(els[sel]&&els[sel].scrollIntoView)els[sel].scrollIntoView({block:'nearest'});
+  }
+  function showDefault(){
+    renderList(quickLinks.map(function(q){return {group:'Quick Navigation',label:q.label,sub:q.sub,href:q.href,tag:q.tag};}));
+  }
+  function open(){bd.classList.add('open');inp.value='';showDefault();setTimeout(function(){inp.focus();},20);}
+  function close(){bd.classList.remove('open');}
+  if(trig)trig.addEventListener('click',open);
+  bd.addEventListener('click',function(e){if(e.target===bd)close();});
+  document.addEventListener('keydown',function(e){
+    if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='k'){e.preventDefault();if(bd.classList.contains('open'))close();else open();return;}
+    if(!bd.classList.contains('open'))return;
+    if(e.key==='Escape'){close();return;}
+    if(e.key==='ArrowDown'){e.preventDefault();if(items.length){sel=(sel+1)%items.length;updateSel();}}
+    else if(e.key==='ArrowUp'){e.preventDefault();if(items.length){sel=(sel-1+items.length)%items.length;updateSel();}}
+    else if(e.key==='Enter'&&items[sel]){e.preventDefault();window.location.href=items[sel].href;}
+  });
+  inp.addEventListener('input',function(){
+    var q=inp.value.trim();
+    if(timer)clearTimeout(timer);
+    if(!q){showDefault();return;}
+    timer=setTimeout(function(){
+      fetch('/api/portal/search?q='+encodeURIComponent(q))
+        .then(function(r){return r.ok?r.json():null;})
+        .then(function(d){
+          if(!d)return;
+          var out=[];
+          var ql=q.toLowerCase();
+          for(var k=0;k<quickLinks.length;k++){
+            if(quickLinks[k].label.toLowerCase().indexOf(ql)!==-1||quickLinks[k].sub.toLowerCase().indexOf(ql)!==-1){
+              out.push({group:'Pages',label:quickLinks[k].label,sub:quickLinks[k].sub,href:quickLinks[k].href,tag:'Page'});
+            }
+          }
+          (d.players||[]).forEach(function(p){
+            out.push({group:'Operators',label:'@'+p.username,sub:p.rankName,href:'/player/'+encodeURIComponent(p.id),tag:p.elo+' ELO'});
+          });
+          (d.matches||[]).forEach(function(m){
+            out.push({group:'Matches',label:'Match #'+m.matchCode,sub:m.abilityName+' • '+m.scoreLabel,href:'/match/'+encodeURIComponent(m.matchCode),tag:m.status});
+          });
+          (d.abilities||[]).forEach(function(ab){
+            out.push({group:'Abilities',label:ab.name,sub:ab.tier+' Pool',href:'/meta?q='+encodeURIComponent(ab.name),tag:ab.tier});
+          });
+          renderList(out,'No operators, matches, or abilities matched "'+q+'".');
+        })
+        .catch(function(){});
+    },160);
+  });
+  window.sngToast=function(msg){
+    var el=document.getElementById('sng-toast');
+    if(!el){el=document.createElement('div');el.id='sng-toast';el.className='sng-toast';document.body.appendChild(el);}
+    el.textContent=msg;el.classList.add('show');
+    clearTimeout(window.__sngToastT);
+    window.__sngToastT=setTimeout(function(){el.classList.remove('show');},2400);
+  };
+})();
+`;
+
 export function buildPortalLayout(options: PortalLayoutOptions): RenderedPortalPage {
   const nonce = randomBytes(16).toString('base64');
   const csp = [
@@ -257,8 +378,13 @@ export function buildPortalLayout(options: PortalLayoutOptions): RenderedPortalP
         <nav class="nav" aria-label="Primary">
           ${navLink('/', 'Portal')}
           ${navLink('/leaderboard', 'Leaderboard')}
-          ${navLink('/privacy', 'Privacy')}
-          ${navLink('/terms', 'Terms')}
+          ${navLink('/matches', 'Matches')}
+          ${navLink('/meta', 'Meta')}
+          ${navLink('/compare', 'Compare')}
+          ${navLink('/ranks', 'Ranks')}
+          <button type="button" id="cmd-trigger" class="cmd-trigger" aria-label="Open global search">
+            <span>Search</span><span class="cmd-kbd mono">Ctrl+K</span>
+          </button>
         </nav>
       </div>
     </header>
@@ -269,15 +395,32 @@ export function buildPortalLayout(options: PortalLayoutOptions): RenderedPortalP
       <div class="footer-inner">
         <span>SINGULARITY (SNG) • Official Competitive League Verification &amp; Elo Portal</span>
         <div class="footer-links">
-          <a href="/">Verification Portal</a>
-          <a href="/leaderboard">Rankings</a>
+          <a href="/">Portal</a>
+          <a href="/leaderboard">Leaderboard</a>
+          <a href="/matches">Matches</a>
+          <a href="/meta">Meta</a>
+          <a href="/compare">Compare</a>
+          <a href="/ranks">Ranks</a>
           <a href="/privacy">Privacy Policy</a>
           <a href="/terms">Terms of Service</a>
         </div>
       </div>
     </footer>
   </div>
-  <script nonce="${nonce}">${EVENT_HORIZON_SCRIPT}${options.extraScript ?? ''}</script>
+  <div id="cmd-backdrop" class="cmd-backdrop" role="dialog" aria-modal="true" aria-label="Global Command Palette">
+    <div class="cmd-modal">
+      <div class="cmd-input-wrap">
+        <span style="color:var(--lilac);font-size:16px;">⌘</span>
+        <input id="cmd-input" class="cmd-input" type="search" autocomplete="off" placeholder="Search operators, match codes, abilities, or pages..." />
+      </div>
+      <div id="cmd-results" class="cmd-results"></div>
+      <div class="cmd-foot">
+        <span>↑↓ Navigate • Enter Open</span>
+        <span>Esc Close</span>
+      </div>
+    </div>
+  </div>
+  <script nonce="${nonce}">${EVENT_HORIZON_SCRIPT}${CMD_PALETTE_SCRIPT}${options.extraScript ?? ''}</script>
 </body>
 </html>`;
 

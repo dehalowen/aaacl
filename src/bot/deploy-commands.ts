@@ -15,6 +15,7 @@ import { createPhase5Commands } from './commands/moderation/moderation.commands.
 import { createPhase6Commands } from './commands/admin/admin.commands.js';
 import { createSearchPanelCommand } from '../modules/matches/smart-queue.discord.js';
 import { createBattleCommands } from '../modules/battles/battle.discord.js';
+import { createTicketPanelCommand } from '../modules/tickets/ticket-discord.handlers.js';
 import {
   createClearCommand,
   type ClearMessagesService,
@@ -97,6 +98,10 @@ async function runCli(): Promise<void> {
     createClearCommand({
       clearService: {} as ClearMessagesService,
       getClient: () => null,
+    }),
+    createTicketPanelCommand({
+      getClient: () => null,
+      logger,
     }),
   ]);
 

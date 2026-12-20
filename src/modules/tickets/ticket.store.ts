@@ -20,6 +20,7 @@ export interface TicketStore {
   createTicket(input: CreateTicketStoreInput): Promise<Ticket>;
   findTicketByCode(guildId: string, ticketCode: string): Promise<Ticket | null>;
   findOpenTicketForMatch(matchId: string): Promise<Ticket | null>;
+  countOpenTicketsByOpener?(guildId: string, openerDiscordId: string): Promise<number>;
   attachTicketThread(ticketId: string, threadId: string): Promise<Ticket>;
   claimTicket(ticketId: string, staffDiscordId: string): Promise<Ticket>;
   closeTicket(
@@ -92,6 +93,19 @@ export class PrismaTicketStore implements TicketStore {
     return this.prisma.ticket.findFirst({
       where: {
         matchId,
+        status: { in: ['OPEN', 'CLAIMED'] },
+      },
+    });
+  }
+
+  async countOpenTicketsByOpener(
+    guildId: string,
+    openerDiscordId: string,
+  ): Promise<number> {
+    return this.prisma.ticket.count({
+      where: {
+        guildId,
+        openerDiscordId,
         status: { in: ['OPEN', 'CLAIMED'] },
       },
     });

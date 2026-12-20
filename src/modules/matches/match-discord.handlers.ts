@@ -11,6 +11,7 @@ import {
   type TextChannel,
   type ThreadChannel,
 } from 'discord.js';
+import type { Match, Ticket } from '@prisma/client';
 import type { Logger } from 'pino';
 import { DomainError } from '../../shared/errors.js';
 import {
@@ -180,6 +181,11 @@ export async function handleMatchButtonInteraction(params: {
   loadGuildPolicy: (guildId: string) => Promise<MatchGuildPolicy>;
   logger: Logger;
   publicBaseUrl?: string;
+  onMatchReported?: (reported: {
+    match: Match;
+    ticket: Ticket;
+    fallbackChannelId: string;
+  }) => Promise<string | null>;
 }): Promise<boolean> {
   const {
     interaction,
@@ -188,6 +194,7 @@ export async function handleMatchButtonInteraction(params: {
     loadGuildPolicy,
     logger,
     publicBaseUrl,
+    onMatchReported,
   } = params;
   const customId = interaction.customId;
 
@@ -314,6 +321,24 @@ export async function handleMatchButtonInteraction(params: {
         reporterDiscordId: interaction.user.id,
       });
 
+      const ticketThreadId = onMatchReported
+        ? await onMatchReported({
+            match: reported.match,
+            ticket: reported.ticket,
+            fallbackChannelId: interaction.channelId,
+          }).catch((err) => {
+            logger.warn(
+              { err, matchCode, ticketCode: reported.ticket.ticketCode },
+              'onMatchReported hook failed to create ticket thread',
+            );
+            return null;
+          })
+        : null;
+
+      const ticketLinkSuffix = ticketThreadId
+        ? ` → <#${ticketThreadId}>`
+        : '';
+
       await interaction.editReply({
         components: buildMatchResultButtons(matchCode, true, publicBaseUrl),
       });
@@ -321,10 +346,12 @@ export async function handleMatchButtonInteraction(params: {
         client,
         threadId: reported.match.threadId,
         roundTrackerMessageId: reported.match.roundTrackerMessageId,
-        statusNote: `🚩 match \`${matchCode}\` disputed (ticket \`${reported.ticket.ticketCode}\`)`,
+        statusNote: `🚩 match \`${matchCode}\` disputed (ticket \`${reported.ticket.ticketCode}\`${ticketLinkSuffix})`,
       });
       await interaction.followUp({
-        content: `match \`${matchCode}\` is now frozen as disputed (30m timer paused, ticket \`${reported.ticket.ticketCode}\` opened). both players keep ur medal/yt clips ready for a mod`,
+        content: ticketThreadId
+          ? `match \`${matchCode}\` is now frozen as disputed (30m timer paused). ticket \`${reported.ticket.ticketCode}\` opened → <#${ticketThreadId}>\nboth players keep ur medal/yt clips ready for a mod`
+          : `match \`${matchCode}\` is now frozen as disputed (30m timer paused, ticket \`${reported.ticket.ticketCode}\` opened). both players keep ur medal/yt clips ready for a mod`,
       });
       return true;
     }

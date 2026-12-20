@@ -31,6 +31,8 @@ export interface TicketCreatedResult {
   matchFrozen: boolean;
 }
 
+export const MAX_OPEN_TICKETS_PER_USER = 2;
+
 export class TicketService {
   constructor(
     private readonly store: TicketStore,
@@ -44,14 +46,36 @@ export class TicketService {
   async createTicket(params: {
     guildId: string;
     openerDiscordId: string;
+    openerRoleIds?: readonly string[];
     category: TicketCategory;
     description: string;
     matchCode?: string | null;
     againstDiscordId?: string | null;
+    bypassOpenLimit?: boolean;
   }): Promise<TicketCreatedResult> {
     const description = params.description.trim();
     if (description.length < 5) {
       throw new ValidationError('add a short description (at least 5 chars)');
+    }
+
+    if (!params.bypassOpenLimit && this.store.countOpenTicketsByOpener) {
+      const policy = await this.loadPolicy(params.guildId);
+      const actorLevel = this.rbacService.resolveRoleLevel(policy.rbacPolicy, {
+        discordId: params.openerDiscordId,
+        roleIds: params.openerRoleIds ?? [],
+      });
+      if (actorLevel === 'PLAYER') {
+        const openCount = await this.store.countOpenTicketsByOpener(
+          params.guildId,
+          params.openerDiscordId,
+        );
+        if (openCount >= MAX_OPEN_TICKETS_PER_USER) {
+          throw new ConflictError(
+            `You already have ${openCount} open tickets (max ${MAX_OPEN_TICKETS_PER_USER}). Please wait for staff to close an existing ticket before opening another.`,
+            'TICKET_OPEN_LIMIT_REACHED',
+          );
+        }
+      }
     }
 
     let linkedMatch: Match | null = null;

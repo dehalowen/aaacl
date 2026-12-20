@@ -9,6 +9,12 @@ import {
   renderPrivacyPage,
   renderTermsPage,
 } from '../portal/portal.pages.js';
+import {
+  renderComparePage,
+  renderMatchesPage,
+  renderMetaPage,
+  renderRanksPage,
+} from '../portal/portal.hub-pages.js';
 import type { RenderedPortalPage } from '../portal/sng-theme.js';
 
 function sendPortalPage(
@@ -80,6 +86,112 @@ export function registerPortalRoutes(
       entries: [],
     }));
     return sendPortalPage(reply, renderLeaderboardPage(board), 200, 'public, max-age=30');
+  });
+
+  // Lightweight cached global search API for Ctrl+K Command Palette (public data only)
+  app.get<{ Querystring: { q?: string } }>('/api/portal/search', async (request, reply) => {
+    const q = typeof request.query.q === 'string' ? request.query.q.trim().slice(0, 64) : '';
+    const results = dataProvider.search
+      ? await dataProvider.search(q).catch(() => ({
+          query: q,
+          players: [],
+          matches: [],
+          abilities: [],
+        }))
+      : { query: q, players: [], matches: [], abilities: [] };
+
+    return reply
+      .status(200)
+      .header('Content-Type', 'application/json; charset=utf-8')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Cache-Control', 'public, max-age=20')
+      .send(results);
+  });
+
+  // Live Broadcast Match Center & Verified Hall of Clips
+  app.get('/matches', async (_request, reply) => {
+    const feed = dataProvider.getMatchesFeed
+      ? await dataProvider.getMatchesFeed(40).catch(() => ({
+          season: 1,
+          liveCount: 0,
+          completedCount: 0,
+          disputedCount: 0,
+          clipCount: 0,
+          matches: [],
+        }))
+      : {
+          season: 1,
+          liveCount: 0,
+          completedCount: 0,
+          disputedCount: 0,
+          clipCount: 0,
+          matches: [],
+        };
+    return sendPortalPage(reply, renderMatchesPage(feed), 200, 'public, max-age=25');
+  });
+
+  // Live Ability Arena Meta & Specialist Intel
+  app.get<{ Querystring: { q?: string } }>('/meta', async (request, reply) => {
+    const initialQuery =
+      typeof request.query.q === 'string' ? request.query.q.trim().slice(0, 64) : '';
+    const meta = dataProvider.getMetaIntel
+      ? await dataProvider.getMetaIntel().catch(() => ({
+          season: 1,
+          totalLoggedMatches: 0,
+          f2pMatches: 0,
+          p2wMatches: 0,
+          mixedMatches: 0,
+          abilities: [],
+        }))
+      : {
+          season: 1,
+          totalLoggedMatches: 0,
+          f2pMatches: 0,
+          p2wMatches: 0,
+          mixedMatches: 0,
+          abilities: [],
+        };
+    return sendPortalPage(reply, renderMetaPage(meta, initialQuery), 200, 'public, max-age=45');
+  });
+
+  // 1v1 Head-to-Head "Tale of the Tape" & Live ELO Outcome Simulator
+  app.get<{ Querystring: { a?: string; b?: string } }>('/compare', async (request, reply) => {
+    const a = typeof request.query.a === 'string' ? request.query.a.trim().slice(0, 64) : undefined;
+    const b = typeof request.query.b === 'string' ? request.query.b.trim().slice(0, 64) : undefined;
+    const data = dataProvider.getCompareData
+      ? await dataProvider.getCompareData(a, b).catch(() => ({
+          season: 1,
+          options: [],
+          playerA: null,
+          playerB: null,
+          headToHead: { matches: 0, winsA: 0, winsB: 0, draws: 0 },
+          stakesPreview: null,
+        }))
+      : {
+          season: 1,
+          options: [],
+          playerA: null,
+          playerB: null,
+          headToHead: { matches: 0, winsA: 0, winsB: 0, draws: 0 },
+          stakesPreview: null,
+        };
+    return sendPortalPage(reply, renderComparePage(data), 200, 'public, max-age=25');
+  });
+
+  // Rank Pyramid (r1 -> r10) & Standalone ELO Calculator
+  app.get('/ranks', async (_request, reply) => {
+    const ranks = dataProvider.getRanksOverview
+      ? await dataProvider.getRanksOverview().catch(() => ({
+          season: 1,
+          totalVerified: 0,
+          tiers: [],
+        }))
+      : {
+          season: 1,
+          totalVerified: 0,
+          tiers: [],
+        };
+    return sendPortalPage(reply, renderRanksPage(ranks), 200, 'public, max-age=60');
   });
 
   // Public Esports Operator Profile

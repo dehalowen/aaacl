@@ -236,6 +236,19 @@ ${fomoBannerHtml}
   </div>
 </section>
 
+<section class="glass-card" style="margin-top:24px;">
+  <span class="pill">⚡ SNG Esports Hub 2.0</span>
+  <h2 style="margin:12px 0 6px;font-size:22px;">Explore the Competitive Ecosystem</h2>
+  <p class="muted" style="margin:0 0 18px;font-size:14px;">Press <code class="mono">Ctrl+K</code> anywhere to jump straight to any operator, match code, or ability.</p>
+  <div class="trust-strip" style="margin-top:0;">
+    <a class="trust-item" href="/leaderboard"><strong>🏆 Live Leaderboard</strong>Top 50 ranked operators, podiums, Bounty flames, and Season 1 badges.</a>
+    <a class="trust-item" href="/matches"><strong>📡 Match Center</strong>Live 1v1 bouts, completed match overlays, and verified POV clips.</a>
+    <a class="trust-item" href="/meta"><strong>🧠 Ability Meta Intel</strong>Pick/win rates, F2P vs P2W pool, and top ability specialists.</a>
+    <a class="trust-item" href="/compare"><strong>⚖️ Compare &amp; Simulator</strong>Head-to-Head Tale of the Tape, radar chart, and live ELO stakes.</a>
+    <a class="trust-item" href="/ranks"><strong>🏔️ Rank Pyramid (r1–r10)</strong>Tier distribution, aura preview, and standalone ELO calculator.</a>
+  </div>
+</section>
+
 ${clipsSectionHtml}`;
 
   return buildPortalLayout({
@@ -669,6 +682,20 @@ export function renderPlayerPage(player: PortalPlayerProfile): RenderedPortalPag
   const rbxLink = player.robloxUserId
     ? `<a class="btn btn-ghost" href="https://www.roblox.com/users/${encodeURIComponent(player.robloxUserId)}/profile" target="_blank" rel="noopener noreferrer">Roblox Profile ↗</a>`
     : '';
+  const compareLink = `<a class="btn btn-ghost" href="/compare?a=${encodeURIComponent(player.robloxUserId ?? player.discordId)}">Compare vs…</a>`;
+  const copyBtn = `<button type="button" id="copy-profile-btn" class="btn btn-ghost">Copy Link</button>`;
+
+  const eloPointsRaw = (player.eloHistory ?? []).map((pt) => ({
+    elo: pt.eloAfter,
+    delta: pt.delta,
+    label: pt.createdAt.toISOString().slice(0, 10),
+    matchCode: pt.matchCode,
+  }));
+  const chartPoints =
+    eloPointsRaw.length > 0
+      ? eloPointsRaw
+      : [{ elo: player.elo || 1000, delta: 0, label: 'Start', matchCode: null }];
+  const chartJson = JSON.stringify(chartPoints).replaceAll('<', '\\u003c');
 
   const bodyHtml = `
 <section class="glass-card ${auraClass}" style="margin-bottom:22px;">
@@ -687,6 +714,8 @@ export function renderPlayerPage(player: PortalPlayerProfile): RenderedPortalPag
       </div>
     </div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      ${compareLink}
+      ${copyBtn}
       ${rbxLink}
       <a class="btn btn-primary" href="/leaderboard">Leaderboard</a>
     </div>
@@ -713,17 +742,96 @@ export function renderPlayerPage(player: PortalPlayerProfile): RenderedPortalPag
     <div class="kpi"><div class="kpi-k">Kingslayer</div><div class="kpi-v">👑 ${player.kingslayerCount}</div></div>
   </div>
 
+  <div style="background:rgba(5,5,10,0.56);border:1px solid var(--border);border-radius:16px;padding:16px 18px;margin-bottom:22px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+      <span class="kpi-k">📈 ELO Trajectory</span>
+      <span id="elo-hover-readout" class="mono muted" style="font-size:12px;">${eloPointsRaw.length > 0 ? 'Hover a point to inspect match delta' : 'Baseline starting rating (1000 ELO)'}</span>
+    </div>
+    <canvas id="elo-chart" width="900" height="170" style="width:100%;height:170px;display:block;" data-points='${chartJson}'></canvas>
+  </div>
+
   ${rivalryHtml}
 
   <h2 style="margin:0 0 14px;font-size:18px;">Recent Ranked Matches</h2>
   ${matchesHtml}
 </section>`;
 
+  const extraScript = `
+(function(){
+  var cp=document.getElementById('copy-profile-btn');
+  if(cp){
+    cp.addEventListener('click',function(){
+      var url=window.location.href;
+      if(navigator.clipboard&&navigator.clipboard.writeText){
+        navigator.clipboard.writeText(url).then(function(){if(window.sngToast)window.sngToast('Profile link copied!');}).catch(function(){if(window.sngToast)window.sngToast(url);});
+      }else if(window.sngToast){window.sngToast('Link: '+url);}
+    });
+  }
+  var c=document.getElementById('elo-chart');
+  var ro=document.getElementById('elo-hover-readout');
+  if(!c||!c.getContext)return;
+  try{
+    var pts=JSON.parse(c.getAttribute('data-points')||'[]');
+    if(!pts.length)return;
+    var ctx=c.getContext('2d');
+    var W=c.width,H=c.height,padL=48,padR=20,padT=18,padB=28;
+    var minE=pts[0].elo,maxE=pts[0].elo;
+    pts.forEach(function(p){if(p.elo<minE)minE=p.elo;if(p.elo>maxE)maxE=p.elo;});
+    if(maxE===minE){minE-=25;maxE+=25;}else{minE-=15;maxE+=15;}
+    var coords=pts.map(function(p,i){
+      var x=pts.length===1?(padL+(W-padL-padR)/2):(padL+(i/(pts.length-1))*(W-padL-padR));
+      var y=padT+(1-((p.elo-minE)/(maxE-minE)))*(H-padT-padB);
+      return {x:x,y:y,p:p};
+    });
+    function draw(activeIdx){
+      ctx.clearRect(0,0,W,H);
+      ctx.strokeStyle='rgba(192,132,252,0.14)';ctx.lineWidth=1;
+      for(var g=0;g<=2;g++){
+        var gy=padT+(g/2)*(H-padT-padB);
+        ctx.beginPath();ctx.moveTo(padL,gy);ctx.lineTo(W-padR,gy);ctx.stroke();
+        var val=Math.round(maxE-(g/2)*(maxE-minE));
+        ctx.fillStyle='#94A3B8';ctx.font='600 11px monospace';ctx.textAlign='right';ctx.fillText(String(val),padL-8,gy+4);
+      }
+      if(coords.length>1){
+        var grad=ctx.createLinearGradient(0,padT,0,H-padB);
+        grad.addColorStop(0,'rgba(124,58,237,0.34)');grad.addColorStop(1,'rgba(124,58,237,0.02)');
+        ctx.beginPath();ctx.moveTo(coords[0].x,H-padB);
+        coords.forEach(function(k){ctx.lineTo(k.x,k.y);});
+        ctx.lineTo(coords[coords.length-1].x,H-padB);ctx.closePath();ctx.fillStyle=grad;ctx.fill();
+        ctx.beginPath();ctx.strokeStyle='#C084FC';ctx.lineWidth=2.5;
+        coords.forEach(function(k,idx){if(idx===0)ctx.moveTo(k.x,k.y);else ctx.lineTo(k.x,k.y);});
+        ctx.stroke();
+      }
+      coords.forEach(function(k,idx){
+        ctx.beginPath();ctx.arc(k.x,k.y,idx===activeIdx?6:3.8,0,Math.PI*2);
+        ctx.fillStyle=idx===activeIdx?'#FEF08A':(k.p.delta>=0?'#22C55E':'#EF4444');
+        ctx.fill();ctx.strokeStyle='#05050A';ctx.lineWidth=1.5;ctx.stroke();
+      });
+    }
+    draw(-1);
+    c.addEventListener('pointermove',function(ev){
+      var rect=c.getBoundingClientRect();
+      var mx=((ev.clientX-rect.left)/Math.max(1,rect.width))*W;
+      var best=0,bestD=1e9;
+      coords.forEach(function(k,idx){var d=Math.abs(k.x-mx);if(d<bestD){bestD=d;best=idx;}});
+      draw(best);
+      var pt=coords[best].p;
+      if(ro){
+        var dTxt=pt.delta>=0?'+'+pt.delta:String(pt.delta);
+        ro.textContent=pt.label+' • '+pt.elo+' ELO ('+dTxt+')'+(pt.matchCode?' • Match #'+pt.matchCode:'');
+      }
+    });
+    c.addEventListener('pointerleave',function(){draw(-1);});
+  }catch(e){}
+})();
+`;
+
   return buildPortalLayout({
     title: `@${player.robloxUsername} (${player.elo} Elo • ${player.rankName})`,
     description: `SINGULARITY (SNG) Operator @${player.robloxUsername} — ${player.elo} Elo (${player.rankName}), Peak ${player.peakElo}, ${player.wins}W-${player.losses}L (${player.winRate}% WR), Best Streak ${player.bestWinStreak}W.`,
     bodyHtml,
     extraStyles,
+    extraScript,
   });
 }
 

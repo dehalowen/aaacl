@@ -1,4 +1,10 @@
-import type { MatchMode, MatchStatus, PrismaClient, RoundOutcome } from '@prisma/client';
+import type {
+  AbilityTier,
+  MatchMode,
+  MatchStatus,
+  PrismaClient,
+  RoundOutcome,
+} from '@prisma/client';
 import {
   formatRankDisplay,
   getDefaultRankDefinitions,
@@ -6,6 +12,10 @@ import {
   resolveRankForElo,
   type RankTierDefinition,
 } from '../../modules/elo/rank-sync.service.js';
+import {
+  previewMatchStakes,
+  type MatchStakesPreview,
+} from '../../modules/elo/aacl-elo-calculator.js';
 import {
   SEASON_PIONEER_LIMIT,
   computeRivalriesFromMatches,
@@ -84,6 +94,14 @@ export interface PortalPlayerMatchSummary {
   completedAt: Date | null;
 }
 
+export interface PortalEloHistoryPoint {
+  eloAfter: number;
+  delta: number;
+  reason: string;
+  matchCode: string | null;
+  createdAt: Date;
+}
+
 export interface PortalPlayerProfile {
   discordId: string;
   robloxUserId: string | null;
@@ -117,6 +135,7 @@ export interface PortalPlayerProfile {
   battleLosses: number;
   verifiedAt: Date | null;
   recentMatches: PortalPlayerMatchSummary[];
+  eloHistory?: PortalEloHistoryPoint[];
 }
 
 export interface PortalMatchPlayerSide {
@@ -149,6 +168,118 @@ export interface PortalMatchCard {
   createdAt: Date;
 }
 
+export interface PortalSearchResults {
+  query: string;
+  players: Array<{
+    id: string;
+    username: string;
+    elo: number;
+    rankName: string;
+  }>;
+  matches: Array<{
+    matchCode: string;
+    status: MatchStatus;
+    abilityName: string;
+    scoreLabel: string;
+  }>;
+  abilities: Array<{
+    name: string;
+    tier: AbilityTier;
+  }>;
+}
+
+export interface PortalMatchFeedItem {
+  matchCode: string;
+  status: MatchStatus;
+  matchMode: MatchMode;
+  abilityName: string;
+  opponentAbilityName: string | null;
+  playerAName: string;
+  playerAId: string;
+  playerBName: string | null;
+  playerBId: string | null;
+  scoreLabel: string;
+  eloDeltaA: number | null;
+  eloDeltaB: number | null;
+  winnerSide: 'A' | 'B' | 'DRAW' | null;
+  clipUrl: string | null;
+  clipHost: 'Medal.tv' | 'YouTube' | null;
+  createdAt: Date;
+  completedAt: Date | null;
+}
+
+export interface PortalMatchesFeed {
+  season: number;
+  liveCount: number;
+  completedCount: number;
+  disputedCount: number;
+  clipCount: number;
+  matches: PortalMatchFeedItem[];
+}
+
+export interface PortalMetaAbilityStat {
+  code: string;
+  name: string;
+  tier: AbilityTier;
+  picks: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  topSpecialist: {
+    username: string;
+    id: string;
+    wins: number;
+  } | null;
+}
+
+export interface PortalMetaIntel {
+  season: number;
+  totalLoggedMatches: number;
+  f2pMatches: number;
+  p2wMatches: number;
+  mixedMatches: number;
+  abilities: PortalMetaAbilityStat[];
+}
+
+export interface PortalCompareOperatorOption {
+  id: string;
+  discordId: string;
+  username: string;
+  elo: number;
+  rankName: string;
+}
+
+export interface PortalCompareData {
+  season: number;
+  options: PortalCompareOperatorOption[];
+  playerA: PortalPlayerProfile | null;
+  playerB: PortalPlayerProfile | null;
+  headToHead: {
+    matches: number;
+    winsA: number;
+    winsB: number;
+    draws: number;
+  };
+  stakesPreview: MatchStakesPreview | null;
+}
+
+export interface PortalRankTierSummary {
+  rankNumber: number;
+  code: string;
+  name: string;
+  minElo: number;
+  maxElo: number | null;
+  playerCount: number;
+  sharePercent: number;
+  colorHex: string | null;
+}
+
+export interface PortalRanksOverview {
+  season: number;
+  totalVerified: number;
+  tiers: PortalRankTierSummary[];
+}
+
 export interface PortalDataProvider {
   getOverview(): Promise<PortalOverviewStats>;
   getLeaderboard(limit?: number): Promise<{
@@ -159,6 +290,11 @@ export interface PortalDataProvider {
   }>;
   getPlayerProfile(identifier: string): Promise<PortalPlayerProfile | null>;
   getMatchCard(matchCode: string): Promise<PortalMatchCard | null>;
+  search?(query: string): Promise<PortalSearchResults>;
+  getMatchesFeed?(limit?: number): Promise<PortalMatchesFeed>;
+  getMetaIntel?(): Promise<PortalMetaIntel>;
+  getCompareData?(idA?: string, idB?: string): Promise<PortalCompareData>;
+  getRanksOverview?(): Promise<PortalRanksOverview>;
 }
 
 interface CacheEntry<T> {
@@ -694,6 +830,31 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
         };
       });
 
+      const eloHistoryRows = await this.prisma.eloLedger.findMany({
+        where: { guildId: profile.guildId, discordId: profile.discordId },
+        orderBy: { createdAt: 'desc' },
+        take: 30,
+        select: {
+          eloAfter: true,
+          delta: true,
+          reason: true,
+          createdAt: true,
+          match: {
+            select: { matchCode: true },
+          },
+        },
+      });
+      const eloHistory: PortalEloHistoryPoint[] = eloHistoryRows
+        .slice()
+        .reverse()
+        .map((row) => ({
+          eloAfter: row.eloAfter,
+          delta: row.delta,
+          reason: row.reason,
+          matchCode: row.match?.matchCode ?? null,
+          createdAt: row.createdAt,
+        }));
+
       return {
         discordId: profile.discordId,
         robloxUserId: profile.robloxUserId,
@@ -733,6 +894,7 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
         battleLosses: profile.battleLosses,
         verifiedAt: profile.verifiedAt,
         recentMatches,
+        eloHistory,
       };
     });
   }
@@ -824,5 +986,608 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
         createdAt: match.createdAt,
       };
     });
+  }
+
+  async search(rawQuery: string): Promise<PortalSearchResults> {
+    const query = rawQuery.trim().slice(0, 64);
+    const cacheKey = `search:${query.toLowerCase()}`;
+    return this.cached(
+      cacheKey,
+      async () => {
+        const guildId = await this.resolvePrimaryGuildId();
+        if (!guildId) {
+          return { query, players: [], matches: [], abilities: [] };
+        }
+        const ranks = await this.loadRanks(guildId);
+        const [playerRows, matchRows, abilityRows] = await Promise.all([
+          this.prisma.playerProfile.findMany({
+            where: {
+              guildId,
+              isVerified: true,
+              underageFlagged: false,
+              ...(query
+                ? {
+                    OR: [
+                      { robloxUsername: { contains: query, mode: 'insensitive' } },
+                      { robloxDisplayName: { contains: query, mode: 'insensitive' } },
+                      { robloxUserId: { contains: query } },
+                      { discordId: { contains: query } },
+                    ],
+                  }
+                : {}),
+            },
+            orderBy: { elo: 'desc' },
+            take: 6,
+            select: {
+              discordId: true,
+              robloxUserId: true,
+              robloxUsername: true,
+              elo: true,
+            },
+          }),
+          this.prisma.match.findMany({
+            where: {
+              guildId,
+              status: {
+                in: [
+                  'IN_PROGRESS',
+                  'PENDING_CONFIRMATION',
+                  'COMPLETED',
+                  'DISPUTED',
+                  'UNDER_REVIEW',
+                  'FORFEITED',
+                ],
+              },
+              ...(query
+                ? {
+                    OR: [
+                      { matchCode: { contains: query } },
+                      { abilityName: { contains: query, mode: 'insensitive' } },
+                    ],
+                  }
+                : {}),
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 5,
+            select: {
+              matchCode: true,
+              status: true,
+              abilityName: true,
+              pointsA: true,
+              pointsB: true,
+            },
+          }),
+          this.prisma.abilityOption.findMany({
+            where: {
+              guildId,
+              isEnabled: true,
+              ...(query
+                ? { name: { contains: query, mode: 'insensitive' } }
+                : {}),
+            },
+            orderBy: { name: 'asc' },
+            take: 6,
+            select: { name: true, tier: true },
+          }),
+        ]);
+
+        return {
+          query,
+          players: playerRows.map((p) => ({
+            id: p.robloxUserId ?? p.discordId,
+            username: p.robloxUsername ?? `Operator_${p.discordId.slice(-4)}`,
+            elo: p.elo,
+            rankName: formatRankDisplay(resolveRankForElo(p.elo, ranks)),
+          })),
+          matches: matchRows.map((m) => ({
+            matchCode: m.matchCode,
+            status: m.status,
+            abilityName: m.abilityName,
+            scoreLabel:
+              m.pointsA !== null && m.pointsB !== null
+                ? `${m.pointsA}-${m.pointsB}`
+                : 'LIVE',
+          })),
+          abilities: abilityRows,
+        };
+      },
+      25_000,
+    );
+  }
+
+  async getMatchesFeed(limit = 40): Promise<PortalMatchesFeed> {
+    const safeLimit = Math.min(Math.max(1, limit), 60);
+    return this.cached(
+      `matches:feed:${safeLimit}`,
+      async () => {
+        const guildId = await this.resolvePrimaryGuildId();
+        if (!guildId) {
+          return {
+            season: 1,
+            liveCount: 0,
+            completedCount: 0,
+            disputedCount: 0,
+            clipCount: 0,
+            matches: [],
+          };
+        }
+
+        const [cfg, rows, liveCount, completedCount, disputedCount] =
+          await Promise.all([
+            this.prisma.guildConfig.findUnique({
+              where: { guildId },
+              select: { currentSeasonNumber: true },
+            }),
+            this.prisma.match.findMany({
+              where: {
+                guildId,
+                status: {
+                  in: [
+                    'IN_PROGRESS',
+                    'PENDING_CONFIRMATION',
+                    'COMPLETED',
+                    'DISPUTED',
+                    'UNDER_REVIEW',
+                    'FORFEITED',
+                  ],
+                },
+              },
+              orderBy: [{ createdAt: 'desc' }],
+              take: safeLimit,
+            }),
+            this.prisma.match.count({
+              where: {
+                guildId,
+                status: { in: ['IN_PROGRESS', 'PENDING_CONFIRMATION'] },
+              },
+            }),
+            this.prisma.match.count({ where: { guildId, status: 'COMPLETED' } }),
+            this.prisma.match.count({
+              where: { guildId, status: { in: ['DISPUTED', 'UNDER_REVIEW'] } },
+            }),
+          ]);
+
+        const playerIds = new Set<string>();
+        for (const m of rows) {
+          playerIds.add(m.playerADiscordId);
+          if (m.playerBDiscordId) playerIds.add(m.playerBDiscordId);
+        }
+        const profiles =
+          playerIds.size > 0
+            ? await this.prisma.playerProfile.findMany({
+                where: { guildId, discordId: { in: Array.from(playerIds) } },
+                select: {
+                  discordId: true,
+                  robloxUserId: true,
+                  robloxUsername: true,
+                },
+              })
+            : [];
+        const pMap = new Map(profiles.map((p) => [p.discordId, p]));
+
+        let clipCount = 0;
+        const matches: PortalMatchFeedItem[] = rows.map((m) => {
+          const pA = pMap.get(m.playerADiscordId);
+          const pB = m.playerBDiscordId ? pMap.get(m.playerBDiscordId) : undefined;
+          const clip =
+            classifyVerifiedClipUrl(m.playerAVideoUrl) ??
+            classifyVerifiedClipUrl(m.playerBVideoUrl);
+          if (clip) clipCount += 1;
+
+          let winnerSide: 'A' | 'B' | 'DRAW' | null = null;
+          if (m.pointsA !== null && m.pointsB !== null) {
+            if (m.pointsA > m.pointsB) winnerSide = 'A';
+            else if (m.pointsB > m.pointsA) winnerSide = 'B';
+            else winnerSide = 'DRAW';
+          }
+
+          return {
+            matchCode: m.matchCode,
+            status: m.status,
+            matchMode: m.matchMode,
+            abilityName: m.abilityName,
+            opponentAbilityName: m.opponentAbilityName,
+            playerAName:
+              pA?.robloxUsername ?? `Operator_${m.playerADiscordId.slice(-4)}`,
+            playerAId: pA?.robloxUserId ?? m.playerADiscordId,
+            playerBName: m.playerBDiscordId
+              ? pB?.robloxUsername ?? `Operator_${m.playerBDiscordId.slice(-4)}`
+              : null,
+            playerBId: m.playerBDiscordId
+              ? pB?.robloxUserId ?? m.playerBDiscordId
+              : null,
+            scoreLabel:
+              m.pointsA !== null && m.pointsB !== null
+                ? `${m.pointsA}-${m.pointsB}`
+                : 'LIVE',
+            eloDeltaA: m.playerAEloDelta,
+            eloDeltaB: m.playerBEloDelta,
+            winnerSide,
+            clipUrl: clip?.url ?? null,
+            clipHost: clip?.hostLabel ?? null,
+            createdAt: m.createdAt,
+            completedAt: m.completedAt,
+          };
+        });
+
+        return {
+          season: cfg?.currentSeasonNumber ?? 1,
+          liveCount,
+          completedCount,
+          disputedCount,
+          clipCount,
+          matches,
+        };
+      },
+      30_000,
+    );
+  }
+
+  async getMetaIntel(): Promise<PortalMetaIntel> {
+    return this.cached(
+      'meta:intel',
+      async () => {
+        const guildId = await this.resolvePrimaryGuildId();
+        if (!guildId) {
+          return {
+            season: 1,
+            totalLoggedMatches: 0,
+            f2pMatches: 0,
+            p2wMatches: 0,
+            mixedMatches: 0,
+            abilities: [],
+          };
+        }
+
+        const [cfg, abilityOptions, completedMatches] = await Promise.all([
+          this.prisma.guildConfig.findUnique({
+            where: { guildId },
+            select: { currentSeasonNumber: true },
+          }),
+          this.prisma.abilityOption.findMany({
+            where: { guildId, isEnabled: true },
+            orderBy: [{ tier: 'asc' }, { name: 'asc' }],
+          }),
+          this.prisma.match.findMany({
+            where: { guildId, status: 'COMPLETED' },
+            select: {
+              matchMode: true,
+              abilityCode: true,
+              abilityName: true,
+              opponentAbilityCode: true,
+              opponentAbilityName: true,
+              playerADiscordId: true,
+              playerBDiscordId: true,
+              pointsA: true,
+              pointsB: true,
+            },
+            take: 500,
+            orderBy: { completedAt: 'desc' },
+          }),
+        ]);
+
+        const playerIds = new Set<string>();
+        for (const m of completedMatches) {
+          playerIds.add(m.playerADiscordId);
+          if (m.playerBDiscordId) playerIds.add(m.playerBDiscordId);
+        }
+        const profiles =
+          playerIds.size > 0
+            ? await this.prisma.playerProfile.findMany({
+                where: { guildId, discordId: { in: Array.from(playerIds) } },
+                select: {
+                  discordId: true,
+                  robloxUserId: true,
+                  robloxUsername: true,
+                },
+              })
+            : [];
+        const pMap = new Map(profiles.map((p) => [p.discordId, p]));
+
+        let f2pMatches = 0;
+        let p2wMatches = 0;
+        let mixedMatches = 0;
+
+        const bucket = new Map<
+          string,
+          {
+            code: string;
+            name: string;
+            tier: AbilityTier;
+            picks: number;
+            wins: number;
+            losses: number;
+            winnerCounts: Map<string, number>;
+          }
+        >();
+
+        for (const ab of abilityOptions) {
+          bucket.set(ab.code.toLowerCase(), {
+            code: ab.code,
+            name: ab.name,
+            tier: ab.tier,
+            picks: 0,
+            wins: 0,
+            losses: 0,
+            winnerCounts: new Map(),
+          });
+        }
+
+        const ensureBucket = (code: string, name: string, fallbackTier: AbilityTier) => {
+          const key = code.toLowerCase();
+          let entry = bucket.get(key);
+          if (!entry) {
+            entry = {
+              code,
+              name,
+              tier: fallbackTier,
+              picks: 0,
+              wins: 0,
+              losses: 0,
+              winnerCounts: new Map(),
+            };
+            bucket.set(key, entry);
+          }
+          return entry;
+        };
+
+        for (const m of completedMatches) {
+          if (m.matchMode === 'F2P_VS_F2P') f2pMatches += 1;
+          else if (m.matchMode === 'P2W_VS_P2W') p2wMatches += 1;
+          else mixedMatches += 1;
+
+          const fallbackTier: AbilityTier =
+            m.matchMode === 'P2W_VS_P2W' || m.matchMode === 'P2W_VS_F2P'
+              ? 'P2W'
+              : 'F2P';
+          const abA = ensureBucket(m.abilityCode, m.abilityName, fallbackTier);
+          const abB = ensureBucket(
+            m.opponentAbilityCode ?? m.abilityCode,
+            m.opponentAbilityName ?? m.abilityName,
+            m.matchMode === 'P2W_VS_F2P' ? 'F2P' : fallbackTier,
+          );
+
+          abA.picks += 1;
+          if (m.playerBDiscordId) abB.picks += 1;
+
+          if (m.pointsA !== null && m.pointsB !== null) {
+            if (m.pointsA > m.pointsB) {
+              abA.wins += 1;
+              abB.losses += 1;
+              abA.winnerCounts.set(
+                m.playerADiscordId,
+                (abA.winnerCounts.get(m.playerADiscordId) ?? 0) + 1,
+              );
+            } else if (m.pointsB > m.pointsA && m.playerBDiscordId) {
+              abB.wins += 1;
+              abA.losses += 1;
+              abB.winnerCounts.set(
+                m.playerBDiscordId,
+                (abB.winnerCounts.get(m.playerBDiscordId) ?? 0) + 1,
+              );
+            }
+          }
+        }
+
+        const abilities: PortalMetaAbilityStat[] = Array.from(bucket.values())
+          .map((item) => {
+            let bestId: string | null = null;
+            let bestWins = 0;
+            for (const [did, w] of item.winnerCounts.entries()) {
+              if (w > bestWins) {
+                bestId = did;
+                bestWins = w;
+              }
+            }
+            const sp = bestId ? pMap.get(bestId) : undefined;
+            return {
+              code: item.code,
+              name: item.name,
+              tier: item.tier,
+              picks: item.picks,
+              wins: item.wins,
+              losses: item.losses,
+              winRate: calcWinRate(item.wins, item.losses),
+              topSpecialist: bestId
+                ? {
+                    username: sp?.robloxUsername ?? `Operator_${bestId.slice(-4)}`,
+                    id: sp?.robloxUserId ?? bestId,
+                    wins: bestWins,
+                  }
+                : null,
+            };
+          })
+          .sort((a, b) => b.picks - a.picks || b.winRate - a.winRate || a.name.localeCompare(b.name));
+
+        return {
+          season: cfg?.currentSeasonNumber ?? 1,
+          totalLoggedMatches: completedMatches.length,
+          f2pMatches,
+          p2wMatches,
+          mixedMatches,
+          abilities,
+        };
+      },
+      60_000,
+    );
+  }
+
+  async getCompareData(idA?: string, idB?: string): Promise<PortalCompareData> {
+    const guildId = await this.resolvePrimaryGuildId();
+    if (!guildId) {
+      return {
+        season: 1,
+        options: [],
+        playerA: null,
+        playerB: null,
+        headToHead: { matches: 0, winsA: 0, winsB: 0, draws: 0 },
+        stakesPreview: null,
+      };
+    }
+
+    const [cfg, ranks, topPlayers] = await Promise.all([
+      this.prisma.guildConfig.findUnique({
+        where: { guildId },
+        select: { currentSeasonNumber: true },
+      }),
+      this.loadRanks(guildId),
+      this.prisma.playerProfile.findMany({
+        where: { guildId, isVerified: true, underageFlagged: false },
+        orderBy: { elo: 'desc' },
+        take: 50,
+        select: {
+          discordId: true,
+          robloxUserId: true,
+          robloxUsername: true,
+          elo: true,
+        },
+      }),
+    ]);
+
+    const options: PortalCompareOperatorOption[] = topPlayers.map((p) => ({
+      id: p.robloxUserId ?? p.discordId,
+      discordId: p.discordId,
+      username: p.robloxUsername ?? `Operator_${p.discordId.slice(-4)}`,
+      elo: p.elo,
+      rankName: formatRankDisplay(resolveRankForElo(p.elo, ranks)),
+    }));
+
+    const pickA = idA?.trim() || options[0]?.id;
+    const pickB = idB?.trim() || (options.length > 1 ? options[1]?.id : undefined);
+
+    const [playerA, playerB] = await Promise.all([
+      pickA ? this.getPlayerProfile(pickA) : Promise.resolve(null),
+      pickB && pickB !== pickA ? this.getPlayerProfile(pickB) : Promise.resolve(null),
+    ]);
+
+    const headToHead = { matches: 0, winsA: 0, winsB: 0, draws: 0 };
+    let stakesPreview: MatchStakesPreview | null = null;
+
+    if (playerA && playerB) {
+      const h2hMatches = await this.prisma.match.findMany({
+        where: {
+          guildId,
+          status: 'COMPLETED',
+          OR: [
+            { playerADiscordId: playerA.discordId, playerBDiscordId: playerB.discordId },
+            { playerADiscordId: playerB.discordId, playerBDiscordId: playerA.discordId },
+          ],
+        },
+        select: {
+          playerADiscordId: true,
+          pointsA: true,
+          pointsB: true,
+        },
+      });
+      for (const m of h2hMatches) {
+        if (m.pointsA === null || m.pointsB === null) continue;
+        headToHead.matches += 1;
+        const aIsP1 = m.playerADiscordId === playerA.discordId;
+        const pA = aIsP1 ? m.pointsA : m.pointsB;
+        const pB = aIsP1 ? m.pointsB : m.pointsA;
+        if (pA > pB) headToHead.winsA += 1;
+        else if (pB > pA) headToHead.winsB += 1;
+        else headToHead.draws += 1;
+      }
+
+      stakesPreview = previewMatchStakes(
+        {
+          elo: playerA.elo,
+          rankedMatchesPlayed: playerA.rankedMatchesPlayed,
+        },
+        {
+          elo: playerB.elo,
+          rankedMatchesPlayed: playerB.rankedMatchesPlayed,
+        },
+        0,
+      );
+    } else if (playerA) {
+      stakesPreview = previewMatchStakes(
+        {
+          elo: playerA.elo,
+          rankedMatchesPlayed: playerA.rankedMatchesPlayed,
+        },
+        {
+          elo: 1000,
+          rankedMatchesPlayed: 10,
+        },
+        0,
+      );
+    }
+
+    return {
+      season: cfg?.currentSeasonNumber ?? 1,
+      options,
+      playerA,
+      playerB,
+      headToHead,
+      stakesPreview,
+    };
+  }
+
+  async getRanksOverview(): Promise<PortalRanksOverview> {
+    return this.cached(
+      'ranks:overview',
+      async () => {
+        const guildId = await this.resolvePrimaryGuildId();
+        const ranks = guildId ? await this.loadRanks(guildId) : getDefaultRankDefinitions();
+        if (!guildId) {
+          return {
+            season: 1,
+            totalVerified: 0,
+            tiers: ranks.map((r) => ({
+              rankNumber: r.rankNumber,
+              code: r.code,
+              name: formatRankDisplay(r),
+              minElo: r.minElo,
+              maxElo: r.maxElo,
+              playerCount: 0,
+              sharePercent: 0,
+              colorHex: r.colorHex ?? null,
+            })),
+          };
+        }
+
+        const [cfg, profiles] = await Promise.all([
+          this.prisma.guildConfig.findUnique({
+            where: { guildId },
+            select: { currentSeasonNumber: true },
+          }),
+          this.prisma.playerProfile.findMany({
+            where: { guildId, isVerified: true, underageFlagged: false },
+            select: { elo: true },
+          }),
+        ]);
+
+        const counts = new Map<number, number>();
+        for (const p of profiles) {
+          const tier = resolveRankForElo(p.elo, ranks);
+          counts.set(tier.rankNumber, (counts.get(tier.rankNumber) ?? 0) + 1);
+        }
+
+        const totalVerified = profiles.length;
+        const tiers: PortalRankTierSummary[] = ranks.map((r) => {
+          const playerCount = counts.get(r.rankNumber) ?? 0;
+          return {
+            rankNumber: r.rankNumber,
+            code: r.code,
+            name: formatRankDisplay(r),
+            minElo: r.minElo,
+            maxElo: r.maxElo,
+            playerCount,
+            sharePercent:
+              totalVerified > 0 ? Math.round((playerCount / totalVerified) * 100) : 0,
+            colorHex: r.colorHex ?? null,
+          };
+        });
+
+        return {
+          season: cfg?.currentSeasonNumber ?? 1,
+          totalVerified,
+          tiers,
+        };
+      },
+      60_000,
+    );
   }
 }

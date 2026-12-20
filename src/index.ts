@@ -106,7 +106,10 @@ import {
   type TicketGuildPolicy,
 } from './modules/tickets/ticket.service.js';
 import {
+  createTicketPanelCommand,
   handleTicketButtonInteraction,
+  handleTicketPanelModalSubmit,
+  handleTicketPanelSelectInteraction,
   handleTicketProofModalSubmit,
   provisionPrivateTicketThread,
 } from './modules/tickets/ticket-discord.handlers.js';
@@ -714,6 +717,10 @@ async function bootstrap(): Promise<void> {
       clearService,
       getClient: () => discordClient,
     }),
+    createTicketPanelCommand({
+      getClient: () => discordClient,
+      logger,
+    }),
   ]);
 
   const router = new HybridCommandRouter({
@@ -783,6 +790,17 @@ async function bootstrap(): Promise<void> {
           if (handledClipModal) return;
         }
 
+        if (discordClient) {
+          const handledTicketPanelModal = await handleTicketPanelModalSubmit({
+            interaction,
+            client: discordClient,
+            ticketService,
+            loadGuildPolicy: loadTicketGuildPolicy,
+            logger,
+          });
+          if (handledTicketPanelModal) return;
+        }
+
         await handleTicketProofModalSubmit({
           interaction,
           ticketService,
@@ -792,6 +810,11 @@ async function bootstrap(): Promise<void> {
       }
 
       if (interaction.isStringSelectMenu()) {
+        const handledTicketSelect = await handleTicketPanelSelectInteraction({
+          interaction,
+        });
+        if (handledTicketSelect) return;
+
         await handleSmartQueueSelectInteraction({
           interaction,
           smartQueue: smartQueueService,
@@ -841,6 +864,19 @@ async function bootstrap(): Promise<void> {
             loadGuildPolicy: loadMatchGuildPolicy,
             logger,
             publicBaseUrl: env.PUBLIC_BASE_URL,
+            onMatchReported: async ({ match, ticket, fallbackChannelId }) => {
+              if (!discordClient) return null;
+              const tPolicy = await loadTicketGuildPolicy(match.guildId);
+              return provisionPrivateTicketThread({
+                client: discordClient,
+                ticket,
+                linkedMatch: match,
+                policy: tPolicy,
+                fallbackChannelId,
+                ticketService,
+                logger,
+              });
+            },
           });
           if (handledMatch) return;
 
