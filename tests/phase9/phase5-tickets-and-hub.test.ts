@@ -81,6 +81,8 @@ function createTicketTestHarness() {
           resolutionSummary: null,
           resolvedByDiscordId: null,
           resolvedAt: null,
+          transcriptPosted: false,
+          transcriptMessageId: null,
           createdAt: new Date(),
           updatedAt: new Date(),
         };

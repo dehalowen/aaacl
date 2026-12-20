@@ -22,6 +22,8 @@ export interface TicketStore {
   findOpenTicketForMatch(matchId: string): Promise<Ticket | null>;
   countOpenTicketsByOpener?(guildId: string, openerDiscordId: string): Promise<number>;
   attachTicketThread(ticketId: string, threadId: string): Promise<Ticket>;
+  reopenTicket?(ticketId: string): Promise<Ticket>;
+  markTranscriptPosted?(ticketId: string, messageId: string | null): Promise<Ticket>;
   claimTicket(ticketId: string, staffDiscordId: string): Promise<Ticket>;
   closeTicket(
     ticketId: string,
@@ -115,6 +117,31 @@ export class PrismaTicketStore implements TicketStore {
     return this.prisma.ticket.update({
       where: { id: ticketId },
       data: { threadId },
+    });
+  }
+
+  async reopenTicket(ticketId: string): Promise<Ticket> {
+    return this.prisma.ticket.update({
+      where: { id: ticketId },
+      data: {
+        status: 'OPEN',
+        resolvedByDiscordId: null,
+        resolutionSummary: null,
+        resolvedAt: null,
+      },
+    });
+  }
+
+  async markTranscriptPosted(
+    ticketId: string,
+    messageId: string | null,
+  ): Promise<Ticket> {
+    return this.prisma.ticket.update({
+      where: { id: ticketId },
+      data: {
+        transcriptPosted: true,
+        transcriptMessageId: messageId,
+      },
     });
   }
 

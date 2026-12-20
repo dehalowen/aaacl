@@ -712,6 +712,8 @@ class InMemoryMatchStore implements MatchStore {
       resolutionSummary: null,
       resolvedByDiscordId: null,
       resolvedAt: null,
+      transcriptPosted: false,
+      transcriptMessageId: null,
       createdAt: params.now,
       updatedAt: params.now,
     };

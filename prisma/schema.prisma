@@ -627,6 +627,8 @@ model Ticket {
   resolutionSummary   String?
   resolvedByDiscordId String?
   resolvedAt          DateTime?
+  transcriptPosted    Boolean        @default(false)
+  transcriptMessageId String?
   createdAt           DateTime       @default(now())
   updatedAt           DateTime       @updatedAt
 

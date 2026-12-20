@@ -458,6 +458,8 @@ class SharedPhase5MemoryDb
       resolutionSummary: null,
       resolvedByDiscordId: null,
       resolvedAt: null,
+      transcriptPosted: false,
+      transcriptMessageId: null,
       createdAt: now,
       updatedAt: now,
     };

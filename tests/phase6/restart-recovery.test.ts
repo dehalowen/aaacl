@@ -404,6 +404,8 @@ describe('Phase 6: Crash & Restart Recovery (Stale RUNNING Job Reclaim & Exactly
           resolvedByDiscordId: null,
           resolutionSummary: null,
           threadId: null,
+          transcriptPosted: false,
+          transcriptMessageId: null,
           createdAt: input.now,
           updatedAt: input.now,
           resolvedAt: null,

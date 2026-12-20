@@ -1,5 +1,6 @@
 import {
   Client,
+  Events,
   GatewayIntentBits,
   Partials,
   type Interaction,
@@ -30,7 +31,7 @@ export function createDiscordClient(options: CreateDiscordClientOptions): Client
     partials: [Partials.Channel, Partials.Message, Partials.GuildMember],
   });
 
-  client.once('ready', (readyClient) => {
+  client.once(Events.ClientReady, (readyClient) => {
     logger.info(
       {
         botTag: readyClient.user.tag,

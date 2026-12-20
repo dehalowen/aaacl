@@ -425,7 +425,7 @@ export class TicketLogService {
     closerDiscordId: string;
     verdict: string;
     channelIds: readonly string[];
-  }): Promise<boolean> {
+  }): Promise<{ posted: boolean; messageId: string | null; channelId: string | null }> {
     const uniqueChannels = Array.from(new Set(params.channelIds.filter(Boolean)));
     const transcript = await this.buildTranscriptForChannels({
       code: params.code,
@@ -438,7 +438,9 @@ export class TicketLogService {
       this.untrackChannel(cid);
     }
 
-    if (!params.client.isReady()) return false;
+    if (!params.client.isReady()) {
+      return { posted: false, messageId: null, channelId: null };
+    }
 
     let targetChannel: TextChannel | null = null;
     if (params.ticketLogsChannelId) {
@@ -478,7 +480,7 @@ export class TicketLogService {
         { guildId: params.guildId, code: params.code },
         'No #ticket-logs channel configured or found; transcript was generated but could not be posted',
       );
-      return false;
+      return { posted: false, messageId: null, channelId: null };
     }
 
     const embed = new EmbedBuilder()
@@ -502,11 +504,11 @@ export class TicketLogService {
       name: transcript.filename,
     });
 
-    await targetChannel.send({
+    const sent = await targetChannel.send({
       embeds: [embed],
       files: [attachment],
     });
-    return true;
+    return { posted: true, messageId: sent.id, channelId: targetChannel.id };
   }
 
   async pruneOldLogs(daysToKeep = 30, now = new Date()): Promise<number> {

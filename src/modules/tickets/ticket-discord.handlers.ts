@@ -29,11 +29,40 @@ import type { TicketGuildPolicy, TicketService } from './ticket.service.js';
 export const TICKET_PROOF_BUTTON_PREFIX = 'aacl:ticket:proof:';
 export const TICKET_CLAIM_BUTTON_PREFIX = 'aacl:ticket:claim:';
 export const TICKET_CLOSE_BUTTON_PREFIX = 'aacl:ticket:close:';
+export const TICKET_CLOSE_CONFIRM_PREFIX = 'aal:ticket:closeconf:';
+export const TICKET_REOPEN_BUTTON_PREFIX = 'aal:ticket:reopen:';
+export const TICKET_DELETE_BUTTON_PREFIX = 'aal:ticket:del:';
+export const TICKET_DELETE_CONFIRM_PREFIX = 'aal:ticket:delconf:';
+export const TICKET_ACTION_CANCEL_PREFIX = 'aal:ticket:actcan:';
 export const TICKET_PROOF_MODAL_PREFIX = 'aacl:ticket:proofmodal:';
 export const TICKET_PANEL_SELECT_ID = 'sng:ticket:panel:category';
 export const TICKET_PANEL_MODAL_PREFIX = 'sng:ticket:panel:modal:';
 export const TICKET_PANEL_TARGET_INPUT_ID = 'reported_username';
 export const TICKET_PANEL_SUMMARY_INPUT_ID = 'incident_summary';
+
+export function buildTicketPostCloseButtons(
+  ticketCode: string,
+  allowReopen = true,
+): ActionRowBuilder<MessageActionRowComponentBuilder>[] {
+  const row = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+  if (allowReopen) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${TICKET_REOPEN_BUTTON_PREFIX}${ticketCode}`)
+        .setLabel('Reopen Ticket')
+        .setEmoji('🔓')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+  row.addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${TICKET_DELETE_BUTTON_PREFIX}${ticketCode}`)
+      .setLabel('Delete Ticket')
+      .setEmoji('🗑️')
+      .setStyle(ButtonStyle.Danger),
+  );
+  return [row];
+}
 
 const SNG_COLOR_VIOLET = 0x7c3aed;
 
@@ -216,6 +245,17 @@ export function buildTicketSummaryEmbed(params: {
     embed.addFields({
       name: 'Claimed By',
       value: `<@${ticket.claimedByDiscordId}>`,
+      inline: true,
+    });
+  }
+
+  if (
+    (ticket.status === 'CLOSED' || ticket.status === 'RESOLVED') &&
+    ticket.resolvedByDiscordId
+  ) {
+    embed.addFields({
+      name: 'Closed By',
+      value: `<@${ticket.resolvedByDiscordId}>`,
       inline: true,
     });
   }
@@ -709,15 +749,43 @@ export async function handleTicketButtonInteraction(params: {
   client: Client;
   ticketService: TicketService;
   logger: Logger;
-  onTicketClosed?: (closed: Ticket, closerDiscordId: string) => Promise<void>;
+  onTicketClosed?: (
+    closed: Ticket,
+    closerDiscordId: string,
+  ) => Promise<{ posted: boolean; messageId: string | null; channelId: string | null } | void>;
+  onTicketReopened?: (reopened: Ticket) => void;
+  onTicketDeleted?: (ticket: Ticket) => void;
+  onDisputeCloseRequested?: (params: {
+    interaction: ButtonInteraction;
+    ticket: Ticket;
+    match: Match;
+  }) => Promise<void>;
+  getTicketLogsChannelId?: (guildId: string) => Promise<string | null>;
+  isStaffMember?: (guildId: string, discordId: string, roleIds: readonly string[]) => Promise<boolean>;
 }): Promise<boolean> {
-  const { interaction, client, ticketService, logger, onTicketClosed } = params;
+  const {
+    interaction,
+    client,
+    ticketService,
+    logger,
+    onTicketClosed,
+    onTicketReopened,
+    onTicketDeleted,
+    onDisputeCloseRequested,
+    getTicketLogsChannelId,
+    isStaffMember,
+  } = params;
   const id = interaction.customId;
 
   const isTicketBtn =
     id.startsWith(TICKET_PROOF_BUTTON_PREFIX) ||
     id.startsWith(TICKET_CLAIM_BUTTON_PREFIX) ||
-    id.startsWith(TICKET_CLOSE_BUTTON_PREFIX);
+    id.startsWith(TICKET_CLOSE_BUTTON_PREFIX) ||
+    id.startsWith(TICKET_CLOSE_CONFIRM_PREFIX) ||
+    id.startsWith(TICKET_REOPEN_BUTTON_PREFIX) ||
+    id.startsWith(TICKET_DELETE_BUTTON_PREFIX) ||
+    id.startsWith(TICKET_DELETE_CONFIRM_PREFIX) ||
+    id.startsWith(TICKET_ACTION_CANCEL_PREFIX);
 
   if (!isTicketBtn) return false;
   if (!interaction.guildId) return true;
@@ -730,6 +798,12 @@ export async function handleTicketButtonInteraction(params: {
       : [];
 
   try {
+    if (id.startsWith(TICKET_ACTION_CANCEL_PREFIX)) {
+      await interaction.deferUpdate();
+      await interaction.editReply({ content: 'Action cancelled.', components: [] });
+      return true;
+    }
+
     if (id.startsWith(TICKET_PROOF_BUTTON_PREFIX)) {
       const ticketCode = id.slice(TICKET_PROOF_BUTTON_PREFIX.length);
       const modal = new ModalBuilder()
@@ -765,33 +839,148 @@ export async function handleTicketButtonInteraction(params: {
     }
 
     if (id.startsWith(TICKET_CLOSE_BUTTON_PREFIX)) {
-      await interaction.deferUpdate();
       const ticketCode = id.slice(TICKET_CLOSE_BUTTON_PREFIX.length);
+      const ticket = await ticketService.findTicketByCode(
+        interaction.guildId,
+        ticketCode,
+      );
+      if (!ticket) {
+        await interaction.reply({
+          content: `Could not find ticket \`${ticketCode}\`.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+      if (ticket.status === 'CLOSED' || ticket.status === 'RESOLVED') {
+        await interaction.reply({
+          content: `Ticket \`${ticketCode}\` is already closed.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+
+      // Unified Match Dispute Close -> launch /ticket1v1close flow instead of closing blindly!
+      if (ticket.matchId && onDisputeCloseRequested) {
+        const linkedMatch = await ticketService.findLinkedMatchById(ticket.matchId);
+        if (
+          linkedMatch &&
+          ['OPEN', 'IN_PROGRESS', 'PENDING_CONFIRMATION', 'DISPUTED', 'UNDER_REVIEW'].includes(
+            linkedMatch.status,
+          )
+        ) {
+          await onDisputeCloseRequested({
+            interaction,
+            ticket,
+            match: linkedMatch,
+          });
+          return true;
+        }
+      }
+
+      const exp = Date.now() + 10_000;
+      const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${TICKET_CLOSE_CONFIRM_PREFIX}${ticketCode}:${exp}:${interaction.message.id}`)
+          .setLabel('Confirm Close')
+          .setStyle(ButtonStyle.Danger),
+        new ButtonBuilder()
+          .setCustomId(`${TICKET_ACTION_CANCEL_PREFIX}${ticketCode}`)
+          .setLabel('Cancel')
+          .setStyle(ButtonStyle.Secondary),
+      );
+
+      await interaction.reply({
+        content: `Are you sure? This will close ticket \`${ticketCode}\` and archive the transcript. Confirm within **10 seconds**.`,
+        components: [row],
+        flags: MessageFlags.Ephemeral,
+      });
+
+      const t = setTimeout(() => {
+        void interaction
+          .deleteReply()
+          .catch(() =>
+            interaction
+              .editReply({
+                content: 'Confirmation expired. Click Close Ticket again.',
+                components: [],
+              })
+              .catch(() => undefined),
+          );
+      }, 10_000);
+      t.unref?.();
+      return true;
+    }
+
+    if (id.startsWith(TICKET_CLOSE_CONFIRM_PREFIX)) {
+      await interaction.deferUpdate();
+      const parts = id.slice(TICKET_CLOSE_CONFIRM_PREFIX.length).split(':');
+      const ticketCode = parts[0] ?? '';
+      const expMs = Number(parts[1] ?? 0);
+      const origMsgId = parts[2] ?? '';
+      if (!ticketCode || !Number.isFinite(expMs) || Date.now() > expMs) {
+        await interaction.editReply({
+          content: 'Confirmation expired. Click Close Ticket again.',
+          components: [],
+        });
+        return true;
+      }
+
       const closed = await ticketService.closeTicket({
         guildId: interaction.guildId,
         ticketCode,
         actor: { discordId: interaction.user.id, roleIds },
         reason: 'Closed via ticket button after mod review',
       });
-      await interaction.editReply({
-        components: buildTicketButtons(ticketCode, true),
-      });
-      await interaction.followUp({
-        content: `🔒 Ticket \`${ticketCode}\` closed by <@${interaction.user.id}>`,
-      });
 
-      if (onTicketClosed) {
-        await onTicketClosed(closed, interaction.user.id).catch((err) => {
-          logger.warn({ err, ticketCode }, 'Failed to post ticket transcript on close button');
-        });
+      const linkedMatch = closed.matchId
+        ? await ticketService.findLinkedMatchById(closed.matchId)
+        : null;
+
+      // Update original ticket control embed to Status: CLOSED & disable ALL original buttons
+      if (closed.threadId && origMsgId && client.isReady()) {
+        const ch = await client.channels.fetch(closed.threadId).catch(() => null);
+        if (ch && ch.isTextBased() && 'messages' in ch) {
+          const origMsg = await ch.messages.fetch(origMsgId).catch(() => null);
+          if (origMsg) {
+            await origMsg
+              .edit({
+                embeds: [buildTicketSummaryEmbed({ ticket: closed, linkedMatch })],
+                components: buildTicketButtons(ticketCode, true),
+              })
+              .catch(() => undefined);
+          }
+        }
       }
 
+      // Generate & post HTML transcript to #ticket-logs
+      let transcriptOk = closed.transcriptPosted;
+      if (onTicketClosed) {
+        const res = await onTicketClosed(closed, interaction.user.id).catch((err) => {
+          logger.warn({ err, ticketCode }, 'Failed to post ticket transcript on close');
+          return undefined;
+        });
+        if (res && res.posted) {
+          transcriptOk = true;
+          await ticketService.markTranscriptPosted(closed.id, res.messageId);
+        }
+      }
+
+      // Lock thread (do NOT delete yet) & post Staff Post-Close Controls
       if (closed.threadId && client.isReady()) {
         const ch = await client.channels.fetch(closed.threadId).catch(() => null);
+        if (ch && ch.isTextBased() && 'send' in ch) {
+          const allowReopen = !closed.matchId;
+          await (ch as TextChannel)
+            .send({
+              content: `🔒 Ticket \`${ticketCode}\` closed by <@${interaction.user.id}>.${transcriptOk ? ' Transcript archived in `#ticket-logs`.' : ' ⚠️ Transcript could not be posted — check `#ticket-logs` config.'}\n**Staff Post-Close Controls:**`,
+              components: buildTicketPostCloseButtons(ticketCode, allowReopen),
+            })
+            .catch(() => undefined);
+        }
         if (ch && ch.isThread()) {
-          const thread = ch as ThreadChannel;
-          await thread.setLocked(true, 'AAL ticket closed').catch(() => undefined);
-          await thread.setArchived(true, 'AAL ticket closed').catch(() => undefined);
+          await (ch as ThreadChannel)
+            .setLocked(true, 'AAL ticket closed')
+            .catch(() => undefined);
         } else if (ch && ch.type === ChannelType.GuildText) {
           const textCh = ch as TextChannel;
           await textCh.permissionOverwrites
@@ -802,6 +991,179 @@ export async function handleTicketButtonInteraction(params: {
               .edit(closed.againstDiscordId, { SendMessages: false })
               .catch(() => undefined);
           }
+        }
+      }
+
+      await interaction.editReply({
+        content: `🔒 Ticket \`${ticketCode}\` closed.`,
+        components: [],
+      });
+      return true;
+    }
+
+    if (id.startsWith(TICKET_REOPEN_BUTTON_PREFIX)) {
+      await interaction.deferUpdate();
+      const ticketCode = id.slice(TICKET_REOPEN_BUTTON_PREFIX.length);
+      const reopened = await ticketService.reopenTicket({
+        guildId: interaction.guildId,
+        ticketCode,
+        actor: { discordId: interaction.user.id, roleIds },
+      });
+      if (onTicketReopened) {
+        onTicketReopened(reopened);
+      }
+
+      if (reopened.threadId && client.isReady()) {
+        const ch = await client.channels.fetch(reopened.threadId).catch(() => null);
+        if (ch && ch.isThread()) {
+          await (ch as ThreadChannel).setArchived(false, 'AAL ticket reopened').catch(() => undefined);
+          await (ch as ThreadChannel).setLocked(false, 'AAL ticket reopened').catch(() => undefined);
+        } else if (ch && ch.type === ChannelType.GuildText) {
+          await (ch as TextChannel).permissionOverwrites
+            .edit(reopened.openerDiscordId, { SendMessages: true })
+            .catch(() => undefined);
+        }
+        if (ch && ch.isTextBased() && 'send' in ch) {
+          await (ch as TextChannel)
+            .send({
+              content: `🔓 Ticket \`${ticketCode}\` reopened by <@${interaction.user.id}>.`,
+              embeds: [buildTicketSummaryEmbed({ ticket: reopened, linkedMatch: null })],
+              components: buildTicketButtons(ticketCode, false),
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      await interaction.editReply({ components: [] }).catch(() => undefined);
+      return true;
+    }
+
+    if (id.startsWith(TICKET_DELETE_BUTTON_PREFIX)) {
+      if (isStaffMember) {
+        const ok = await isStaffMember(interaction.guildId, interaction.user.id, roleIds);
+        if (!ok) {
+          await interaction.reply({
+            content: 'Only Moderators or Founders can delete tickets.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return true;
+        }
+      }
+
+      const ticketCode = id.slice(TICKET_DELETE_BUTTON_PREFIX.length);
+      const ticket = await ticketService.findTicketByCode(
+        interaction.guildId,
+        ticketCode,
+      );
+      if (!ticket) {
+        await interaction.reply({
+          content: `Could not find ticket \`${ticketCode}\`.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+
+      let logsChId = getTicketLogsChannelId
+        ? await getTicketLogsChannelId(interaction.guildId)
+        : null;
+      let posted = ticket.transcriptPosted;
+      let msgId = ticket.transcriptMessageId;
+
+      if (!posted && onTicketClosed) {
+        const attempt = await onTicketClosed(ticket, interaction.user.id).catch(
+          () => undefined,
+        );
+        if (attempt && attempt.posted) {
+          posted = true;
+          msgId = attempt.messageId;
+          logsChId = attempt.channelId ?? logsChId;
+          await ticketService.markTranscriptPosted(ticket.id, msgId);
+        }
+      }
+
+      if (!posted) {
+        await interaction.reply({
+          content:
+            'Cannot delete ticket: `#ticket-logs` channel is not configured or transcript upload failed. Configure `ticketLogsChannelId` via `/guild-config` first.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+
+      const exp = Date.now() + 10_000;
+      const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${TICKET_DELETE_CONFIRM_PREFIX}${ticketCode}:${exp}`)
+          .setLabel('Yes, Delete Permanently')
+          .setStyle(ButtonStyle.Danger),
+        new ButtonBuilder()
+          .setCustomId(`${TICKET_ACTION_CANCEL_PREFIX}${ticketCode}`)
+          .setLabel('Cancel')
+          .setStyle(ButtonStyle.Secondary),
+      );
+
+      await interaction.reply({
+        content: `Are you sure? Ticket \`${ticketCode}\` will be permanently deleted. Transcript is saved in ${logsChId ? `<#${logsChId}>` : '`#ticket-logs`'}. Confirm within **10 seconds**.`,
+        components: [row],
+        flags: MessageFlags.Ephemeral,
+      });
+
+      const t = setTimeout(() => {
+        void interaction
+          .deleteReply()
+          .catch(() =>
+            interaction
+              .editReply({
+                content: 'Confirmation expired. Click Delete Ticket again.',
+                components: [],
+              })
+              .catch(() => undefined),
+          );
+      }, 10_000);
+      t.unref?.();
+      return true;
+    }
+
+    if (id.startsWith(TICKET_DELETE_CONFIRM_PREFIX)) {
+      await interaction.deferUpdate();
+      const parts = id.slice(TICKET_DELETE_CONFIRM_PREFIX.length).split(':');
+      const ticketCode = parts[0] ?? '';
+      const expMs = Number(parts[1] ?? 0);
+      if (!ticketCode || !Number.isFinite(expMs) || Date.now() > expMs) {
+        await interaction.editReply({
+          content: 'Confirmation expired. Click Delete Ticket again.',
+          components: [],
+        });
+        return true;
+      }
+
+      const ticket = await ticketService.findTicketByCode(
+        interaction.guildId,
+        ticketCode,
+      );
+      if (!ticket) {
+        await interaction.editReply({
+          content: `Ticket \`${ticketCode}\` was already deleted.`,
+          components: [],
+        });
+        return true;
+      }
+
+      await ticketService.recordTicketDeletedAudit({
+        guildId: interaction.guildId,
+        ticket,
+        actor: { discordId: interaction.user.id, roleIds },
+        transcriptMessageId: ticket.transcriptMessageId,
+      });
+
+      if (onTicketDeleted) {
+        onTicketDeleted(ticket);
+      }
+
+      if (ticket.threadId && client.isReady()) {
+        const ch = await client.channels.fetch(ticket.threadId).catch(() => null);
+        if (ch && 'delete' in ch && typeof ch.delete === 'function') {
+          await ch.delete(`AAL ticket ${ticketCode} deleted by ${interaction.user.id}`).catch(() => undefined);
         }
       }
       return true;

@@ -297,4 +297,93 @@ export class TicketService {
 
     return closed;
   }
+
+  async findTicketByCode(
+    guildId: string,
+    ticketCode: string,
+  ): Promise<Ticket | null> {
+    return this.store.findTicketByCode(guildId, ticketCode);
+  }
+
+  async findLinkedMatchById(matchId: string): Promise<Match | null> {
+    return this.store.findMatchById(matchId);
+  }
+
+  async markTranscriptPosted(
+    ticketId: string,
+    messageId: string | null,
+  ): Promise<void> {
+    if (this.store.markTranscriptPosted) {
+      await this.store.markTranscriptPosted(ticketId, messageId);
+    }
+  }
+
+  async reopenTicket(params: {
+    guildId: string;
+    ticketCode: string;
+    actor: ActorIdentity;
+  }): Promise<Ticket> {
+    const policy = await this.loadPolicy(params.guildId);
+    const level = await this.rbacService.assertAccessLevel(
+      policy.rbacPolicy,
+      params.actor,
+      'MODERATOR',
+      'ticket-reopen',
+    );
+    const ticket = await this.store.findTicketByCode(
+      params.guildId,
+      params.ticketCode,
+    );
+    if (!ticket) {
+      throw new NotFoundError('couldnt find that ticket id', 'TICKET_NOT_FOUND');
+    }
+    if (ticket.status === 'OPEN') {
+      throw new ConflictError('ticket is already open', 'TICKET_ALREADY_OPEN');
+    }
+    if (!this.store.reopenTicket) {
+      throw new ValidationError('ticket reopen is not supported by store');
+    }
+    const reopened = await this.store.reopenTicket(ticket.id);
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: this.rbacService.toStaffRoleLevel(level),
+      action: 'ticket-reopen',
+      targetDiscordId: ticket.openerDiscordId,
+      targetEntityId: ticket.ticketCode,
+      reason: `Reopened ticket ${ticket.ticketCode}`,
+      allowed: true,
+    });
+    return reopened;
+  }
+
+  async recordTicketDeletedAudit(params: {
+    guildId: string;
+    ticket: Ticket;
+    actor: ActorIdentity;
+    transcriptMessageId: string | null;
+  }): Promise<void> {
+    const policy = await this.loadPolicy(params.guildId);
+    const level = await this.rbacService.assertAccessLevel(
+      policy.rbacPolicy,
+      params.actor,
+      'MODERATOR',
+      'ticket-delete',
+    );
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: this.rbacService.toStaffRoleLevel(level),
+      action: 'ticket-delete',
+      targetDiscordId: params.ticket.openerDiscordId,
+      targetEntityId: params.ticket.ticketCode,
+      reason: `Permanently deleted ticket ${params.ticket.ticketCode} (transcript saved)`,
+      allowed: true,
+      metadata: {
+        ticketId: params.ticket.id,
+        threadId: params.ticket.threadId,
+        transcriptMessageId: params.transcriptMessageId,
+      },
+    });
+  }
 }

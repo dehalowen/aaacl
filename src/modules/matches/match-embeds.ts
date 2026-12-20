@@ -410,6 +410,11 @@ export function buildMatchResultButtons(
       .setLabel('Report')
       .setStyle(ButtonStyle.Danger)
       .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId(`${MATCH_MUTUAL_CANCEL_BUTTON_PREFIX}${matchCode}`)
+      .setLabel('Mutual Cancel')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled),
   );
 
   const cleanBase = publicBaseUrl?.trim().replace(/\/+$/, '');

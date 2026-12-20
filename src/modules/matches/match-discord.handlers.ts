@@ -463,9 +463,12 @@ export async function handleMatchButtonInteraction(params: {
       });
       await interaction.followUp({
         content: ticketThreadId
-          ? `match \`${matchCode}\` is now frozen as disputed (buttons locked, 30m timer paused). ticket \`${reported.ticket.ticketCode}\` opened → <#${ticketThreadId}>\nonly a moderator can resolve this match via \`/ticket1v1close\`. both players keep ur medal/yt clips ready`
-          : `match \`${matchCode}\` is now frozen as disputed (buttons locked, 30m timer paused, ticket \`${reported.ticket.ticketCode}\` opened). only a moderator can resolve this match via \`/ticket1v1close\`. both players keep ur medal/yt clips ready`,
+          ? `match \`${matchCode}\` is now frozen as disputed (buttons locked, 30m timer paused). ticket \`${reported.ticket.ticketCode}\` opened → <#${ticketThreadId}>\nlocking this match thread now — only a moderator can resolve this match via \`/ticket1v1close\` or \`Close Ticket\` inside the ticket. you are free to play new matches while staff review this.`
+          : `match \`${matchCode}\` is now frozen as disputed (buttons locked, 30m timer paused, ticket \`${reported.ticket.ticketCode}\` opened). only a moderator can resolve this match via \`/ticket1v1close\`. you are free to play new matches while staff review this.`,
       });
+      if (reported.match.threadId) {
+        await archiveMatchThreadSafe(client, reported.match.threadId, logger);
+      }
       return true;
     }
 

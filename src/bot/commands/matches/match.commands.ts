@@ -147,6 +147,46 @@ export function createMatchCommands(
         typeof ctx.args.match_id === 'string' && ctx.args.match_id.trim().length > 0
           ? ctx.args.match_id.trim()
           : undefined;
+
+      if (matchCode) {
+        const existing = await matchmakingService.findMatchByCode(ctx.guildId, matchCode);
+        if (existing && (existing.status === 'DISPUTED' || existing.status === 'UNDER_REVIEW')) {
+          await ctx.reply({
+            content: `Match \`${existing.matchCode}\` is **DISPUTED** and awaiting moderator resolution via \`/ticket1v1close\`. It does **not** block you from queuing or starting a new 1v1 match!`,
+            ephemeral: true,
+          });
+          return;
+        }
+        if (
+          existing &&
+          existing.status === 'IN_PROGRESS' &&
+          existing.threadId &&
+          existing.playerADiscordId !== existing.playerBDiscordId
+        ) {
+          const res = await matchmakingService.requestMutualCancel({
+            guildId: ctx.guildId,
+            matchCode: existing.matchCode,
+            actorDiscordId: ctx.actorDiscordId,
+          });
+          if (res.bothAgreed) {
+            await ctx.reply({
+              content: `Both players agreed — match \`${existing.matchCode}\` has been cancelled (0 ELO change).`,
+              ephemeral: true,
+            });
+          } else {
+            const other =
+              existing.playerADiscordId === ctx.actorDiscordId
+                ? existing.playerBDiscordId
+                : existing.playerADiscordId;
+            await ctx.reply({
+              content: `Mutual cancel vote recorded for match \`${existing.matchCode}\` (${existing.threadId ? `<#${existing.threadId}>` : 'thread'}). Waiting on <@${other}> to also click **Mutual Cancel** or run \`/1vs1-cancel match_id:${existing.matchCode}\`.`,
+              ephemeral: true,
+            });
+          }
+          return;
+        }
+      }
+
       const cancelled = await matchmakingService.leaveOpenMatch({
         guildId: ctx.guildId,
         matchCode,

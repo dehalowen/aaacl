@@ -558,14 +558,28 @@ export async function handleDuelButtonInteraction(params: {
     });
 
     const policy = await loadGuildPolicy(duel.guildId);
-    const threadId = await provisionPrivateMatchThread({
-      client,
-      joined,
-      policy,
-      fallbackChannelId: duel.channelId,
-      matchmakingService,
-      logger,
-    });
+    let threadId = policy.searchChannelId
+      ? await provisionPrivateMatchThread({
+          client,
+          joined,
+          policy,
+          fallbackChannelId: policy.searchChannelId,
+          matchmakingService,
+          logger,
+        })
+      : null;
+
+    // Fallback to the duel channel only if searchChannelId is unset or thread creation there failed
+    if (!threadId) {
+      threadId = await provisionPrivateMatchThread({
+        client,
+        joined,
+        policy: { ...policy, searchChannelId: duel.channelId },
+        fallbackChannelId: duel.channelId,
+        matchmakingService,
+        logger,
+      });
+    }
 
     if (!threadId) {
       await matchmakingService.rollbackJoinedMatch(joined.match.id).catch(() => undefined);

@@ -37,6 +37,7 @@ import {
   bindTicketMessageLogListeners,
 } from './modules/tickets/ticket-log.service.js';
 import {
+  buildTicket1v1CloseButtons,
   createTicket1v1CloseCommand,
   handleTicket1v1CloseButtonInteraction,
 } from './modules/tickets/ticket1v1close.discord.js';
@@ -797,14 +798,55 @@ async function bootstrap(): Promise<void> {
       },
       validateDuelPair: async ({ guildId, challengerDiscordId, opponentDiscordId }) => {
         const now = new Date();
+        // Auto-heal dead-thread (10003) or self-joined zombie matches so players are never deadlocked
+        const healIfZombie = async (discordId: string) => {
+          const active = await prisma.match.findFirst({
+            where: {
+              guildId,
+              status: { in: ['OPEN', 'IN_PROGRESS', 'PENDING_CONFIRMATION'] },
+              OR: [{ playerADiscordId: discordId }, { playerBDiscordId: discordId }],
+            },
+          });
+          if (!active) return null;
+          const isSelfZombie =
+            active.playerBDiscordId !== null &&
+            active.playerADiscordId === active.playerBDiscordId;
+          const isOldThreadless =
+            active.status === 'IN_PROGRESS' &&
+            !active.threadId &&
+            now.getTime() - active.createdAt.getTime() > 2 * 60_000;
+          let isDeadThread = false;
+          if (active.status === 'IN_PROGRESS' && active.threadId && discordClient?.isReady()) {
+            const exists = await discordClient.channels.fetch(active.threadId).catch((err) => {
+              const code = (err as { code?: number })?.code;
+              if (code === 10003) return null;
+              return 'unknown';
+            });
+            if (exists === null) isDeadThread = true;
+          }
+          if (isSelfZombie || isOldThreadless || isDeadThread) {
+            await prisma.match.update({
+              where: { id: active.id },
+              data: { status: 'CANCELLED', completedAt: now },
+            });
+            if (active.threadId) ticketLogService.untrackChannel(active.threadId);
+            logger.warn(
+              { guildId, matchCode: active.matchCode, isSelfZombie, isOldThreadless, isDeadThread },
+              'Auto-healed zombie/dead-thread match before blocking /1v1',
+            );
+            return null;
+          }
+          return active;
+        };
+
         const [pA, pB, banA, banB, matchA, matchB, pairLock, abilityList, priorMatches24h] =
           await Promise.all([
             prisma.playerProfile.findUnique({ where: { guildId_discordId: { guildId, discordId: challengerDiscordId } } }),
             prisma.playerProfile.findUnique({ where: { guildId_discordId: { guildId, discordId: opponentDiscordId } } }),
             prisma.queueBan.findFirst({ where: { guildId, targetDiscordId: challengerDiscordId, revokedAt: null, expiresAt: { gt: now } } }),
             prisma.queueBan.findFirst({ where: { guildId, targetDiscordId: opponentDiscordId, revokedAt: null, expiresAt: { gt: now } } }),
-            prisma.match.findFirst({ where: { guildId, status: { in: ['OPEN', 'IN_PROGRESS', 'PENDING_CONFIRMATION', 'DISPUTED', 'UNDER_REVIEW'] }, OR: [{ playerADiscordId: challengerDiscordId }, { playerBDiscordId: challengerDiscordId }] } }),
-            prisma.match.findFirst({ where: { guildId, status: { in: ['OPEN', 'IN_PROGRESS', 'PENDING_CONFIRMATION', 'DISPUTED', 'UNDER_REVIEW'] }, OR: [{ playerADiscordId: opponentDiscordId }, { playerBDiscordId: opponentDiscordId }] } }),
+            healIfZombie(challengerDiscordId),
+            healIfZombie(opponentDiscordId),
             matchStore.findActivePairLock(guildId, challengerDiscordId, opponentDiscordId, now),
             matchStore.listEnabledAbilities(guildId),
             eloService.getPriorMatches24h(guildId, challengerDiscordId, opponentDiscordId, now),
@@ -818,8 +860,14 @@ async function bootstrap(): Promise<void> {
         }
         if (banA) throw new AuthorizationError('You currently have an active queue ban.', 'QUEUE_BANNED');
         if (banB) throw new AuthorizationError('Your opponent currently has an active queue ban.', 'QUEUE_BANNED');
-        if (matchA) throw new ConflictError(`You already have an active match (\`${matchA.matchCode}\`).`, 'ALREADY_IN_MATCH');
-        if (matchB) throw new ConflictError(`Your opponent already has an active match (\`${matchB.matchCode}\`).`, 'ALREADY_IN_MATCH');
+        if (matchA) {
+          const ref = matchA.threadId ? `<#${matchA.threadId}>` : `\`${matchA.matchCode}\``;
+          throw new ConflictError(`You already have an active match (${ref}).`, 'ALREADY_IN_MATCH');
+        }
+        if (matchB) {
+          const ref = matchB.threadId ? `<#${matchB.threadId}>` : `\`${matchB.matchCode}\``;
+          throw new ConflictError(`Your opponent already has an active match (${ref}).`, 'ALREADY_IN_MATCH');
+        }
         if (pairLock) throw new AuthorizationError('You and this opponent have an active pair lock.', 'PAIR_LOCKED');
         if (priorMatches24h >= 4) throw new AuthorizationError('You have already played this opponent 4 times in the last 24h.', 'DAILY_OPPONENT_LIMIT_REACHED');
 
@@ -1055,9 +1103,11 @@ async function bootstrap(): Promise<void> {
             ticketService,
             logger,
             onTicketClosed: async (closed, closerDiscordId) => {
-              if (!discordClient) return;
+              if (!discordClient) {
+                return { posted: false, messageId: null, channelId: null };
+              }
               const cfg = await guildConfigService.ensureGuildConfig(closed.guildId);
-              await ticketLogService.postTranscriptToTicketLogs({
+              return ticketLogService.postTranscriptToTicketLogs({
                 client: discordClient,
                 guildId: closed.guildId,
                 ticketLogsChannelId: cfg.ticketLogsChannelId,
@@ -1067,6 +1117,90 @@ async function bootstrap(): Promise<void> {
                 closerDiscordId,
                 verdict: closed.resolutionSummary ?? 'Closed via ticket button',
                 channelIds: closed.threadId ? [closed.threadId] : [],
+              });
+            },
+            onTicketReopened: (reopened) => {
+              if (reopened.threadId) {
+                ticketLogService.trackChannel(reopened.threadId, {
+                  guildId: reopened.guildId,
+                  ticketId: reopened.id,
+                  matchId: reopened.matchId,
+                });
+              }
+            },
+            onTicketDeleted: (ticket) => {
+              if (ticket.threadId) {
+                ticketLogService.untrackChannel(ticket.threadId);
+              }
+            },
+            getTicketLogsChannelId: async (guildId) => {
+              const cfg = await guildConfigService.ensureGuildConfig(guildId);
+              return cfg.ticketLogsChannelId;
+            },
+            isStaffMember: async (guildId, discordId, roleIds) => {
+              const cfg = await guildConfigService.ensureGuildConfig(guildId);
+              const lvl = rbacService.resolveRoleLevel(
+                {
+                  founderIds:
+                    cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+                  moderatorRoleIds: cfg.moderatorRoleIds,
+                },
+                { discordId, roleIds },
+              );
+              return lvl === 'FOUNDER' || lvl === 'MODERATOR';
+            },
+            onDisputeCloseRequested: async ({ interaction: btnInt, match }) => {
+              const cfg = await guildConfigService.ensureGuildConfig(match.guildId);
+              const memberRoles = btnInt.member?.roles;
+              const rIds = Array.isArray(memberRoles)
+                ? memberRoles
+                : memberRoles
+                  ? Array.from(memberRoles.cache.keys())
+                  : [];
+              const lvl = await rbacService.assertAccessLevel(
+                {
+                  guildId: match.guildId,
+                  founderIds:
+                    cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+                  moderatorRoleIds: cfg.moderatorRoleIds,
+                  modMaxPenaltiesPerHour: cfg.modMaxPenaltiesPerHour,
+                },
+                { discordId: btnInt.user.id, roleIds: rIds },
+                'MODERATOR',
+                'ticket1v1close',
+              );
+              const isParticipant =
+                match.playerADiscordId === btnInt.user.id ||
+                match.playerBDiscordId === btnInt.user.id;
+              if (isParticipant && lvl !== 'FOUNDER') {
+                throw new AuthorizationError(
+                  'Conflict of Interest: you cannot resolve a match you participated in (Founder required).',
+                  'COI_SELF_MATCH',
+                );
+              }
+              const ids = [match.playerADiscordId, match.playerBDiscordId].filter(
+                (x): x is string => Boolean(x),
+              );
+              const profiles = await prisma.playerProfile.findMany({
+                where: { guildId: match.guildId, discordId: { in: ids } },
+                select: { discordId: true, robloxUsername: true },
+              });
+              const pMap = new Map(profiles.map((p) => [p.discordId, p.robloxUsername]));
+              const labelA =
+                pMap.get(match.playerADiscordId) ??
+                `PlayerA_${match.playerADiscordId.slice(-4)}`;
+              const labelB = match.playerBDiscordId
+                ? pMap.get(match.playerBDiscordId) ??
+                  `PlayerB_${match.playerBDiscordId.slice(-4)}`
+                : 'Player B';
+              await btnInt.reply({
+                content: `⚖️ **Resolve Disputed Match \`${match.matchCode}\`** — Who won?`,
+                components: buildTicket1v1CloseButtons({
+                  matchCode: match.matchCode,
+                  playerALabel: labelA,
+                  playerBLabel: labelB,
+                }),
+                flags: 64,
               });
             },
           });
@@ -1173,6 +1307,72 @@ async function bootstrap(): Promise<void> {
   });
 
   bindTicketMessageLogListeners(discordClient, ticketLogService, logger);
+
+  // Auto-heal when a tracked match thread or ticket thread is manually deleted
+  const handleDeletedChannelOrThread = async (channelId: string, guildId: string | null) => {
+    try {
+      const orphanedMatch = await prisma.match.findFirst({
+        where: {
+          threadId: channelId,
+          status: { in: ['OPEN', 'IN_PROGRESS', 'PENDING_CONFIRMATION'] },
+        },
+      });
+      if (orphanedMatch) {
+        await prisma.match.update({
+          where: { id: orphanedMatch.id },
+          data: { status: 'CANCELLED', completedAt: new Date() },
+        });
+        ticketLogService.untrackChannel(channelId);
+        logger.warn(
+          { guildId: orphanedMatch.guildId, matchCode: orphanedMatch.matchCode, channelId },
+          'Auto-cancelled orphaned match after thread/channel deletion',
+        );
+      }
+
+      const orphanedTicket = await prisma.ticket.findFirst({
+        where: {
+          threadId: channelId,
+          status: { in: ['OPEN', 'CLAIMED'] },
+        },
+      });
+      if (orphanedTicket && discordClient) {
+        await prisma.ticket.update({
+          where: { id: orphanedTicket.id },
+          data: {
+            status: 'CLOSED',
+            resolutionSummary: 'Auto-closed because Discord thread/channel was deleted',
+            resolvedAt: new Date(),
+          },
+        });
+        const cfg = await guildConfigService.findByGuildId(orphanedTicket.guildId);
+        await ticketLogService
+          .postTranscriptToTicketLogs({
+            client: discordClient,
+            guildId: orphanedTicket.guildId,
+            ticketLogsChannelId: cfg?.ticketLogsChannelId ?? null,
+            code: orphanedTicket.ticketCode,
+            category: orphanedTicket.category,
+            openerDiscordId: orphanedTicket.openerDiscordId,
+            closerDiscordId: discordClient.user?.id ?? 'system',
+            verdict: 'Thread/channel deleted externally (auto-closed)',
+            channelIds: [channelId],
+          })
+          .catch(() => undefined);
+      }
+      if (guildId) {
+        ticketLogService.untrackChannel(channelId);
+      }
+    } catch (err) {
+      logger.warn({ err, channelId }, 'Failed auto-cleanup on deleted thread/channel');
+    }
+  };
+  discordClient.on('threadDelete', (thread) => {
+    void handleDeletedChannelOrThread(thread.id, thread.guildId);
+  });
+  discordClient.on('channelDelete', (channel) => {
+    const gId = 'guildId' in channel ? channel.guildId : null;
+    void handleDeletedChannelOrThread(channel.id, gId);
+  });
   void ticketLogService
     .hydrate()
     .then((count) => logger.info({ count }, 'Hydrated tracked ticket/match channels'))
