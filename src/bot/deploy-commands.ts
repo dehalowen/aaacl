@@ -8,6 +8,7 @@ import { CommandRegistry } from './commands/registry.js';
 import { createPingCommand } from './commands/builtins/ping.command.js';
 import { createHelpCommand } from './commands/builtins/help.command.js';
 import { createStaffHealthCommand } from './commands/builtins/staff-health.command.js';
+import { createLaunchCheckCommand } from './commands/builtins/launch-check.command.js';
 import { createVerificationCommands } from './commands/verification/verification.commands.js';
 import { createEloCommands } from './commands/elo/elo.commands.js';
 import { createMatchCommands } from './commands/matches/match.commands.js';
@@ -129,6 +130,21 @@ async function runCli(): Promise<void> {
       rbacService: {} as never,
       auditService: {} as never,
       loadPolicy: async () => ({} as never),
+    }),
+    createLaunchCheckCommand({
+      getClient: () => null,
+      loadGuildData: async () => ({
+        config: {} as never,
+        ranks: [],
+        stuckMatchesCount: 0,
+        disputedMatchesCount: 0,
+        openTicketsCount: 0,
+      }),
+      getPortalStatus: () => ({
+        verifyMode: 'oauth',
+        oauthConfigured: true,
+        publicBaseUrl: 'https://aacl-bot.onrender.com',
+      }),
     }),
     createDirectDuelCommand({
       matchmakingService: {} as MatchmakingService,

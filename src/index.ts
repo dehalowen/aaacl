@@ -77,6 +77,7 @@ import { HybridCommandRouter } from './bot/commands/router.js';
 import { createPingCommand } from './bot/commands/builtins/ping.command.js';
 import { createHelpCommand } from './bot/commands/builtins/help.command.js';
 import { createStaffHealthCommand } from './bot/commands/builtins/staff-health.command.js';
+import { createLaunchCheckCommand } from './bot/commands/builtins/launch-check.command.js';
 import { createVerificationCommands } from './bot/commands/verification/verification.commands.js';
 import {
   createEloCommands,
@@ -853,6 +854,33 @@ async function bootstrap(): Promise<void> {
     createTicketPanelCommand({
       getClient: () => discordClient,
       logger,
+    }),
+    createLaunchCheckCommand({
+      getClient: () => discordClient,
+      loadGuildData: async (guildId) => {
+        const [config, ranks, stuckMatchesCount, disputedMatchesCount, openTicketsCount] =
+          await Promise.all([
+            guildConfigService.ensureGuildConfig(guildId),
+            eloStore.getRankDefinitions(guildId),
+            prisma.match.count({
+              where: {
+                guildId,
+                status: { in: ['OPEN', 'IN_PROGRESS'] },
+                threadId: null,
+              },
+            }),
+            prisma.match.count({ where: { guildId, status: 'DISPUTED' } }),
+            prisma.ticket.count({
+              where: { guildId, status: { in: ['OPEN', 'CLAIMED'] } },
+            }),
+          ]);
+        return { config, ranks, stuckMatchesCount, disputedMatchesCount, openTicketsCount };
+      },
+      getPortalStatus: () => ({
+        verifyMode: verificationService.getVerifyMode(),
+        oauthConfigured: verificationService.isOAuthConfigured(),
+        publicBaseUrl: env.PUBLIC_BASE_URL,
+      }),
     }),
     createQuarantineSyncCommand({
       getClient: () => discordClient,

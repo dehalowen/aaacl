@@ -23,12 +23,14 @@ export interface StaffSetupChannelSpec {
     | 'verificationChannelId'
     | 'rulesChannelId'
     | 'searchChannelId'
+    | 'duelChannelId'
     | 'resultsChannelId'
-  | 'clipsChannelId'
+    | 'clipsChannelId'
     | 'streaksChannelId'
     | 'leaderboardChannelId'
     | 'botCommandsChannelId'
     | 'ticketsChannelId'
+    | 'ticketLogsChannelId'
     | 'honeypotChannelId'
     | 'staffAlertsChannelId'
     | 'staffAuditLogChannelId'
@@ -85,12 +87,28 @@ export const AACL_CHANNEL_SPECS: readonly StaffSetupChannelSpec[] = [
     topic: 'challenge players with /1v1 @player (verified players only)',
   },
   {
+    key: 'duelChannelId',
+    name: '⚔️・player-search',
+    slug: 'player-search',
+    category: '⚔️ COMPETITIVE 1V1',
+    visibility: 'VERIFIED_ONLY',
+    topic: 'challenge players directly with /1v1 @player',
+  },
+  {
     key: 'resultsChannelId',
     name: '📊・match-results',
     slug: 'match-results',
     category: '⚔️ COMPETITIVE 1V1',
     visibility: 'VERIFIED_ONLY',
     topic: 'submit and confirm 3-round results with /1vs1-results',
+  },
+  {
+    key: 'clipsChannelId',
+    name: '🎬・1v1-clips',
+    slug: '1v1-clips',
+    category: '⚔️ COMPETITIVE 1V1',
+    visibility: 'VERIFIED_ONLY',
+    topic: 'archived 1v1 proof clips and moderator review cards',
   },
   {
     key: 'streaksChannelId',
@@ -123,6 +141,14 @@ export const AACL_CHANNEL_SPECS: readonly StaffSetupChannelSpec[] = [
     category: '💬 COMMUNITY & SUPPORT',
     visibility: 'PUBLIC',
     topic: 'open dispute or clan-jumping tickets with /ticket-create',
+  },
+  {
+    key: 'ticketLogsChannelId',
+    name: '📜・ticket-logs',
+    slug: 'ticket-logs',
+    category: '🛡️ STAFF HQ',
+    visibility: 'LOCKED_STAFF',
+    topic: 'archived ticket HTML transcripts',
   },
   {
     key: 'staffAlertsChannelId',
@@ -396,6 +422,36 @@ export class AdminService {
       }
     }
 
+    // Bind @MAX prestige role (2200+ ELO) if already present in server
+    if (config.maxRoleId) {
+      items.push({
+        kind: 'SYSTEM_ROLE',
+        name: 'MAX',
+        action: 'ALREADY_BOUND',
+        id: config.maxRoleId,
+      });
+    } else {
+      const existingMax = await this.provisioning.findRoleByName(params.guildId, 'MAX');
+      if (existingMax) {
+        if (dryRun) {
+          items.push({
+            kind: 'SYSTEM_ROLE',
+            name: 'MAX',
+            action: 'WOULD_BIND',
+            id: existingMax.id,
+          });
+        } else {
+          configPatch.maxRoleId = existingMax.id;
+          items.push({
+            kind: 'SYSTEM_ROLE',
+            name: 'MAX',
+            action: 'BOUND',
+            id: existingMax.id,
+          });
+        }
+      }
+    }
+
     if (!dryRun && Object.keys(configPatch).length > 0) {
       await this.store.updateGuildConfig(params.guildId, configPatch);
     }
@@ -546,17 +602,22 @@ export class AdminService {
     const stringFieldSet = new Set<string>([
       'commandPrefix',
       'verifiedRoleId',
+      'maxRoleId',
       'lockedRoleId',
       'quarantineRoleId',
+      'quarantinedRoleId',
       'welcomeChannelId',
       'verificationChannelId',
       'rulesChannelId',
       'searchChannelId',
+      'duelChannelId',
       'resultsChannelId',
+      'clipsChannelId',
       'streaksChannelId',
       'leaderboardChannelId',
       'botCommandsChannelId',
       'ticketsChannelId',
+      'ticketLogsChannelId',
       'honeypotChannelId',
       'staffAlertsChannelId',
       'staffAuditLogChannelId',
@@ -635,10 +696,13 @@ export class AdminService {
     updates: {
       // Channels
       searchChannelId?: string;
+      duelChannelId?: string;
       resultsChannelId?: string;
       clipsChannelId?: string;
       streaksChannelId?: string;
       ticketsChannelId?: string;
+      ticketLogsChannelId?: string;
+      rulesChannelId?: string;
       staffAlertsChannelId?: string;
       staffAuditLogChannelId?: string;
       staffSecurityAlertsChannelId?: string;
@@ -744,10 +808,13 @@ export class AdminService {
 
     // Channels
     checkChannel(u.searchChannelId, 'search', (id) => (patch.searchChannelId = id));
+    checkChannel(u.duelChannelId, 'duel', (id) => (patch.duelChannelId = id));
     checkChannel(u.resultsChannelId, 'results', (id) => (patch.resultsChannelId = id));
     checkChannel(u.clipsChannelId, '1v1 clips', (id) => (patch.clipsChannelId = id));
     checkChannel(u.streaksChannelId, 'streaks', (id) => (patch.streaksChannelId = id));
     checkChannel(u.ticketsChannelId, 'tickets', (id) => (patch.ticketsChannelId = id));
+    checkChannel(u.ticketLogsChannelId, 'ticket logs', (id) => (patch.ticketLogsChannelId = id));
+    checkChannel(u.rulesChannelId, 'rules', (id) => (patch.rulesChannelId = id));
     checkChannel(u.staffAlertsChannelId, 'alerts', (id) => (patch.staffAlertsChannelId = id));
     checkChannel(u.staffAuditLogChannelId, 'audit log', (id) => (patch.staffAuditLogChannelId = id));
     checkChannel(u.staffSecurityAlertsChannelId, 'security alerts', (id) => (patch.staffSecurityAlertsChannelId = id));
