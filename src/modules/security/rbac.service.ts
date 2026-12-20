@@ -149,7 +149,7 @@ export class RbacService {
         metadata: { deniedCode: 'INSUFFICIENT_STAFF_PERMISSIONS' },
       });
       throw new AuthorizationError(
-        'Only AACL Staff can execute sanctions.',
+        'Only AAL Staff can execute sanctions.',
         'INSUFFICIENT_STAFF_PERMISSIONS',
       );
     }

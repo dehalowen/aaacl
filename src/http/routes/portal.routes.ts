@@ -1,4 +1,5 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
+import path from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PortalDataProvider } from '../portal/portal.data.js';
 import { resolveCustomAalLogoPath } from '../portal/aal-brand.js';
@@ -80,6 +81,20 @@ export function registerPortalRoutes(
       .header('Content-Type', contentType)
       .header('Cache-Control', 'public, max-age=3600')
       .send(createReadStream(logoPath));
+  });
+
+  // Public Open Graph / Twitter launch banner (public/og-banner.jpg)
+  app.get('/assets/og-banner.jpg', async (_request, reply) => {
+    const bannerPath = path.resolve(process.cwd(), 'public', 'og-banner.jpg');
+    if (!existsSync(bannerPath)) {
+      return reply.status(404).send('OG banner not found');
+    }
+    return reply
+      .status(200)
+      .header('Content-Type', 'image/jpeg')
+      .header('Cache-Control', 'public, max-age=86400')
+      .header('X-Content-Type-Options', 'nosniff')
+      .send(createReadStream(bannerPath));
   });
 
   // Entry Link for Roblox Creator Hub & public landing page

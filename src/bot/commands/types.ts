@@ -62,6 +62,7 @@ export type ParsedCommandArgs = Record<string, string | number | boolean | undef
 export interface CommandContext {
   source: 'slash' | 'prefix';
   guildId: string;
+  guildOwnerId?: string;
   channelId: string;
   actorDiscordId: string;
   actorRoleIds: readonly string[];

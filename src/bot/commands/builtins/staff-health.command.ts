@@ -19,7 +19,7 @@ export function createStaffHealthCommand(
       const memMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
 
       const embed = new EmbedBuilder()
-        .setTitle('🛡️ AACL System Health (Founder Diagnostics)')
+        .setTitle('🛡️ AAL System Health (Founder Diagnostics)')
         .setColor(dbStatus === 'ok' ? 0x2ecc71 : 0xe74c3c)
         .addFields(
           { name: 'Database', value: `\`${dbStatus}\``, inline: true },

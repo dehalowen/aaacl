@@ -7,7 +7,11 @@
  */
 
 const SHARED_FRAGMENT_BODY = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
+#else
+precision mediump float;
+#endif
 
 uniform vec2 uResolution;
 uniform float uTime;
@@ -512,7 +516,22 @@ export function buildAalSpace3DScript(): string {
         resizeCanvas();
         render2DFallback((performance.now()-startTime)*0.001);
       }else{
-        window.location.reload();
+        if(!gl&&canvas.parentNode){
+          var fresh=canvas.cloneNode(false);
+          canvas.removeEventListener('webglcontextlost',onContextLost);
+          canvas.parentNode.replaceChild(fresh,canvas);
+          canvas=fresh;
+          canvas.addEventListener('webglcontextlost',onContextLost,false);
+        }
+        if(initWebGL()){
+          resizeCanvas();
+          if(reduced){drawGL(0.0);}
+          else if(!paused&&!disposed&&!rafId){lastFrame=performance.now();rafId=requestAnimationFrame(tick);}
+        }else{
+          using2D=true;
+          resizeCanvas();
+          render2DFallback((performance.now()-startTime)*0.001);
+        }
       }
     });
   }

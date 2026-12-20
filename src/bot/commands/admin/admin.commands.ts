@@ -101,13 +101,13 @@ export function createPhase6Commands(
               : '`unset`';
 
           const embed = new EmbedBuilder()
-            .setTitle('aacl server config')
+            .setTitle('AAL Server Config')
             .setColor(0x3498db)
             .addFields(
               {
                 name: 'Channels',
                 value: [
-                  `search: ${ch(c.searchChannelId)} | results: ${ch(c.resultsChannelId)}`,
+                  `search: ${ch(c.searchChannelId)} | results: ${ch(c.resultsChannelId)} | clips: ${ch(c.clipsChannelId)}`,
                   `streaks: ${ch(c.streaksChannelId)} | tickets: ${ch(c.ticketsChannelId)}`,
                   `welcome: ${ch(c.welcomeChannelId)} | verification: ${ch(c.verificationChannelId)}`,
                   `honeypot: ${ch(c.honeypotChannelId)}`,
@@ -160,6 +160,7 @@ export function createPhase6Commands(
         options: [
           { name: 'search', description: '1v1 search channel', type: 'channel', required: false },
           { name: 'results', description: 'match results channel', type: 'channel', required: false },
+          { name: 'clips', description: '1v1 proof clips archive channel', type: 'channel', required: false },
           { name: 'streaks', description: 'win streaks channel', type: 'channel', required: false },
           { name: 'tickets', description: 'tickets channel', type: 'channel', required: false },
           { name: 'alerts', description: 'staff alerts channel', type: 'channel', required: false },
@@ -179,6 +180,7 @@ export function createPhase6Commands(
             updates: {
               searchChannelId: pick('search'),
               resultsChannelId: pick('results'),
+              clipsChannelId: pick('clips'),
               streaksChannelId: pick('streaks'),
               ticketsChannelId: pick('tickets'),
               staffAlertsChannelId: pick('alerts'),
@@ -260,6 +262,7 @@ export function createPhase6Commands(
           { name: 'min_match_seconds', description: 'min match duration before speed flag', type: 'integer', required: false },
           { name: 'random_audit_percent', description: 'random video audit chance (0-100)', type: 'integer', required: false },
           { name: 'require_video_every_match', description: 'require clip link on every match', type: 'boolean', required: false },
+          { name: 'require_mod_clip_approval', description: 'hold ELO until mod approves clip in #1v1-clips', type: 'boolean', required: false },
           { name: 'small_pool_threshold', description: 'active player count for small-pool exemption', type: 'integer', required: false },
           { name: 'auto_pair_lock', description: 'auto 7d pair lock on daily farming', type: 'boolean', required: false },
           { name: 'draw_resets_streak', description: 'whether a 1.5-1.5 draw resets win streaks', type: 'boolean', required: false },
@@ -283,6 +286,7 @@ export function createPhase6Commands(
               minMatchDurationSeconds: intArg('min_match_seconds'),
               randomAuditPercent: intArg('random_audit_percent'),
               requireVideoOnEveryMatch: boolArg('require_video_every_match'),
+              requireModClipApproval: boolArg('require_mod_clip_approval'),
               smallPoolActiveThreshold: intArg('small_pool_threshold'),
               autoApplyPairLock: boolArg('auto_pair_lock'),
               drawResetsStreak: boolArg('draw_resets_streak'),
@@ -340,7 +344,7 @@ export function createPhase6Commands(
 
   const rankConfigCommand: HybridCommandDefinition = {
     name: 'rank-config',
-    description: 'view, edit, or sync the 10 aacl competitive ranks',
+    description: 'view, edit, or sync the 10 AAL competitive ranks',
     accessLevel: 'FOUNDER',
     sensitiveStaffOnly: true,
     subcommands: [
@@ -766,7 +770,7 @@ export function createPhase6Commands(
           : `${c.leaverQueueBanMinutes}m`;
 
       const embed = new EmbedBuilder()
-        .setTitle('aacl 1v1 rules & quick guide')
+        .setTitle('AAL 1v1 Rules & Quick Guide')
         .setColor(0x3498db)
         .addFields(
           {

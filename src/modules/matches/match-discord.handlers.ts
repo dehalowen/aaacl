@@ -21,12 +21,18 @@ import { DomainError } from '../../shared/errors.js';
 import {
   MATCH_CLIP_MODAL_OPEN_PREFIX,
   MATCH_CLIP_MODAL_SUBMIT_PREFIX,
+  MATCH_CLIP_REJECT_ABORT_PREFIX,
+  MATCH_CLIP_REJECT_CONFIRM_PREFIX,
+  MATCH_CLIP_REJECT_PREFIX,
   MATCH_CLIP_URL_INPUT_ID,
+  MATCH_CLIP_VERIFY_PREFIX,
   MATCH_CONFIRM_BUTTON_PREFIX,
   MATCH_DC_BUTTON_PREFIX,
   MATCH_JOIN_BUTTON_PREFIX,
   MATCH_LEAVE_BUTTON_PREFIX,
   MATCH_LEAVE_CONFIRM_PREFIX,
+  MATCH_MOD_CANCEL_ABORT_PREFIX,
+  MATCH_MOD_CANCEL_CONFIRM_PREFIX,
   MATCH_MOD_CLOSE_PREFIX,
   MATCH_MUTUAL_CANCEL_BUTTON_PREFIX,
   MATCH_REPORT_BUTTON_PREFIX,
@@ -37,6 +43,8 @@ import {
   MATCH_THREAD_DELETE_CANCEL_PREFIX,
   MATCH_THREAD_DELETE_CONFIRM_PREFIX,
   MATCH_THREAD_DELETE_PREFIX,
+  buildClipArchiveButtons,
+  buildClipArchiveEmbed,
   buildMatchBriefingEmbed,
   buildMatchDeleteThreadRow,
   buildMatchResultButtons,
@@ -193,6 +201,79 @@ export async function disableRoundTrackerMessageSafe(params: {
   }
 }
 
+async function resolveClipsChannel(
+  client: Client,
+  guildId: string,
+  configuredChannelId?: string | null,
+): Promise<TextChannel | null> {
+  if (!client.isReady()) return null;
+  if (configuredChannelId) {
+    const ch = await client.channels.fetch(configuredChannelId).catch(() => null);
+    if (ch && ch.isTextBased() && 'send' in ch) return ch as TextChannel;
+  }
+  const guild = await client.guilds.fetch(guildId).catch(() => null);
+  if (!guild) return null;
+  const channels = await guild.channels.fetch().catch(() => null);
+  if (!channels) return null;
+  const found = Array.from(channels.values()).find(
+    (c) =>
+      c !== null &&
+      c.type === ChannelType.GuildText &&
+      c.name.toLowerCase().includes('clips'),
+  );
+  return (found as TextChannel | undefined) ?? null;
+}
+
+export async function postClipArchiveCardSafe(params: {
+  client: Client;
+  guildId: string;
+  configuredClipsChannelId?: string | null;
+  match: Match;
+  playerALabel: string;
+  playerBLabel: string;
+  deltaA?: number | null;
+  deltaB?: number | null;
+  publicBaseUrl?: string;
+  logger: Logger;
+  reviewStatus?: 'PENDING_MOD' | 'VERIFIED' | 'REJECTED';
+}): Promise<string | null> {
+  try {
+    if (!params.match.playerAVideoUrl && !params.match.playerBVideoUrl) {
+      return null;
+    }
+    const ch = await resolveClipsChannel(
+      params.client,
+      params.guildId,
+      params.configuredClipsChannelId,
+    );
+    if (!ch) return null;
+    const sent = await ch.send({
+      embeds: [
+        buildClipArchiveEmbed({
+          match: params.match,
+          playerALabel: params.playerALabel,
+          playerBLabel: params.playerBLabel,
+          deltaA: params.deltaA,
+          deltaB: params.deltaB,
+          publicBaseUrl: params.publicBaseUrl,
+          reviewStatus: params.reviewStatus ?? 'PENDING_MOD',
+        }),
+      ],
+      components: buildClipArchiveButtons(
+        params.match.matchCode,
+        params.reviewStatus === 'VERIFIED' || params.reviewStatus === 'REJECTED',
+      ),
+    });
+    return sent.id;
+  } catch (err) {
+    params.logger.warn(
+      { err, matchCode: params.match.matchCode, guildId: params.guildId },
+      'Failed to post clip archive card to #1v1-clips',
+    );
+    return null;
+  }
+}
+
 export async function handleMatchButtonInteraction(params: {
   interaction: ButtonInteraction;
   client: Client;
@@ -209,6 +290,26 @@ export async function handleMatchButtonInteraction(params: {
     interaction: ButtonInteraction;
     match: Match;
   }) => Promise<void>;
+  onModCancelRequested?: (params: {
+    interaction: ButtonInteraction;
+    match: Match;
+  }) => Promise<boolean>;
+  onModCancelConfirmed?: (params: {
+    interaction: ButtonInteraction;
+    match: Match;
+  }) => Promise<void>;
+  onModVerifyClip?: (params: {
+    interaction: ButtonInteraction;
+    match: Match;
+  }) => Promise<{ allowed: boolean; reason?: string; statusText?: string }>;
+  onModRejectClipCheck?: (params: {
+    interaction: ButtonInteraction;
+    match: Match;
+  }) => Promise<{ allowed: boolean; reason?: string }>;
+  onModRejectClipConfirmed?: (params: {
+    interaction: ButtonInteraction;
+    match: Match;
+  }) => Promise<{ ok: boolean; message: string }>;
   onDeleteThreadRequested?: (params: {
     interaction: ButtonInteraction;
     match: Match;
@@ -227,6 +328,11 @@ export async function handleMatchButtonInteraction(params: {
     publicBaseUrl,
     onMatchReported,
     onModCloseRequested,
+    onModCancelRequested,
+    onModCancelConfirmed,
+    onModVerifyClip,
+    onModRejectClipCheck,
+    onModRejectClipConfirmed,
     onDeleteThreadRequested,
     onDeleteThreadConfirmed,
   } = params;
@@ -240,10 +346,16 @@ export async function handleMatchButtonInteraction(params: {
     customId.startsWith(MATCH_REPORT_BUTTON_PREFIX) ||
     customId.startsWith(MATCH_DC_BUTTON_PREFIX) ||
     customId.startsWith(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX) ||
+    customId.startsWith(MATCH_MOD_CANCEL_CONFIRM_PREFIX) ||
+    customId.startsWith(MATCH_MOD_CANCEL_ABORT_PREFIX) ||
     customId.startsWith(MATCH_MOD_CLOSE_PREFIX) ||
     customId.startsWith(MATCH_THREAD_DELETE_PREFIX) ||
     customId.startsWith(MATCH_THREAD_DELETE_CONFIRM_PREFIX) ||
     customId.startsWith(MATCH_THREAD_DELETE_CANCEL_PREFIX) ||
+    customId.startsWith(MATCH_CLIP_VERIFY_PREFIX) ||
+    customId.startsWith(MATCH_CLIP_REJECT_PREFIX) ||
+    customId.startsWith(MATCH_CLIP_REJECT_CONFIRM_PREFIX) ||
+    customId.startsWith(MATCH_CLIP_REJECT_ABORT_PREFIX) ||
     customId.startsWith(MATCH_ROUND_WIN_A_PREFIX) ||
     customId.startsWith(MATCH_ROUND_WIN_B_PREFIX) ||
     customId.startsWith(MATCH_ROUND_DRAW_PREFIX) ||
@@ -453,6 +565,21 @@ export async function handleMatchButtonInteraction(params: {
         roundTrackerMessageId: confirmed.match.roundTrackerMessageId,
         statusNote: `✅ match \`${matchCode}\` confirmed & finalized`,
       });
+      const policy = await loadGuildPolicy(interaction.guildId);
+      await postClipArchiveCardSafe({
+        client,
+        guildId: interaction.guildId,
+        configuredClipsChannelId: policy.clipsChannelId,
+        match: confirmed.match,
+        playerALabel: confirmed.playerA.profile.robloxUsername ?? confirmed.match.playerADiscordId,
+        playerBLabel: confirmed.playerB.profile.robloxUsername ?? confirmed.match.playerBDiscordId ?? 'TBD',
+        deltaA: confirmed.eloOutcome.deltaA,
+        deltaB: confirmed.eloOutcome.deltaB,
+        publicBaseUrl,
+        logger,
+        reviewStatus: 'PENDING_MOD',
+      });
+
       if (confirmed.match.threadId) {
         await archiveMatchThreadSafe(client, confirmed.match.threadId, logger);
       }
@@ -727,9 +854,187 @@ export async function handleMatchButtonInteraction(params: {
       return true;
     }
 
-    if (customId.startsWith(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX)) {
+    if (customId.startsWith(MATCH_MOD_CANCEL_ABORT_PREFIX)) {
+      await interaction.update({ content: 'Moderator force-cancel aborted.', components: [] });
+      return true;
+    }
+
+    if (customId.startsWith(MATCH_MOD_CANCEL_CONFIRM_PREFIX)) {
       await interaction.deferUpdate();
+      const raw = customId.slice(MATCH_MOD_CANCEL_CONFIRM_PREFIX.length);
+      const [matchCode = '', expRaw = '0'] = raw.split(':');
+      const exp = Number(expRaw);
+      if (!matchCode || !Number.isFinite(exp) || Date.now() > exp) {
+        await interaction.editReply({
+          content: 'Confirmation expired. Click **Cancel Match** again.',
+          components: [],
+        });
+        return true;
+      }
+      const match = await matchmakingService.findMatchByCode(interaction.guildId, matchCode);
+      if (!match) {
+        await interaction.editReply({ content: `Match \`${matchCode}\` not found.`, components: [] });
+        return true;
+      }
+      if (onModCancelConfirmed) {
+        await onModCancelConfirmed({ interaction, match });
+      }
+      await disableRoundTrackerMessageSafe({
+        client,
+        threadId: match.threadId,
+        roundTrackerMessageId: match.roundTrackerMessageId,
+        statusNote: `Match cancelled by moderator <@${interaction.user.id}> (0 ELO change).`,
+        embedTitle: `1v1 match cancelled by mod (${matchCode})`,
+        embedColor: 0x64748b,
+      });
+      await interaction.editReply({
+        content: `⚖️ Match \`${matchCode}\` force-cancelled by moderator (0 ELO change).`,
+        components: [],
+      });
+      return true;
+    }
+
+    if (customId.startsWith(MATCH_CLIP_VERIFY_PREFIX)) {
+      await interaction.deferUpdate();
+      const matchCode = customId.slice(MATCH_CLIP_VERIFY_PREFIX.length);
+      const match = await matchmakingService.findMatchByCode(interaction.guildId, matchCode);
+      if (!match) {
+        await interaction.followUp({ content: `Match \`${matchCode}\` not found.`, flags: MessageFlags.Ephemeral });
+        return true;
+      }
+      if (onModVerifyClip) {
+        const res = await onModVerifyClip({ interaction, match });
+        if (!res.allowed) {
+          await interaction.followUp({
+            content: res.reason ?? 'Only Moderators can verify clips.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return true;
+        }
+      }
+      await interaction.editReply({
+        embeds: [
+          buildClipArchiveEmbed({
+            match,
+            playerALabel: match.playerADiscordId.slice(-4),
+            playerBLabel: match.playerBDiscordId?.slice(-4) ?? 'TBD',
+            publicBaseUrl,
+            reviewStatus: 'VERIFIED',
+            reviewedByDiscordId: interaction.user.id,
+          }),
+        ],
+        components: buildClipArchiveButtons(matchCode, true),
+      });
+      return true;
+    }
+
+    if (customId.startsWith(MATCH_CLIP_REJECT_ABORT_PREFIX)) {
+      await interaction.update({ content: 'Clip rejection aborted.', components: [] });
+      return true;
+    }
+
+    if (customId.startsWith(MATCH_CLIP_REJECT_PREFIX)) {
+      const matchCode = customId.slice(MATCH_CLIP_REJECT_PREFIX.length);
+      const match = await matchmakingService.findMatchByCode(interaction.guildId, matchCode);
+      if (!match) {
+        await interaction.reply({ content: `Match \`${matchCode}\` not found.`, flags: MessageFlags.Ephemeral });
+        return true;
+      }
+      if (onModRejectClipCheck) {
+        const check = await onModRejectClipCheck({ interaction, match });
+        if (!check.allowed) {
+          await interaction.reply({
+            content: check.reason ?? 'Only neutral Moderators can reject clips.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return true;
+        }
+      }
+      const exp = Date.now() + 10_000;
+      const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${MATCH_CLIP_REJECT_CONFIRM_PREFIX}${matchCode}:${exp}`)
+          .setLabel('Confirm Reject & Void ELO')
+          .setStyle(ButtonStyle.Danger),
+        new ButtonBuilder()
+          .setCustomId(`${MATCH_CLIP_REJECT_ABORT_PREFIX}${matchCode}`)
+          .setLabel('Cancel')
+          .setStyle(ButtonStyle.Secondary),
+      );
+      await interaction.reply({
+        content: `⚠️ Reject clip for match \`${matchCode}\` and reverse/void all ELO? Confirm within **10 seconds**.`,
+        components: [row],
+        flags: MessageFlags.Ephemeral,
+      });
+      const t = setTimeout(() => {
+        void interaction.deleteReply().catch(() =>
+          interaction.editReply({ content: 'Confirmation expired.', components: [] }).catch(() => undefined),
+        );
+      }, 10_000);
+      t.unref?.();
+      return true;
+    }
+
+    if (customId.startsWith(MATCH_CLIP_REJECT_CONFIRM_PREFIX)) {
+      await interaction.deferUpdate();
+      const raw = customId.slice(MATCH_CLIP_REJECT_CONFIRM_PREFIX.length);
+      const [matchCode = '', expRaw = '0'] = raw.split(':');
+      const exp = Number(expRaw);
+      if (!matchCode || !Number.isFinite(exp) || Date.now() > exp) {
+        await interaction.editReply({ content: 'Confirmation expired. Click **Reject Clip** again.', components: [] });
+        return true;
+      }
+      const match = await matchmakingService.findMatchByCode(interaction.guildId, matchCode);
+      if (!match) {
+        await interaction.editReply({ content: `Match \`${matchCode}\` not found.`, components: [] });
+        return true;
+      }
+      const outcome = onModRejectClipConfirmed
+        ? await onModRejectClipConfirmed({ interaction, match })
+        : { ok: false, message: 'Clip rejection handler not configured.' };
+      if (!outcome.ok) {
+        await interaction.editReply({ content: `❌ ${outcome.message}`, components: [] });
+        return true;
+      }
+      await interaction.editReply({ content: `🚫 ${outcome.message}`, components: [] });
+      return true;
+    }
+
+    if (customId.startsWith(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX)) {
       const matchCode = customId.slice(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX.length);
+      if (onModCancelRequested) {
+        const existing = await matchmakingService.findMatchByCode(interaction.guildId, matchCode);
+        if (existing) {
+          const isModOverride = await onModCancelRequested({ interaction, match: existing });
+          if (isModOverride) {
+            const exp = Date.now() + 10_000;
+            const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+              new ButtonBuilder()
+                .setCustomId(`${MATCH_MOD_CANCEL_CONFIRM_PREFIX}${matchCode}:${exp}`)
+                .setLabel('Confirm Force Cancel')
+                .setStyle(ButtonStyle.Danger),
+              new ButtonBuilder()
+                .setCustomId(`${MATCH_MOD_CANCEL_ABORT_PREFIX}${matchCode}`)
+                .setLabel('Cancel')
+                .setStyle(ButtonStyle.Secondary),
+            );
+            await interaction.reply({
+              content: `⚖️ Force-cancel match \`${matchCode}\` as Moderator (0 ELO)? Confirm within **10 seconds**.`,
+              components: [row],
+              flags: MessageFlags.Ephemeral,
+            });
+            const t = setTimeout(() => {
+              void interaction.deleteReply().catch(() =>
+                interaction.editReply({ content: 'Confirmation expired.', components: [] }).catch(() => undefined),
+              );
+            }, 10_000);
+            t.unref?.();
+            return true;
+          }
+        }
+      }
+
+      await interaction.deferUpdate();
       const res = await matchmakingService.requestMutualCancel({
         guildId: interaction.guildId,
         matchCode,
@@ -923,6 +1228,20 @@ export async function handleMatchClipModalSubmit(params: {
       if (res.match.threadId) {
         await archiveMatchThreadSafe(client, res.match.threadId, logger);
       }
+
+      await postClipArchiveCardSafe({
+        client,
+        guildId: interaction.guildId,
+        configuredClipsChannelId: policy.clipsChannelId,
+        match: res.confirmed.match,
+        playerALabel: res.confirmed.playerA.profile.robloxUsername ?? res.confirmed.match.playerADiscordId,
+        playerBLabel: res.confirmed.playerB.profile.robloxUsername ?? res.confirmed.match.playerBDiscordId ?? 'TBD',
+        deltaA: res.confirmed.eloOutcome.deltaA,
+        deltaB: res.confirmed.eloOutcome.deltaB,
+        publicBaseUrl,
+        logger,
+        reviewStatus: 'PENDING_MOD',
+      });
 
       await interaction.editReply({
         content: `clip verified! elo updated and result posted to ${policy.resultsChannelId ? `<#${policy.resultsChannelId}>` : '#1v1-results'}`,

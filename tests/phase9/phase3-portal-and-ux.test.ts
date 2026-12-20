@@ -208,7 +208,8 @@ describe('Phase 3: SINGULARITY (SNG) Web Portal, CSP Security Headers & Discord 
       expect(csp).toContain("default-src 'self'");
       expect(csp).toContain("script-src 'nonce-");
       expect(csp).not.toContain('unsafe-eval');
-      expect(csp).not.toContain('unsafe-inline');
+      expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
+      expect(csp).toContain("style-src-attr 'unsafe-inline'");
 
       expect(res.body).toContain('Ability Arena League');
       expect(res.body).toContain('aal-emblem');

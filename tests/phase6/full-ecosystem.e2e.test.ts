@@ -123,6 +123,8 @@ class FullEcosystemMemoryDb
       searchPanelMessageId: null,
       duelChannelId: null,
       resultsChannelId: null,
+    clipsChannelId: null,
+    requireModClipApproval: false,
       streaksChannelId: 'chan_streaks',
       leaderboardChannelId: null,
       botCommandsChannelId: null,
@@ -347,8 +349,8 @@ class FullEcosystemMemoryDb
     };
     const profileA = apply(params.playerAMutation);
     const profileB = apply(params.playerBMutation);
-    const ledgerA: EloLedger = { id: `l_${this.seq++}`, ...params.ledgerA, createdAt: params.playerAMutation.lastMatchAt };
-    const ledgerB: EloLedger = { id: `l_${this.seq++}`, ...params.ledgerB, createdAt: params.playerBMutation.lastMatchAt };
+    const ledgerA: EloLedger = { id: `l_${this.seq++}`, ...params.ledgerA, actorRole: params.ledgerA.actorRole ?? null, createdAt: params.playerAMutation.lastMatchAt };
+    const ledgerB: EloLedger = { id: `l_${this.seq++}`, ...params.ledgerB, actorRole: params.ledgerB.actorRole ?? null, createdAt: params.playerBMutation.lastMatchAt };
     this.ledgers.push(ledgerA, ledgerB);
     return { alreadyApplied: false, profileA, profileB, ledgerA, ledgerB };
   }
@@ -456,6 +458,9 @@ class FullEcosystemMemoryDb
       requiresVideoAudit: false,
       playerAVideoUrl: null,
       playerBVideoUrl: null,
+    clipArchiveMessageId: null,
+    clipReviewStatus: null,
+    clipVerifiedByDiscordId: null,
       playerADisconnectRedos: 0,
       playerBDisconnectRedos: 0,
       cancelRequestedByA: false,
@@ -749,6 +754,7 @@ class FullEcosystemMemoryDb
         rankBefore: m.rankBeforeCode,
         rankAfter: m.rankAfterCode,
         actorDiscordId: params.actorDiscordId,
+        actorRole: null,
         note: params.reason,
         createdAt: new Date(),
       });

@@ -323,11 +323,13 @@ class InMemoryEloStore implements EloStore {
     const ledgerA: EloLedger = {
       id: `l_${this.seq++}`,
       ...params.ledgerA,
+      actorRole: params.ledgerA.actorRole ?? null,
       createdAt: params.playerAMutation.lastMatchAt,
     };
     const ledgerB: EloLedger = {
       id: `l_${this.seq++}`,
       ...params.ledgerB,
+      actorRole: params.ledgerB.actorRole ?? null,
       createdAt: params.playerBMutation.lastMatchAt,
     };
     this.ledgers.push(ledgerA, ledgerB);
@@ -532,6 +534,9 @@ class InMemoryMatchStore implements MatchStore {
       requiresVideoAudit: false,
       playerAVideoUrl: null,
       playerBVideoUrl: null,
+    clipArchiveMessageId: null,
+    clipReviewStatus: null,
+    clipVerifiedByDiscordId: null,
       playerADisconnectRedos: 0,
       playerBDisconnectRedos: 0,
       cancelRequestedByA: false,

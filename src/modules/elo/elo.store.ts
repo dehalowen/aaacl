@@ -56,6 +56,7 @@ export interface LedgerEntryWrite {
   rankBefore: string;
   rankAfter: string;
   actorDiscordId: string | null;
+  actorRole?: string | null;
   note: string | null;
 }
 
@@ -86,6 +87,10 @@ export interface EloStore {
     peakRankCode: string;
     ledger: LedgerEntryWrite;
   }): Promise<{ profile: PlayerProfile; ledger: EloLedger }>;
+  getModeratorEloTotals?(
+    guildId: string,
+    targetDiscordId: string,
+  ): Promise<{ added: number; removed: number }>;
   applyAtomicDeltaAdjustmentTx?(params: {
     guildId: string;
     discordId: string;
@@ -96,6 +101,8 @@ export interface EloStore {
     idempotencyKey: string;
     reason: EloLedgerReason;
     actorDiscordId: string;
+    actorRole?: 'OWNER' | 'FOUNDER' | 'MODERATOR' | null;
+    enforceModeratorCap?: number;
     note: string;
     isPenaltyBurn?: boolean;
   }): Promise<{ profile: PlayerProfile; ledger: EloLedger; eloBefore: number; eloAfter: number }>;
@@ -487,6 +494,28 @@ export class PrismaEloStore implements EloStore {
     });
   }
 
+  async getModeratorEloTotals(
+    guildId: string,
+    targetDiscordId: string,
+  ): Promise<{ added: number; removed: number }> {
+    const rows = await this.prisma.eloLedger.findMany({
+      where: {
+        guildId,
+        discordId: targetDiscordId,
+        reason: 'STAFF_ADJUSTMENT',
+        actorRole: 'MODERATOR',
+      },
+      select: { delta: true },
+    });
+    let added = 0;
+    let removed = 0;
+    for (const r of rows) {
+      if (r.delta > 0) added += r.delta;
+      else if (r.delta < 0) removed += Math.abs(r.delta);
+    }
+    return { added, removed };
+  }
+
   async applyAtomicDeltaAdjustmentTx(params: {
     guildId: string;
     discordId: string;
@@ -497,6 +526,8 @@ export class PrismaEloStore implements EloStore {
     idempotencyKey: string;
     reason: EloLedgerReason;
     actorDiscordId: string;
+    actorRole?: 'OWNER' | 'FOUNDER' | 'MODERATOR' | null;
+    enforceModeratorCap?: number;
     note: string;
     isPenaltyBurn?: boolean;
   }): Promise<{
@@ -521,6 +552,38 @@ export class PrismaEloStore implements EloStore {
       const lockedRows = await tx.$queryRaw<
         Array<{ elo: number; peakElo: number }>
       >`SELECT "elo", "peakElo" FROM "PlayerProfile" WHERE "guildId" = ${params.guildId} AND "discordId" = ${params.discordId} FOR UPDATE`;
+
+      // Enforce cumulative moderator ±cap inside the SAME locked transaction so concurrent requests cannot race past it
+      if (params.enforceModeratorCap && params.actorRole === 'MODERATOR') {
+        const cap = params.enforceModeratorCap;
+        const priorRows = await tx.eloLedger.findMany({
+          where: {
+            guildId: params.guildId,
+            discordId: params.discordId,
+            reason: 'STAFF_ADJUSTMENT',
+            actorRole: 'MODERATOR',
+          },
+          select: { delta: true },
+        });
+        let totalModAdded = 0;
+        let totalModRemoved = 0;
+        for (const r of priorRows) {
+          if (r.delta > 0) totalModAdded += r.delta;
+          else if (r.delta < 0) totalModRemoved += Math.abs(r.delta);
+        }
+        if (params.delta > 0 && totalModAdded + params.delta > cap) {
+          const left = Math.max(0, cap - totalModAdded);
+          throw new Error(
+            `MOD_ELO_CAP_POS:${totalModAdded}:${left}:${cap}`,
+          );
+        }
+        if (params.delta < 0 && totalModRemoved + Math.abs(params.delta) > cap) {
+          const left = Math.max(0, cap - totalModRemoved);
+          throw new Error(
+            `MOD_ELO_CAP_NEG:${totalModRemoved}:${left}:${cap}`,
+          );
+        }
+      }
 
       const eloBefore = lockedRows[0]?.elo ?? 1000;
       const prevPeakElo = lockedRows[0]?.peakElo ?? eloBefore;
@@ -562,6 +625,7 @@ export class PrismaEloStore implements EloStore {
           rankBefore: rankBefore.code,
           rankAfter: rankAfter.code,
           actorDiscordId: params.actorDiscordId,
+          actorRole: params.actorRole ?? null,
           note: params.note,
         },
       });

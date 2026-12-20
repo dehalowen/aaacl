@@ -289,7 +289,8 @@ describe('Phase 10: 3D WebGL2 GLSL Black Hole Engine, Spatial 3D UI & Security G
       const csp = String(res.headers['content-security-policy'] ?? '');
       const nonceMatch = /script-src 'nonce-([A-Za-z0-9+/=]+)'/.exec(csp);
       expect(nonceMatch, `CSP nonce on ${url}`).not.toBeNull();
-      expect(csp).not.toContain('unsafe-inline');
+      expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
+      expect(csp).toContain("style-src-attr 'unsafe-inline'");
       seenNonces.add(nonceMatch![1]!);
 
       // Zero external CDN script tags

@@ -6,7 +6,7 @@ import type {
   MatchStatus,
   PlayerProfile,
 } from '@prisma/client';
-import { ConflictError, ValidationError } from '../../shared/errors.js';
+import { AuthorizationError, ConflictError, ValidationError } from '../../shared/errors.js';
 import type { StaffAuditService } from '../security/audit.service.js';
 import type {
   ActorIdentity,
@@ -944,6 +944,7 @@ export class EloService {
   async adjustPlayerElo(params: {
     guildId: string;
     actor: ActorIdentity;
+    isGuildOwner?: boolean;
     targetDiscordId: string;
     delta: number;
     reason: string;
@@ -951,7 +952,9 @@ export class EloService {
     profile: PlayerProfile;
     ledger: EloLedger;
     rankSync: RankSyncOutcome;
+    actorRole: 'OWNER' | 'FOUNDER' | 'MODERATOR';
   }> {
+    const MOD_ELO_CAP = 100;
     if (!Number.isInteger(params.delta) || params.delta === 0) {
       throw new ValidationError('Elo adjustment delta must be a non-zero integer.');
     }
@@ -962,13 +965,63 @@ export class EloService {
     }
 
     const policy = await this.loadGuildPolicy(params.guildId);
-    await this.rbacService.assertAccessLevel(
+    const resolvedLevel = this.rbacService.resolveRoleLevel(
       policy.rbacPolicy,
       params.actor,
-      'FOUNDER',
-      'elo-adjust',
     );
+    const isOwnerOrFounder =
+      Boolean(params.isGuildOwner) || resolvedLevel === 'FOUNDER';
+    const actorRole: 'OWNER' | 'FOUNDER' | 'MODERATOR' = params.isGuildOwner
+      ? 'OWNER'
+      : resolvedLevel === 'FOUNDER'
+        ? 'FOUNDER'
+        : 'MODERATOR';
+
+    if (!isOwnerOrFounder) {
+      await this.rbacService.assertAccessLevel(
+        policy.rbacPolicy,
+        params.actor,
+        'MODERATOR',
+        'elo-adjust',
+      );
+    }
     const sanitizedReason = this.rbacService.assertMandatoryReason(params.reason);
+
+    // Moderator Conflict-of-Interest & single-command ±100 limit
+    if (actorRole === 'MODERATOR') {
+      if (params.targetDiscordId === params.actor.discordId) {
+        await this.auditService.record({
+          guildId: params.guildId,
+          actorDiscordId: params.actor.discordId,
+          actorRoleLevel: 'MODERATOR',
+          action: 'elo-adjust',
+          targetDiscordId: params.targetDiscordId,
+          reason: sanitizedReason,
+          allowed: false,
+          metadata: { requestedDelta: params.delta, actorRole, blockedReason: 'SELF_ADJUST_BLOCKED' },
+        });
+        throw new AuthorizationError(
+          'Moderators cannot adjust their own ELO.',
+          'SELF_ADJUST_BLOCKED',
+        );
+      }
+      if (Math.abs(params.delta) > MOD_ELO_CAP) {
+        await this.auditService.record({
+          guildId: params.guildId,
+          actorDiscordId: params.actor.discordId,
+          actorRoleLevel: 'MODERATOR',
+          action: 'elo-adjust',
+          targetDiscordId: params.targetDiscordId,
+          reason: sanitizedReason,
+          allowed: false,
+          metadata: { requestedDelta: params.delta, cap: MOD_ELO_CAP, actorRole, blockedReason: 'MOD_ELO_CAP_EXCEEDED' },
+        });
+        throw new AuthorizationError(
+          `Moderators cannot adjust ELO by more than ±${MOD_ELO_CAP}. Only the Server Owner or Founders can adjust larger amounts.`,
+          'MOD_ELO_CAP_EXCEEDED',
+        );
+      }
+    }
 
     let updatedProfile: PlayerProfile;
     let ledger: EloLedger;
@@ -980,18 +1033,60 @@ export class EloService {
 
     const ranks = await this.store.getRankDefinitions(params.guildId);
     if (this.store.applyAtomicDeltaAdjustmentTx) {
-      const res = await this.store.applyAtomicDeltaAdjustmentTx({
-        guildId: params.guildId,
-        discordId: params.targetDiscordId,
-        delta: params.delta,
-        minEloFloor: MIN_ELO_FLOOR,
-        ranks,
-        seasonNumber: policy.currentSeasonNumber,
-        idempotencyKey: `staff-adjust:${randomUUID()}`,
-        reason: 'STAFF_ADJUSTMENT',
-        actorDiscordId: params.actor.discordId,
-        note: sanitizedReason,
-      });
+      let res;
+      try {
+        res = await this.store.applyAtomicDeltaAdjustmentTx({
+          guildId: params.guildId,
+          discordId: params.targetDiscordId,
+          delta: params.delta,
+          minEloFloor: MIN_ELO_FLOOR,
+          ranks,
+          seasonNumber: policy.currentSeasonNumber,
+          idempotencyKey: `staff-adjust:${randomUUID()}`,
+          reason: 'STAFF_ADJUSTMENT',
+          actorDiscordId: params.actor.discordId,
+          actorRole,
+          enforceModeratorCap: actorRole === 'MODERATOR' ? MOD_ELO_CAP : undefined,
+          note: sanitizedReason,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.startsWith('MOD_ELO_CAP_POS:')) {
+          const [, used = '0', left = '0', cap = String(MOD_ELO_CAP)] = msg.split(':');
+          await this.auditService.record({
+            guildId: params.guildId,
+            actorDiscordId: params.actor.discordId,
+            actorRoleLevel: 'MODERATOR',
+            action: 'elo-adjust',
+            targetDiscordId: params.targetDiscordId,
+            reason: sanitizedReason,
+            allowed: false,
+            metadata: { requestedDelta: params.delta, used: Number(used), left: Number(left), actorRole, blockedReason: 'MOD_ELO_CAP_POS' },
+          });
+          throw new AuthorizationError(
+            `Moderator positive ELO cap reached for <@${params.targetDiscordId}> (${used}/${cap} used, ${left} left). Only the Server Owner or Founders can add more.`,
+            'MOD_ELO_CAP_POS',
+          );
+        }
+        if (msg.startsWith('MOD_ELO_CAP_NEG:')) {
+          const [, used = '0', left = '0', cap = String(MOD_ELO_CAP)] = msg.split(':');
+          await this.auditService.record({
+            guildId: params.guildId,
+            actorDiscordId: params.actor.discordId,
+            actorRoleLevel: 'MODERATOR',
+            action: 'elo-adjust',
+            targetDiscordId: params.targetDiscordId,
+            reason: sanitizedReason,
+            allowed: false,
+            metadata: { requestedDelta: params.delta, used: Number(used), left: Number(left), actorRole, blockedReason: 'MOD_ELO_CAP_NEG' },
+          });
+          throw new AuthorizationError(
+            `Moderator negative ELO cap reached for <@${params.targetDiscordId}> (${used}/${cap} removed, ${left} left). Only the Server Owner or Founders can deduct more.`,
+            'MOD_ELO_CAP_NEG',
+          );
+        }
+        throw err;
+      }
       updatedProfile = res.profile;
       ledger = res.ledger;
       eloBefore = res.eloBefore;
@@ -1000,6 +1095,26 @@ export class EloService {
       rankBefore = resolveRankForElo(eloBefore, ranks);
       rankAfter = resolveRankForElo(eloAfter, ranks);
     } else {
+      if (actorRole === 'MODERATOR' && this.store.getModeratorEloTotals) {
+        const totals = await this.store.getModeratorEloTotals(
+          params.guildId,
+          params.targetDiscordId,
+        );
+        if (params.delta > 0 && totals.added + params.delta > MOD_ELO_CAP) {
+          const left = Math.max(0, MOD_ELO_CAP - totals.added);
+          throw new AuthorizationError(
+            `Moderator positive ELO cap reached for <@${params.targetDiscordId}> (${totals.added}/${MOD_ELO_CAP} used, ${left} left). Only the Server Owner or Founders can add more.`,
+            'MOD_ELO_CAP_POS',
+          );
+        }
+        if (params.delta < 0 && totals.removed + Math.abs(params.delta) > MOD_ELO_CAP) {
+          const left = Math.max(0, MOD_ELO_CAP - totals.removed);
+          throw new AuthorizationError(
+            `Moderator negative ELO cap reached for <@${params.targetDiscordId}> (${totals.removed}/${MOD_ELO_CAP} removed, ${left} left). Only the Server Owner or Founders can deduct more.`,
+            'MOD_ELO_CAP_NEG',
+          );
+        }
+      }
       const profile = await this.store.findOrCreatePlayer(
         params.guildId,
         params.targetDiscordId,
@@ -1034,6 +1149,7 @@ export class EloService {
           rankBefore: rankBefore.code,
           rankAfter: rankAfter.code,
           actorDiscordId: params.actor.discordId,
+          actorRole,
           note: sanitizedReason,
         },
       });
@@ -1041,18 +1157,17 @@ export class EloService {
       ledger = committed.ledger;
     }
 
-    const ranksForSync = await this.store.getRankDefinitions(params.guildId);
-
     await this.auditService.record({
       guildId: params.guildId,
       actorDiscordId: params.actor.discordId,
-      actorRoleLevel: 'FOUNDER',
+      actorRoleLevel: actorRole === 'MODERATOR' ? 'MODERATOR' : 'FOUNDER',
       action: 'elo-adjust',
       targetDiscordId: params.targetDiscordId,
       targetEntityId: ledger.id,
       reason: sanitizedReason,
       allowed: true,
       metadata: {
+        actorRole,
         requestedDelta: params.delta,
         actualDelta,
         eloBefore,
@@ -1070,7 +1185,7 @@ export class EloService {
       ranks,
     });
 
-    return { profile: updatedProfile, ledger, rankSync };
+    return { profile: updatedProfile, ledger, rankSync, actorRole };
   }
 
   /**

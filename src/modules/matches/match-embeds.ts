@@ -21,10 +21,16 @@ export const MATCH_CONFIRM_BUTTON_PREFIX = 'aacl:match:confirm:';
 export const MATCH_REPORT_BUTTON_PREFIX = 'aacl:match:report:';
 export const MATCH_DC_BUTTON_PREFIX = 'aacl:match:dc:';
 export const MATCH_MUTUAL_CANCEL_BUTTON_PREFIX = 'aacl:match:cancel:';
+export const MATCH_MOD_CANCEL_CONFIRM_PREFIX = 'aal:match:mcanconf:';
+export const MATCH_MOD_CANCEL_ABORT_PREFIX = 'aal:match:mcanab:';
 export const MATCH_MOD_CLOSE_PREFIX = 'aal:match:modclose:';
 export const MATCH_THREAD_DELETE_PREFIX = 'aal:match:thdel:';
 export const MATCH_THREAD_DELETE_CONFIRM_PREFIX = 'aal:match:thdelconf:';
 export const MATCH_THREAD_DELETE_CANCEL_PREFIX = 'aal:match:thdelcan:';
+export const MATCH_CLIP_VERIFY_PREFIX = 'aal:clip:ok:';
+export const MATCH_CLIP_REJECT_PREFIX = 'aal:clip:rej:';
+export const MATCH_CLIP_REJECT_CONFIRM_PREFIX = 'aal:clip:rejc:';
+export const MATCH_CLIP_REJECT_ABORT_PREFIX = 'aal:clip:reja:';
 export const MATCH_ROUND_WIN_A_PREFIX = 'aacl:match:rwa:';
 export const MATCH_ROUND_WIN_B_PREFIX = 'aacl:match:rwb:';
 export const MATCH_ROUND_DRAW_PREFIX = 'aacl:match:rdraw:';
@@ -627,4 +633,105 @@ export function buildRoundTrackerButtons(params: {
         .setStyle(ButtonStyle.Secondary),
     ),
   ];
+}
+
+export function buildClipArchiveButtons(
+  matchCode: string,
+  disabled = false,
+): ActionRowBuilder<MessageActionRowComponentBuilder>[] {
+  return [
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${MATCH_CLIP_VERIFY_PREFIX}${matchCode}`)
+        .setLabel('Verify Clip (Mod)')
+        .setStyle(ButtonStyle.Success)
+        .setEmoji('✅')
+        .setDisabled(disabled),
+      new ButtonBuilder()
+        .setCustomId(`${MATCH_CLIP_REJECT_PREFIX}${matchCode}`)
+        .setLabel('Reject Clip & Void ELO (Mod)')
+        .setStyle(ButtonStyle.Danger)
+        .setEmoji('🚫')
+        .setDisabled(disabled),
+    ),
+  ];
+}
+
+export function buildClipArchiveEmbed(params: {
+  match: Match;
+  playerALabel: string;
+  playerBLabel: string;
+  deltaA?: number | null;
+  deltaB?: number | null;
+  publicBaseUrl?: string;
+  reviewStatus?: 'PENDING_MOD' | 'VERIFIED' | 'REJECTED';
+  reviewedByDiscordId?: string | null;
+}): EmbedBuilder {
+  const { match, reviewStatus = 'PENDING_MOD' } = params;
+  const abilities =
+    match.opponentAbilityName && match.opponentAbilityName !== match.abilityName
+      ? `${match.abilityName} vs ${match.opponentAbilityName}`
+      : match.abilityName;
+  const modeLabel =
+    match.matchMode === 'P2W_VS_P2W'
+      ? 'P2W vs P2W'
+      : match.matchMode === 'P2W_VS_F2P'
+        ? 'P2W vs F2P'
+        : 'F2P vs F2P';
+  const score =
+    match.pointsA !== null && match.pointsB !== null
+      ? `${match.pointsA} - ${match.pointsB}`
+      : 'Pending';
+  const clipLines: string[] = [];
+  if (match.playerAVideoUrl) {
+    clipLines.push(`• P1 (<@${match.playerADiscordId}>): ${match.playerAVideoUrl}`);
+  }
+  if (match.playerBVideoUrl && match.playerBDiscordId) {
+    clipLines.push(`• P2 (<@${match.playerBDiscordId}>): ${match.playerBVideoUrl}`);
+  }
+  const safeBase = params.publicBaseUrl?.trim().replace(/\/+$/, '');
+  const cardLine =
+    safeBase && /^https?:\/\//i.test(safeBase)
+      ? `[📊 Match Card](${safeBase}/match/${encodeURIComponent(match.matchCode)})`
+      : null;
+
+  const statusText =
+    reviewStatus === 'VERIFIED'
+      ? `✅ Mod Verified${params.reviewedByDiscordId ? ` by <@${params.reviewedByDiscordId}>` : ''}`
+      : reviewStatus === 'REJECTED'
+        ? `🚫 Rejected & Voided${params.reviewedByDiscordId ? ` by <@${params.reviewedByDiscordId}>` : ''}`
+        : '⏳ Pending Mod Check';
+
+  const color =
+    reviewStatus === 'VERIFIED'
+      ? 0x22c55e
+      : reviewStatus === 'REJECTED'
+        ? 0xef4444
+        : 0x7c3aed;
+
+  const deltaText =
+    params.deltaA !== null && params.deltaA !== undefined &&
+    params.deltaB !== null && params.deltaB !== undefined
+      ? `P1: **${formatSignedElo(params.deltaA)}** | P2: **${formatSignedElo(params.deltaB)}**`
+      : 'Pending / 0';
+
+  return new EmbedBuilder()
+    .setTitle(`🎬 AAL Verified Match Clip • ${match.matchCode}`)
+    .setColor(color)
+    .setDescription(
+      [
+        `**Players:** <@${match.playerADiscordId}> (\`${params.playerALabel}\`) vs ${match.playerBDiscordId ? `<@${match.playerBDiscordId}> (\`${params.playerBLabel}\`)` : 'TBD'}`,
+        `**Score:** \`${score}\` • **Mode:** \`${modeLabel}\` • **Abilities:** \`${abilities}\``,
+        `**ELO Delta:** ${deltaText}`,
+        `**Status:** ${statusText}`,
+        '',
+        '**Proof Clips:**',
+        clipLines.length > 0 ? clipLines.join('\n') : '*(none submitted)*',
+        cardLine ? `\n${cardLine}` : '',
+      ]
+        .filter((l) => l !== '')
+        .join('\n'),
+    )
+    .setFooter({ text: 'Ability Arena League (AAL) • No Clip = No ELO' })
+    .setTimestamp();
 }

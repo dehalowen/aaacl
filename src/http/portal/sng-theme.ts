@@ -483,10 +483,13 @@ const MOTION_CHOREOGRAPHY_SCRIPT = `
 
 export function buildPortalLayout(options: PortalLayoutOptions): RenderedPortalPage {
   const nonce = randomBytes(16).toString('base64');
+  const baseUrl = (process.env.PUBLIC_BASE_URL || 'https://aacl-bot.onrender.com').trim().replace(/\/+$/, '');
+  const ogImageUrl = `${baseUrl}/assets/og-banner.jpg`;
   const csp = [
     "default-src 'self'",
     `script-src 'nonce-${nonce}'`,
     `style-src 'nonce-${nonce}'`,
+    "style-src-attr 'unsafe-inline'",
     "img-src 'self' https: data:",
     "font-src 'self' data:",
     "connect-src 'self'",
@@ -512,6 +515,11 @@ export function buildPortalLayout(options: PortalLayoutOptions): RenderedPortalP
   <meta property="og:title" content="${escapeHtml(options.title)}" />
   <meta property="og:description" content="${escapeHtml(options.description)}" />
   <meta property="og:type" content="website" />
+  <meta property="og:image" content="${escapeHtml(ogImageUrl)}" />
+  <meta property="og:image:width" content="1920" />
+  <meta property="og:image:height" content="1080" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="${escapeHtml(ogImageUrl)}" />
   <title>${escapeHtml(options.title)} — ${escapeHtml(AAL_BRAND.fullName)} (${escapeHtml(AAL_BRAND.shortName)})</title>
   ${options.extraHeadHtml ?? ''}
   <style nonce="${nonce}">${BASE_CSS}${options.extraStyles ?? ''}</style>

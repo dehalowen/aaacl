@@ -142,6 +142,9 @@ describe('Phase 6: Crash & Restart Recovery (Stale RUNNING Job Reclaim & Exactly
       requiresVideoAudit: false,
       playerAVideoUrl: null,
       playerBVideoUrl: null,
+    clipArchiveMessageId: null,
+    clipReviewStatus: null,
+    clipVerifiedByDiscordId: null,
       playerADisconnectRedos: 0,
       playerBDisconnectRedos: 0,
       cancelRequestedByA: false,
@@ -296,8 +299,8 @@ describe('Phase 6: Crash & Restart Recovery (Stale RUNNING Job Reclaim & Exactly
         p1.currentRankCode = resolveRankForElo(p1.elo, ranks).code;
         p2.elo = params.playerBMutation.eloAfter;
         p2.currentRankCode = resolveRankForElo(p2.elo, ranks).code;
-        const lA: EloLedger = { id: 'l1', ...params.ledgerA, createdAt: tReboot };
-        const lB: EloLedger = { id: 'l2', ...params.ledgerB, createdAt: tReboot };
+        const lA: EloLedger = { id: 'l1', ...params.ledgerA, actorRole: params.ledgerA.actorRole ?? null, createdAt: tReboot };
+        const lB: EloLedger = { id: 'l2', ...params.ledgerB, actorRole: params.ledgerB.actorRole ?? null, createdAt: tReboot };
         persistedLedgers.push(lA, lB);
         return { alreadyApplied: false, profileA: p1, profileB: p2, ledgerA: lA, ledgerB: lB };
       },

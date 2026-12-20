@@ -248,6 +248,8 @@ describe('Live Fixes: r1-r10 Ranks, ... Ability Pool, [New Code] Button & Typed 
       searchPanelMessageId: null,
       duelChannelId: null,
       resultsChannelId: null,
+    clipsChannelId: null,
+    requireModClipApproval: false,
       streaksChannelId: null,
       leaderboardChannelId: null,
       botCommandsChannelId: null,

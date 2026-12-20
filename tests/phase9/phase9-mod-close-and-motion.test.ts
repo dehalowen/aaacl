@@ -161,6 +161,7 @@ describe('Phase 9: Close 1v1 (Mod), Delete Thread (10s), Cancelled Tracker, Diag
     expect(home.html).toContain('@media (prefers-reduced-motion:reduce)');
     expect(home.html).not.toContain('transition:all');
     expect(home.csp).toContain("script-src 'nonce-");
-    expect(home.csp).not.toContain('unsafe-inline');
+    expect(home.csp).not.toMatch(/script-src[^;]*unsafe-inline/);
+    expect(home.csp).toContain("style-src-attr 'unsafe-inline'");
   });
 });

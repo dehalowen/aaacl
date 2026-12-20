@@ -3,6 +3,7 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  MessageFlags,
   type ButtonInteraction,
   type MessageActionRowComponentBuilder,
 } from 'discord.js';
@@ -184,7 +185,7 @@ export async function handleLeaderboardButtonInteraction(
     );
     await interaction.followUp({
       content: 'Could not load that leaderboard page right now. Try running `/leaderboard` again.',
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     }).catch(() => undefined);
   }
   return true;
@@ -382,7 +383,7 @@ export function createEloCommands(
             inline: false,
           },
         )
-        .setFooter({ text: 'AACL Pure Multiplicative 3-Round Elo Engine' })
+        .setFooter({ text: 'AAL Pure Multiplicative 3-Round Elo Engine' })
         .setTimestamp();
 
       await ctx.reply({ embeds: [embed] });
@@ -411,7 +412,7 @@ export function createEloCommands(
         : '👑 ur at the top rank (**r10**)';
 
       const embed = new EmbedBuilder()
-        .setTitle('🏅 aacl ranks (r1 to r10)')
+        .setTitle('🏅 AAL Ranks (r1 to r10)')
         .setColor(0x1abc9c)
         .setDescription(tableLines.join('\n'))
         .addFields({
@@ -454,7 +455,7 @@ export function createEloCommands(
               .join('\n');
 
       const embed = new EmbedBuilder()
-        .setTitle('🔥 AACL Win Streaks Leaderboard')
+        .setTitle('🔥 AAL Win Streaks Leaderboard')
         .setColor(0xff6b35)
         .addFields(
           { name: '🔥 Active Hot Streaks', value: hotLines, inline: false },
@@ -679,8 +680,8 @@ export function createEloCommands(
 
   const eloAdjustCommand: HybridCommandDefinition = {
     name: 'elo-adjust',
-    description: 'manually adjust a players elo',
-    accessLevel: 'FOUNDER',
+    description: 'manually adjust a players elo (mods capped ±100 cumulative per player)',
+    accessLevel: 'MODERATOR',
     sensitiveStaffOnly: true,
     options: [
       {
@@ -714,6 +715,8 @@ export function createEloCommands(
           discordId: ctx.actorDiscordId,
           roleIds: ctx.actorRoleIds,
         },
+        isGuildOwner:
+          Boolean(ctx.guildOwnerId) && ctx.actorDiscordId === ctx.guildOwnerId,
         targetDiscordId,
         delta,
         reason,
@@ -721,7 +724,7 @@ export function createEloCommands(
 
       await ctx.reply({
         content: [
-          '✅ **Founder Elo Adjustment Recorded**',
+          `✅ **${res.actorRole} Elo Adjustment Recorded**`,
           `• **Target:** <@${targetDiscordId}>`,
           `• **Elo Change:** \`${res.ledger.eloBefore} → ${res.ledger.eloAfter}\` (**${formatSignedElo(res.ledger.delta)}**)`,
           `• **Rank:** ${formatRankDisplay(res.rankSync.newRank)} (${res.rankSync.direction})`,

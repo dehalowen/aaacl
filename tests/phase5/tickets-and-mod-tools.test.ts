@@ -179,6 +179,9 @@ class SharedPhase5MemoryDb
       requiresVideoAudit: false,
       playerAVideoUrl: null,
       playerBVideoUrl: null,
+    clipArchiveMessageId: null,
+    clipReviewStatus: null,
+    clipVerifiedByDiscordId: null,
       playerADisconnectRedos: 0,
       playerBDisconnectRedos: 0,
       cancelRequestedByA: false,
@@ -331,8 +334,8 @@ class SharedPhase5MemoryDb
     };
     const profileA = updateP(params.playerAMutation);
     const profileB = updateP(params.playerBMutation);
-    const ledgerA: EloLedger = { id: `l_${this.seq++}`, ...params.ledgerA, createdAt: new Date() };
-    const ledgerB: EloLedger = { id: `l_${this.seq++}`, ...params.ledgerB, createdAt: new Date() };
+    const ledgerA: EloLedger = { id: `l_${this.seq++}`, ...params.ledgerA, actorRole: params.ledgerA.actorRole ?? null, createdAt: new Date() };
+    const ledgerB: EloLedger = { id: `l_${this.seq++}`, ...params.ledgerB, actorRole: params.ledgerB.actorRole ?? null, createdAt: new Date() };
     this.ledgers.push(ledgerA, ledgerB);
     return { alreadyApplied: false, profileA, profileB, ledgerA, ledgerB };
   }

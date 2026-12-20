@@ -44,6 +44,7 @@ export interface HybridRouterDependencies {
 export interface RoutedExecutionInput {
   source: 'slash' | 'prefix';
   guildId: string;
+  guildOwnerId?: string;
   channelId: string;
   actorDiscordId: string;
   actorRoleIds: readonly string[];
@@ -172,6 +173,7 @@ export class HybridCommandRouter {
       const ctx: CommandContext = {
         source: input.source,
         guildId: input.guildId,
+        guildOwnerId: input.guildOwnerId,
         channelId: input.channelId,
         actorDiscordId: input.actorDiscordId,
         actorRoleIds: input.actorRoleIds,
@@ -272,8 +274,8 @@ export class HybridCommandRouter {
   ): Promise<RoutedExecutionResult> {
     if (!interaction.guildId || !interaction.channelId) {
       await interaction.reply({
-        content: '❌ AACL commands can only be used inside a Discord server.',
-        ephemeral: true,
+        content: '❌ AAL commands can only be used inside a Discord server.',
+        flags: MessageFlags.Ephemeral,
       });
       return { executed: false, blockedReason: 'DM_NOT_SUPPORTED' };
     }
@@ -351,6 +353,7 @@ export class HybridCommandRouter {
     return this.route({
       source: 'slash',
       guildId: interaction.guildId,
+      guildOwnerId: interaction.guild?.ownerId,
       channelId: interaction.channelId,
       actorDiscordId: interaction.user.id,
       actorRoleIds: roleIds,
@@ -430,6 +433,7 @@ export class HybridCommandRouter {
     return this.route({
       source: 'prefix',
       guildId: message.guildId,
+      guildOwnerId: message.guild?.ownerId,
       channelId: message.channelId,
       actorDiscordId: message.author.id,
       actorRoleIds: roleIds,

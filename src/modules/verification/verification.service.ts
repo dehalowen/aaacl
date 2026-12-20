@@ -1153,7 +1153,7 @@ export class RobloxVerificationService {
 
         throw new DomainError(
           'UNDERAGE_ROBLOX_ACCOUNT',
-          `Your Roblox account (@${robloxUsername}) is only ${accountAgeDays} day(s) old. AACL requires Roblox accounts to be at least ${policy.minRobloxAccountAgeDays} days old to prevent raid/alt boosting. If this is an error, contact a Founder for manual review.`,
+          `Your Roblox account (@${robloxUsername}) is only ${accountAgeDays} day(s) old. Ability Arena League (AAL) requires Roblox accounts to be at least ${policy.minRobloxAccountAgeDays} days old to prevent raid/alt boosting. If this is an error, contact a Founder for manual review.`,
           403,
           {
             accountAgeDays,

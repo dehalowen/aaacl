@@ -446,6 +446,8 @@ async function bootstrap(): Promise<void> {
       currentSeasonNumber: config.currentSeasonNumber,
       searchChannelId: config.searchChannelId,
       resultsChannelId: config.resultsChannelId,
+      clipsChannelId: config.clipsChannelId,
+      requireModClipApproval: config.requireModClipApproval,
       moderatorRoleIds: config.moderatorRoleIds,
       confirmTimeoutMinutes: config.confirmTimeoutMinutes,
       leaverPenaltyTotalElo: config.leaverPenaltyTotalElo,
@@ -703,6 +705,105 @@ async function bootstrap(): Promise<void> {
           matchmakingService,
           logger,
         });
+      },
+      onModForceCancel: async (p) => {
+        const cfg = await guildConfigService.ensureGuildConfig(p.guildId);
+        const lvl = rbacService.resolveRoleLevel(
+          {
+            founderIds: cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+            moderatorRoleIds: cfg.moderatorRoleIds,
+          },
+          { discordId: p.actorDiscordId, roleIds: p.actorRoleIds },
+        );
+        const isModOrAbove =
+          Boolean(p.isGuildOwner) || lvl === 'FOUNDER' || lvl === 'MODERATOR';
+        if (!isModOrAbove) return { handled: false };
+
+        let targetMatch = p.matchCode
+          ? await prisma.match.findFirst({
+              where: { guildId: p.guildId, matchCode: p.matchCode },
+            })
+          : await prisma.match.findFirst({
+              where: { guildId: p.guildId, threadId: p.channelId },
+            });
+        let linkedTicket = null;
+        if (!targetMatch) {
+          linkedTicket = await prisma.ticket.findFirst({
+            where: { guildId: p.guildId, threadId: p.channelId },
+          });
+          if (linkedTicket?.matchId) {
+            targetMatch = await prisma.match.findUnique({
+              where: { id: linkedTicket.matchId },
+            });
+          }
+        }
+        if (
+          !targetMatch ||
+          !['OPEN', 'IN_PROGRESS', 'DISPUTED', 'UNDER_REVIEW', 'PENDING_CONFIRMATION'].includes(
+            targetMatch.status,
+          )
+        ) {
+          return { handled: false };
+        }
+        const isParticipant =
+          targetMatch.playerADiscordId === p.actorDiscordId ||
+          targetMatch.playerBDiscordId === p.actorDiscordId;
+        if (isParticipant && !p.isGuildOwner && lvl !== 'FOUNDER') {
+          await auditService.record({
+            guildId: p.guildId,
+            actorDiscordId: p.actorDiscordId,
+            actorRoleLevel: rbacService.toStaffRoleLevel(lvl),
+            action: 'match-mod-cancel',
+            targetEntityId: targetMatch.matchCode,
+            reason: 'Blocked COI attempt via /1vs1-cancel',
+            allowed: false,
+          });
+          return { handled: false };
+        }
+
+        await moderationService.resolveMatch({
+          guildId: p.guildId,
+          actor: { discordId: p.actorDiscordId, roleIds: p.actorRoleIds },
+          matchCode: targetMatch.matchCode,
+          action: 'void',
+          reason: `Force-cancelled via /1vs1-cancel by moderator <@${p.actorDiscordId}>`,
+        });
+
+        let ticketClosed = false;
+        const openTicket =
+          linkedTicket && linkedTicket.status === 'OPEN'
+            ? linkedTicket
+            : await prisma.ticket.findFirst({
+                where: { guildId: p.guildId, matchId: targetMatch.id, status: 'OPEN' },
+              });
+        if (openTicket) {
+          await prisma.ticket.update({
+            where: { id: openTicket.id },
+            data: { status: 'CLOSED', resolvedByDiscordId: p.actorDiscordId, resolvedAt: new Date() },
+          });
+          if (discordClient && openTicket.threadId) {
+            await ticketLogService
+              .postTranscriptToTicketLogs({
+                client: discordClient,
+                guildId: p.guildId,
+                ticketLogsChannelId: cfg.ticketLogsChannelId,
+                code: openTicket.ticketCode,
+                channelIds: [openTicket.threadId, targetMatch.threadId ?? ''].filter(Boolean),
+                openerDiscordId: openTicket.openerDiscordId,
+                closerDiscordId: p.actorDiscordId,
+                category: openTicket.category,
+                verdict: `Force-cancelled (0 ELO) via /1vs1-cancel`,
+              })
+              .catch(() => undefined);
+          }
+          ticketClosed = true;
+        }
+        return {
+          handled: true,
+          matchCode: targetMatch.matchCode,
+          threadId: targetMatch.threadId,
+          ticketClosed,
+        };
       },
     }),
     ...createPhase5Commands({
@@ -1161,6 +1262,133 @@ async function bootstrap(): Promise<void> {
                 }),
                 flags: 64,
               });
+            },
+            onModCancelRequested: async ({ interaction: btnInt, match }) => {
+              const cfg = await guildConfigService.ensureGuildConfig(match.guildId);
+              const memberRoles = btnInt.member?.roles;
+              const rIds = Array.isArray(memberRoles)
+                ? memberRoles
+                : memberRoles
+                  ? Array.from(memberRoles.cache.keys())
+                  : [];
+              const isOwner = btnInt.guild?.ownerId === btnInt.user.id;
+              const lvl = rbacService.resolveRoleLevel(
+                {
+                  founderIds: cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+                  moderatorRoleIds: cfg.moderatorRoleIds,
+                },
+                { discordId: btnInt.user.id, roleIds: rIds },
+              );
+              const isMod = isOwner || lvl === 'FOUNDER' || lvl === 'MODERATOR';
+              if (!isMod) return false;
+              const isParticipant =
+                match.playerADiscordId === btnInt.user.id ||
+                match.playerBDiscordId === btnInt.user.id;
+              if (isParticipant && !isOwner && lvl !== 'FOUNDER') return false;
+              return true;
+            },
+            onModCancelConfirmed: async ({ interaction: btnInt, match }) => {
+              const memberRoles = btnInt.member?.roles;
+              const rIds = Array.isArray(memberRoles)
+                ? memberRoles
+                : memberRoles
+                  ? Array.from(memberRoles.cache.keys())
+                  : [];
+              await moderationService.resolveMatch({
+                guildId: match.guildId,
+                actor: { discordId: btnInt.user.id, roleIds: rIds },
+                matchCode: match.matchCode,
+                action: 'void',
+                reason: `Force-cancelled in-thread by moderator <@${btnInt.user.id}>`,
+              });
+            },
+            onModVerifyClip: async ({ interaction: btnInt, match }) => {
+              const cfg = await guildConfigService.ensureGuildConfig(match.guildId);
+              const memberRoles = btnInt.member?.roles;
+              const rIds = Array.isArray(memberRoles)
+                ? memberRoles
+                : memberRoles
+                  ? Array.from(memberRoles.cache.keys())
+                  : [];
+              const isOwner = btnInt.guild?.ownerId === btnInt.user.id;
+              const lvl = rbacService.resolveRoleLevel(
+                {
+                  founderIds: cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+                  moderatorRoleIds: cfg.moderatorRoleIds,
+                },
+                { discordId: btnInt.user.id, roleIds: rIds },
+              );
+              if (!isOwner && lvl !== 'FOUNDER' && lvl !== 'MODERATOR') {
+                return { allowed: false, reason: 'Only Moderators can verify clips.' };
+              }
+              await prisma.match.update({
+                where: { id: match.id },
+                data: { clipReviewStatus: 'VERIFIED', clipVerifiedByDiscordId: btnInt.user.id },
+              });
+              await auditService.record({
+                guildId: match.guildId,
+                actorDiscordId: btnInt.user.id,
+                actorRoleLevel: rbacService.toStaffRoleLevel(lvl),
+                action: 'clip-verify',
+                targetEntityId: match.matchCode,
+                reason: `Verified match clip in #1v1-clips`,
+                allowed: true,
+              });
+              return { allowed: true };
+            },
+            onModRejectClipCheck: async ({ interaction: btnInt, match }) => {
+              const cfg = await guildConfigService.ensureGuildConfig(match.guildId);
+              const memberRoles = btnInt.member?.roles;
+              const rIds = Array.isArray(memberRoles)
+                ? memberRoles
+                : memberRoles
+                  ? Array.from(memberRoles.cache.keys())
+                  : [];
+              const isOwner = btnInt.guild?.ownerId === btnInt.user.id;
+              const lvl = rbacService.resolveRoleLevel(
+                {
+                  founderIds: cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+                  moderatorRoleIds: cfg.moderatorRoleIds,
+                },
+                { discordId: btnInt.user.id, roleIds: rIds },
+              );
+              if (!isOwner && lvl !== 'FOUNDER' && lvl !== 'MODERATOR') {
+                return { allowed: false, reason: 'Only Moderators can reject clips.' };
+              }
+              const isParticipant =
+                match.playerADiscordId === btnInt.user.id ||
+                match.playerBDiscordId === btnInt.user.id;
+              if (isParticipant && !isOwner && lvl !== 'FOUNDER') {
+                return {
+                  allowed: false,
+                  reason: 'Conflict of Interest: you cannot reject the clip of a match you played in.',
+                };
+              }
+              return { allowed: true };
+            },
+            onModRejectClipConfirmed: async ({ interaction: btnInt, match }) => {
+              const memberRoles = btnInt.member?.roles;
+              const rIds = Array.isArray(memberRoles)
+                ? memberRoles
+                : memberRoles
+                  ? Array.from(memberRoles.cache.keys())
+                  : [];
+              const action = match.status === 'COMPLETED' ? 'void_completed' : 'void';
+              await moderationService.resolveMatch({
+                guildId: match.guildId,
+                actor: { discordId: btnInt.user.id, roleIds: rIds },
+                matchCode: match.matchCode,
+                action,
+                reason: `Clip rejected in #1v1-clips by <@${btnInt.user.id}> — ELO reversed/voided`,
+              });
+              await prisma.match.update({
+                where: { id: match.id },
+                data: { clipReviewStatus: 'REJECTED', clipVerifiedByDiscordId: btnInt.user.id },
+              });
+              return {
+                ok: true,
+                message: `Clip rejected for match \`${match.matchCode}\` — ELO reversed/voided.`,
+              };
             },
             onDeleteThreadRequested: async ({ interaction: btnInt, match }) => {
               const cfg = await guildConfigService.ensureGuildConfig(match.guildId);

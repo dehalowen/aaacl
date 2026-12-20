@@ -304,7 +304,7 @@ export function createVerificationCommands(
       );
 
       const embed = new EmbedBuilder()
-        .setTitle('🛡️ AACL Verification Status')
+        .setTitle('🛡️ AAL Verification Status')
         .setColor(
           status.isVerified
             ? 0x2ecc71

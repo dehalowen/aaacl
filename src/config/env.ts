@@ -122,7 +122,7 @@ export const envSchema = z
       data.OAUTH_STATE_SECRET === DEFAULT_INSECURE_OAUTH_STATE_SECRET
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['OAUTH_STATE_SECRET'],
         message:
           'OAUTH_STATE_SECRET must be explicitly set to a strong random value (>=32 chars) in production.',

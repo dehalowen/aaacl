@@ -8,7 +8,7 @@ export function createHelpCommand(): HybridCommandDefinition {
     accessLevel: 'PUBLIC',
     async execute(ctx) {
       const embed = new EmbedBuilder()
-        .setTitle('aacl commands')
+        .setTitle('Ability Arena League (AAL) Commands')
         .setColor(0x3498db)
         .setDescription('every command works with `/` or `?`')
         .addFields(
@@ -47,7 +47,7 @@ export function createHelpCommand(): HybridCommandDefinition {
             inline: false,
           },
         )
-        .setFooter({ text: 'aacl neutral 1v1 league' });
+        .setFooter({ text: 'Ability Arena League (AAL) • Neutral 1v1 League' });
 
       await ctx.reply({ embeds: [embed] });
     },

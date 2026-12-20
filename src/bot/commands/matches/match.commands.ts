@@ -15,6 +15,17 @@ export interface MatchCommandHooks {
     joined: MatchJoinedResult,
     channelId: string,
   ) => Promise<string | null>;
+  onModForceCancel?: (params: {
+    guildId: string;
+    actorDiscordId: string;
+    actorRoleIds: readonly string[];
+    isGuildOwner?: boolean;
+    channelId: string;
+    matchCode?: string;
+  }) => Promise<
+    | { handled: false }
+    | { handled: true; matchCode: string; threadId: string | null; ticketClosed?: boolean }
+  >;
 }
 
 export function createMatchCommands(
@@ -147,6 +158,26 @@ export function createMatchCommands(
         typeof ctx.args.match_id === 'string' && ctx.args.match_id.trim().length > 0
           ? ctx.args.match_id.trim()
           : undefined;
+
+      // Moderator+ force-cancel capability (COI-protected in hook)
+      if (hooks.onModForceCancel) {
+        const modRes = await hooks.onModForceCancel({
+          guildId: ctx.guildId,
+          actorDiscordId: ctx.actorDiscordId,
+          actorRoleIds: ctx.actorRoleIds,
+          isGuildOwner:
+            Boolean(ctx.guildOwnerId) && ctx.actorDiscordId === ctx.guildOwnerId,
+          channelId: ctx.channelId,
+          matchCode,
+        });
+        if (modRes.handled) {
+          await ctx.reply({
+            content: `⚖️ Moderator force-cancelled match \`${modRes.matchCode}\` (0 ELO change)${modRes.threadId ? ` (<#${modRes.threadId}>)` : ''}${modRes.ticketClosed ? ' and closed the linked dispute ticket.' : '.'}`,
+            ephemeral: true,
+          });
+          return;
+        }
+      }
 
       if (matchCode) {
         const existing = await matchmakingService.findMatchByCode(ctx.guildId, matchCode);

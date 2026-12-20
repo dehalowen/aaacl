@@ -24,6 +24,7 @@ export interface StaffSetupChannelSpec {
     | 'rulesChannelId'
     | 'searchChannelId'
     | 'resultsChannelId'
+  | 'clipsChannelId'
     | 'streaksChannelId'
     | 'leaderboardChannelId'
     | 'botCommandsChannelId'
@@ -49,7 +50,7 @@ export const AACL_CHANNEL_SPECS: readonly StaffSetupChannelSpec[] = [
     slug: 'welcome',
     category: '📌 INFO & START',
     visibility: 'PUBLIC',
-    topic: 'welcome to aacl, verify ur roblox account to start playing',
+    topic: 'welcome to Ability Arena League (AAL), verify your roblox account to start playing',
   },
   {
     key: 'rulesChannelId',
@@ -57,7 +58,7 @@ export const AACL_CHANNEL_SPECS: readonly StaffSetupChannelSpec[] = [
     slug: 'rules',
     category: '📌 INFO & START',
     visibility: 'PUBLIC',
-    topic: 'aacl 3-round 1v1 rules, neutrality, elo formula, recording and disconnect rules',
+    topic: 'AAL 3-round 1v1 rules, neutrality, elo formula, recording and disconnect rules',
   },
   {
     key: 'verificationChannelId',
@@ -105,7 +106,7 @@ export const AACL_CHANNEL_SPECS: readonly StaffSetupChannelSpec[] = [
     slug: 'leaderboards',
     category: '⚔️ COMPETITIVE 1V1',
     visibility: 'PUBLIC',
-    topic: 'top aacl elo rankings',
+    topic: 'top AAL elo rankings',
   },
   {
     key: 'botCommandsChannelId',
@@ -632,6 +633,7 @@ export class AdminService {
       // Channels
       searchChannelId?: string;
       resultsChannelId?: string;
+      clipsChannelId?: string;
       streaksChannelId?: string;
       ticketsChannelId?: string;
       staffAlertsChannelId?: string;
@@ -653,6 +655,7 @@ export class AdminService {
       minMatchDurationSeconds?: number;
       randomAuditPercent?: number;
       requireVideoOnEveryMatch?: boolean;
+      requireModClipApproval?: boolean;
       smallPoolActiveThreshold?: number;
       autoApplyPairLock?: boolean;
       drawResetsStreak?: boolean;
@@ -738,6 +741,7 @@ export class AdminService {
     // Channels
     checkChannel(u.searchChannelId, 'search', (id) => (patch.searchChannelId = id));
     checkChannel(u.resultsChannelId, 'results', (id) => (patch.resultsChannelId = id));
+    checkChannel(u.clipsChannelId, '1v1 clips', (id) => (patch.clipsChannelId = id));
     checkChannel(u.streaksChannelId, 'streaks', (id) => (patch.streaksChannelId = id));
     checkChannel(u.ticketsChannelId, 'tickets', (id) => (patch.ticketsChannelId = id));
     checkChannel(u.staffAlertsChannelId, 'alerts', (id) => (patch.staffAlertsChannelId = id));
@@ -763,6 +767,7 @@ export class AdminService {
     checkInt(u.minMatchDurationSeconds, 'min match duration', 0, 3600, (n) => (patch.minMatchDurationSeconds = n), 's');
     checkInt(u.randomAuditPercent, 'random audit %', 0, 100, (n) => (patch.randomAuditPercent = n), '%');
     checkBool(u.requireVideoOnEveryMatch, 'require video every match', (b) => (patch.requireVideoOnEveryMatch = b));
+    checkBool(u.requireModClipApproval, 'require mod clip approval', (b) => (patch.requireModClipApproval = b));
     checkInt(u.smallPoolActiveThreshold, 'small pool threshold', 0, 500, (n) => (patch.smallPoolActiveThreshold = n));
     checkBool(u.autoApplyPairLock, 'auto weekly pair lock', (b) => (patch.autoApplyPairLock = b));
     checkBool(u.drawResetsStreak, 'draw resets streak', (b) => (patch.drawResetsStreak = b));

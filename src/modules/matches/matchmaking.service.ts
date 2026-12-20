@@ -45,6 +45,8 @@ export interface MatchGuildPolicy {
   currentSeasonNumber: number;
   searchChannelId: string | null;
   resultsChannelId: string | null;
+  clipsChannelId?: string | null;
+  requireModClipApproval?: boolean;
   moderatorRoleIds: readonly string[];
   confirmTimeoutMinutes: number;
   leaverPenaltyTotalElo: number;

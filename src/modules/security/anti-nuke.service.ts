@@ -202,7 +202,7 @@ export class AntiNukeWatchdogService {
       : 'Unknown Executor';
 
     const alertMessage = [
-      '🚨 **AACL ANTI-NUKE SECURITY ALERT** 🚨',
+      '🚨 **AAL ANTI-NUKE SECURITY ALERT** 🚨',
       `**Event:** \`${event.eventType}\` (${countInWindow}/${threshold} within ${policy.antiNukeWindowSeconds}s)`,
       `**Executor:** ${actorDisplay}`,
       event.targetId ? `**Target ID:** \`${event.targetId}\`` : null,

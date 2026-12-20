@@ -193,6 +193,8 @@ model GuildConfig {
   searchPanelMessageId        String?
   duelChannelId               String?
   resultsChannelId            String?
+  clipsChannelId              String?
+  requireModClipApproval      Boolean  @default(false)
   streaksChannelId            String?
   leaderboardChannelId        String?
   botCommandsChannelId        String?
@@ -470,6 +472,9 @@ model Match {
   requiresVideoAudit     Boolean            @default(false)
   playerAVideoUrl        String?
   playerBVideoUrl        String?
+  clipArchiveMessageId   String?
+  clipReviewStatus       String?
+  clipVerifiedByDiscordId String?
 
   playerADisconnectRedos Int                @default(0)
   playerBDisconnectRedos Int                @default(0)
@@ -545,12 +550,14 @@ model EloLedger {
   rankBefore         String
   rankAfter          String
   actorDiscordId     String?
+  actorRole          String?
   note               String?
   createdAt          DateTime        @default(now())
 
   match              Match?          @relation(fields: [matchId], references: [id], onDelete: SetNull)
 
   @@index([guildId, discordId, createdAt])
+  @@index([guildId, discordId, reason, actorRole])
   @@index([matchId])
 }
 

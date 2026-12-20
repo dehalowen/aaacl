@@ -168,6 +168,7 @@ class InMemoryEloStore implements EloStore {
     const row: EloLedger = {
       id: `led_${this.seq++}`,
       ...entry,
+      actorRole: entry.actorRole ?? null,
       createdAt,
     };
     this.ledgers.push(row);
@@ -540,14 +541,14 @@ describe('Phase 3: Transactional EloLedger, 10-Rank Sync, #streaks & Dual Comman
   it('enforces Founder-only /elo-adjust + StaffAuditLog + sensitiveStaffOnly public prefix block', async () => {
     store.seedPlayer('guild_1', '123456789012345678', { elo: 1000 });
 
-    // Non-Founder denied directly
+    // Non-Founder moderator exceeding ±100 cap denied directly
     await expect(
       eloService.adjustPlayerElo({
         guildId: 'guild_1',
         actor: { discordId: 'mod_1', roleIds: ['role_mod'] },
         targetDiscordId: '123456789012345678',
-        delta: 50,
-        reason: 'Unauthorized mod elo bump',
+        delta: 150,
+        reason: 'Unauthorized mod elo bump over cap',
       }),
     ).rejects.toThrowError(AuthorizationError);
 
