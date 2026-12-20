@@ -246,7 +246,7 @@ export function createDirectDuelCommand(deps: {
   matchmakingService: MatchmakingService;
   duelManager: DuelChallengeManager;
   getClient: () => Client | null;
-  getDuelChannelId: (guildId: string) => Promise<string>;
+  getHoneypotChannelId?: (guildId: string) => Promise<string | null>;
   validateDuelPair: (params: {
     guildId: string;
     challengerDiscordId: string;
@@ -301,13 +301,15 @@ export function createDirectDuelCommand(deps: {
       return [];
     },
     async execute(ctx) {
-      const allowedChannelId = await deps.getDuelChannelId(ctx.guildId);
-      if (ctx.channelId !== allowedChannelId) {
-        await ctx.reply({
-          content: `This command can only be used in <#${allowedChannelId}>.`,
-          ephemeral: true,
-        });
-        return;
+      if (deps.getHoneypotChannelId) {
+        const honeypotId = await deps.getHoneypotChannelId(ctx.guildId);
+        if (honeypotId && ctx.channelId === honeypotId) {
+          await ctx.reply({
+            content: 'You cannot run `/1v1` inside the honeypot channel.',
+            ephemeral: true,
+          });
+          return;
+        }
       }
 
       const opponentId = String(ctx.args.player ?? '').trim();

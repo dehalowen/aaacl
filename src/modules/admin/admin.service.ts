@@ -87,14 +87,6 @@ export const AACL_CHANNEL_SPECS: readonly StaffSetupChannelSpec[] = [
     topic: 'challenge players with /1v1 @player (verified players only)',
   },
   {
-    key: 'duelChannelId',
-    name: '⚔️・player-search',
-    slug: 'player-search',
-    category: '⚔️ COMPETITIVE 1V1',
-    visibility: 'VERIFIED_ONLY',
-    topic: 'challenge players directly with /1v1 @player',
-  },
-  {
     key: 'resultsChannelId',
     name: '📊・match-results',
     slug: 'match-results',

@@ -31,6 +31,7 @@ export interface LaunchCheckRoleSnapshot {
   position: number | null;
   mustBeBelowBot: boolean;
   required: boolean;
+  managed?: boolean;
 }
 
 export interface LaunchCheckRankRow {
@@ -149,6 +150,13 @@ export function evaluateLaunchCheck(snap: LaunchCheckSnapshot): LaunchCheckResul
         label: r.label,
         severity: 'FAIL',
         detail: `<@&${r.roleId}> (pos ${r.position}) >= bot role (pos ${snap.botHighestRolePosition}) — 50013 risk!`,
+      });
+    }
+    if (r.managed && (r.label === 'Moderator' || r.label === 'Referee')) {
+      return tally({
+        label: r.label,
+        severity: 'WARN',
+        detail: `<@&${r.roleId}> is a bot-managed role — bind your real @Moderator role via /guild-config roles`,
       });
     }
     return tally({
@@ -306,7 +314,7 @@ export interface LaunchCheckCommandDeps {
       streaksChannelId: string | null;
       ticketsChannelId: string | null;
       ticketLogsChannelId: string | null;
-      duelChannelId: string | null;
+      duelChannelId?: string | null;
       staffAlertsChannelId: string | null;
       staffAuditLogChannelId: string | null;
       staffSecurityAlertsChannelId: string | null;
@@ -371,7 +379,6 @@ export function createLaunchCheckCommand(
             PermissionsBitField.Flags.CreatePrivateThreads,
           ],
         },
-        { key: 'duel', label: 'duel', id: c.duelChannelId, extraPerms: [] },
         { key: 'results', label: 'results', id: c.resultsChannelId, extraPerms: [] },
         { key: 'clips', label: 'clips', id: c.clipsChannelId, extraPerms: [] },
         { key: 'streaks', label: 'streaks', id: c.streaksChannelId, extraPerms: [] },
@@ -470,6 +477,7 @@ export function createLaunchCheckCommand(
           position: r ? r.position : null,
           mustBeBelowBot,
           required,
+          managed: Boolean(r?.managed),
         };
       };
 

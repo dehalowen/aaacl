@@ -155,7 +155,6 @@ async function runCli(): Promise<void> {
       matchmakingService: {} as MatchmakingService,
       duelManager: new DuelChallengeManager(),
       getClient: () => null,
-      getDuelChannelId: async () => '1579632052079296532',
       validateDuelPair: async () => ({
         abilityList: [],
         eloA: 1000,

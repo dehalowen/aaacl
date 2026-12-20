@@ -1017,9 +1017,9 @@ async function bootstrap(): Promise<void> {
       matchmakingService,
       duelManager,
       getClient: () => discordClient,
-      getDuelChannelId: async (guildId) => {
-        const cfg = await guildConfigService.ensureGuildConfig(guildId);
-        return cfg.duelChannelId ?? AAL_BRAND.defaultDuelChannelId;
+      getHoneypotChannelId: async (guildId) => {
+        const cfg = await guildConfigService.findByGuildId(guildId);
+        return cfg?.honeypotChannelId ?? null;
       },
       validateDuelPair: async ({ guildId, challengerDiscordId, opponentDiscordId }) => {
         const now = new Date();

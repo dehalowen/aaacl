@@ -13,7 +13,6 @@ function makeHealthySnapshot(): LaunchCheckSnapshot {
     botHighestRolePosition: 20,
     channels: [
       'search',
-      'duel',
       'results',
       'clips',
       'streaks',
@@ -56,7 +55,7 @@ function makeHealthySnapshot(): LaunchCheckSnapshot {
 }
 
 describe('Phase 15: Pre-Launch Readiness & Config Completeness', () => {
-  it('/guild-config channels exposes ticket_logs, duel, rules (<=25 options) and roles exposes max_role & quarantine', () => {
+  it('/guild-config channels exposes ticket_logs, clips, rules (no duel, <=25 options) and roles exposes max_role & quarantine', () => {
     const cmds = createPhase6Commands({} as never);
     const guildCfg = cmds.find((c) => c.name === 'guild-config')!;
     expect(guildCfg).toBeDefined();
@@ -65,7 +64,7 @@ describe('Phase 15: Pre-Launch Readiness & Config Completeness', () => {
     const channelOptNames = (channelsSub.options ?? []).map((o) => o.name);
     expect(channelOptNames.length).toBeLessThanOrEqual(25);
     expect(channelOptNames).toContain('ticket_logs');
-    expect(channelOptNames).toContain('duel');
+    expect(channelOptNames).not.toContain('duel');
     expect(channelOptNames).toContain('clips');
     expect(channelOptNames).toContain('rules');
 
@@ -80,7 +79,7 @@ describe('Phase 15: Pre-Launch Readiness & Config Completeness', () => {
     const blueprintKeys = AACL_CHANNEL_SPECS.map((b) => b.key);
     expect(blueprintKeys).toContain('clipsChannelId');
     expect(blueprintKeys).toContain('ticketLogsChannelId');
-    expect(blueprintKeys).toContain('duelChannelId');
+    expect(blueprintKeys).not.toContain('duelChannelId');
   });
 
   it('/launch-check returns READY FOR LAUNCH when all channels, permissions, role hierarchy, DB ranks, OAuth & og-banner pass', () => {
@@ -109,6 +108,18 @@ describe('Phase 15: Pre-Launch Readiness & Config Completeness', () => {
     const serialized = JSON.stringify(embedJson);
     expect(serialized).toContain('ticket_logs');
     expect(serialized).toContain('50013 risk');
+  });
+
+  it('/launch-check warns when Moderator role is bot-managed (role.managed === true)', () => {
+    const snap = makeHealthySnapshot();
+    const modRole = snap.roles.find((r) => r.label === 'Moderator')!;
+    modRole.managed = true;
+    const res = evaluateLaunchCheck(snap);
+    expect(res.ready).toBe(true);
+    expect(res.warnCount).toBe(1);
+    const modItem = res.roles.find((i) => i.label === 'Moderator')!;
+    expect(modItem.severity).toBe('WARN');
+    expect(modItem.detail).toContain('bot-managed role');
   });
 
   it('/launch-check flags legacy DB ELO thresholds', () => {

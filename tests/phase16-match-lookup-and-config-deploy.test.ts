@@ -71,7 +71,7 @@ function baseMatch(overrides: Partial<Match> = {}): Match {
 }
 
 describe('Phase 16: /guild-config channels JSON Payload & /match Full Dossier Lookup', () => {
-  it('serializes all 14 /guild-config channels options (including ticket_logs, duel, clips, rules) into Discord JSON payload', () => {
+  it('serializes all 13 /guild-config channels options (ticket_logs, clips, rules; no duel) into Discord JSON payload', () => {
     const registry = new CommandRegistry();
     registry.registerMany(createPhase6Commands({} as never));
     const payloads = registry.buildSlashCommandPayloads();
@@ -83,9 +83,9 @@ describe('Phase 16: /guild-config channels JSON Payload & /match Full Dossier Lo
     ) as { options?: Array<{ name: string }> } | undefined;
     expect(channelsSub).toBeDefined();
     const names = (channelsSub?.options ?? []).map((o) => o.name);
-    expect(names).toHaveLength(14);
+    expect(names).toHaveLength(13);
     expect(names).toContain('ticket_logs');
-    expect(names).toContain('duel');
+    expect(names).not.toContain('duel');
     expect(names).toContain('clips');
     expect(names).toContain('rules');
   });

@@ -107,9 +107,8 @@ export function createPhase6Commands(
               {
                 name: 'Channels',
                 value: [
-                  `search: ${ch(c.searchChannelId)} | duel: ${ch(c.duelChannelId)} | results: ${ch(c.resultsChannelId)}`,
-                  `clips: ${ch(c.clipsChannelId)} | streaks: ${ch(c.streaksChannelId)}`,
-                  `tickets: ${ch(c.ticketsChannelId)} | ticket logs: ${ch(c.ticketLogsChannelId)}`,
+                  `search: ${ch(c.searchChannelId)} | results: ${ch(c.resultsChannelId)} | clips: ${ch(c.clipsChannelId)}`,
+                  `streaks: ${ch(c.streaksChannelId)} | tickets: ${ch(c.ticketsChannelId)} | ticket logs: ${ch(c.ticketLogsChannelId)}`,
                   `welcome: ${ch(c.welcomeChannelId)} | verification: ${ch(c.verificationChannelId)} | rules: ${ch(c.rulesChannelId)}`,
                   `honeypot: ${ch(c.honeypotChannelId)}`,
                   `alerts: ${ch(c.staffAlertsChannelId)} | audit log: ${ch(c.staffAuditLogChannelId)}`,
@@ -160,7 +159,6 @@ export function createPhase6Commands(
         description: 'pick server channels for matches, logs, and alerts',
         options: [
           { name: 'search', description: '1v1 search channel', type: 'channel', required: false },
-          { name: 'duel', description: 'direct /1v1 duel channel (e.g. #player-search)', type: 'channel', required: false },
           { name: 'results', description: 'match results channel', type: 'channel', required: false },
           { name: 'clips', description: '1v1 proof clips archive channel', type: 'channel', required: false },
           { name: 'streaks', description: 'win streaks channel', type: 'channel', required: false },
@@ -183,7 +181,6 @@ export function createPhase6Commands(
             section: 'channels',
             updates: {
               searchChannelId: pick('search'),
-              duelChannelId: pick('duel'),
               resultsChannelId: pick('results'),
               clipsChannelId: pick('clips'),
               streaksChannelId: pick('streaks'),

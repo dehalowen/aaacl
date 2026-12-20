@@ -16,6 +16,7 @@ import {
 import {
   DuelChallengeManager,
   buildDuelChallengePayload,
+  createDirectDuelCommand,
   resolveDuelMatchMode,
 } from '../../src/modules/matches/duel.discord.js';
 import { previewMatchStakes } from '../../src/modules/elo/aacl-elo-calculator.js';
@@ -164,7 +165,7 @@ describe('Phase 7: AAL Rebrand, /leaderboard Router Integration, Zombie Match Gu
     expect(desc).not.toContain('General / Clan Support');
   });
 
-  it('4. DuelChallengeManager enforces atomic claim, cooldowns, auto-mode detection, and clean duel payload', () => {
+  it('4. DuelChallengeManager enforces atomic claim, cooldowns, auto-mode detection, and clean duel payload', async () => {
     const mgr = new DuelChallengeManager();
     const wait0 = mgr.checkAndSetCooldown('g1', 'u1', 1000);
     expect(wait0).toBe(0);
@@ -219,5 +220,52 @@ describe('Phase 7: AAL Rebrand, /leaderboard Router Integration, Zombie Match Gu
     expect(c1.ok).toBe(true);
     const c2 = mgr.claim(duel.id);
     expect(c2.ok).toBe(false);
+
+    // /1v1 runs in any normal text channel without duelChannelId and blocks honeypot
+    const duelCmd = createDirectDuelCommand({
+      matchmakingService: {} as never,
+      duelManager: new DuelChallengeManager(),
+      getClient: () => null,
+      getHoneypotChannelId: async () => '999999999999999999',
+      validateDuelPair: async () => ({
+        abilityList: [abF2P, abP2W],
+        eloA: 1000,
+        matchesPlayedA: 0,
+        eloB: 1000,
+        matchesPlayedB: 0,
+        priorMatches24h: 0,
+      }),
+      logger: silentLogger,
+    });
+    const replies: Array<{ content?: string; ephemeral?: boolean }> = [];
+    await duelCmd.execute!({
+      source: 'slash',
+      guildId: 'g1',
+      channelId: '999999999999999999',
+      actorDiscordId: 'u1',
+      actorRoleIds: [],
+      actorLevel: 'PLAYER',
+      commandName: '1v1',
+      args: { player: 'u2', my_ability: 'fire', opponent_ability: 'fire' },
+      rawPrefixArgs: [],
+      reply: async (p) => { replies.push(p); },
+    });
+    expect(replies[0]?.content).toContain('honeypot');
+
+    replies.length = 0;
+    await duelCmd.execute!({
+      source: 'slash',
+      guildId: 'g1',
+      channelId: 'any-normal-channel-123',
+      actorDiscordId: 'u1',
+      actorRoleIds: [],
+      actorLevel: 'PLAYER',
+      commandName: '1v1',
+      args: { player: 'u2', my_ability: 'fire', opponent_ability: 'angelic' },
+      rawPrefixArgs: [],
+      reply: async (p) => { replies.push(p); },
+    });
+    expect(replies[0]?.content).toBeDefined();
+    expect(replies[0]?.content).not.toContain('only be used in');
   });
 });
