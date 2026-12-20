@@ -44,6 +44,7 @@ export function isBountyActive(currentWinStreak: number): boolean {
 }
 
 export function getTierAuraClass(rankNumber: number): string {
+  if (rankNumber >= 11) return 'aura-max';
   if (rankNumber >= 10) return 'aura-singularity';
   if (rankNumber >= 7) return 'aura-amethyst';
   if (rankNumber >= 4) return 'aura-plasma';
@@ -55,9 +56,9 @@ export function formatPromotionTension(params: {
   eloToNextRank: number;
 }): string {
   if (!params.nextRank) {
-    return 'PEAK TIER r10 — APEX';
+    return 'MAX TIER — UNCAPPED';
   }
-  if (params.eloToNextRank <= 25) {
+  if (params.eloToNextRank <= 10) {
     return `${params.eloToNextRank} ELO to ${params.nextRank.name} — 1 win away!`;
   }
   return `${params.eloToNextRank} ELO to ${params.nextRank.name}`;

@@ -15,14 +15,14 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
   it('matches exact numerical benchmarks (1000v1000, 1300v1000 favorite win, 1000v1300 upset)', () => {
     const stdA = (elo: number) => ({ elo, rankedMatchesPlayed: 15 }); // K=32
 
-    // 1000 vs 1000
+    // 1000 vs 1000 (K=20)
     const eq30 = calculateAaclMatchElo(stdA(1000), stdA(1000), 3, 0, 0);
-    expect(eq30.deltaA).toBe(16);
-    expect(eq30.deltaB).toBe(-16);
+    expect(eq30.deltaA).toBe(10);
+    expect(eq30.deltaB).toBe(-10);
 
     const eq21 = calculateAaclMatchElo(stdA(1000), stdA(1000), 2, 1, 0);
-    expect(eq21.deltaA).toBe(11);
-    expect(eq21.deltaB).toBe(-11);
+    expect(eq21.deltaA).toBe(7);
+    expect(eq21.deltaB).toBe(-7);
 
     const eqDraw = calculateAaclMatchElo(stdA(1000), stdA(1000), 1.5, 1.5, 0);
     expect(eqDraw.deltaA).toBe(0);
@@ -30,21 +30,21 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
 
     // 1300 vs 1000 (300 Elo gap allowed; favorite NEVER loses Elo)
     const fav30 = calculateAaclMatchElo(stdA(1300), stdA(1000), 3, 0, 0);
-    expect(fav30.deltaA).toBe(5);
-    expect(fav30.deltaB).toBe(-5);
+    expect(fav30.deltaA).toBe(3);
+    expect(fav30.deltaB).toBe(-3);
 
     const fav21 = calculateAaclMatchElo(stdA(1300), stdA(1000), 2, 1, 0);
-    expect(fav21.deltaA).toBe(3);
-    expect(fav21.deltaB).toBe(-3);
+    expect(fav21.deltaA).toBe(2);
+    expect(fav21.deltaB).toBe(-2);
 
     // 1000 beats 1300 (upset)
     const upset21 = calculateAaclMatchElo(stdA(1000), stdA(1300), 2, 1, 0);
-    expect(upset21.deltaA).toBe(18);
-    expect(upset21.deltaB).toBe(-18);
+    expect(upset21.deltaA).toBe(11);
+    expect(upset21.deltaB).toBe(-11);
 
     const upset30 = calculateAaclMatchElo(stdA(1000), stdA(1300), 3, 0, 0);
-    expect(upset30.deltaA).toBe(27);
-    expect(upset30.deltaB).toBe(-27);
+    expect(upset30.deltaA).toBe(17);
+    expect(upset30.deltaB).toBe(-17);
   });
 
   it('satisfies all global invariants across ratings 0..3000 (including >300, >500, >1000 gaps)', () => {
@@ -117,7 +117,7 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
     expect(getPlayerKFactor(10)).toBe(STANDARD_K_FACTOR);
     expect(getPlayerKFactor(50)).toBe(STANDARD_K_FACTOR);
 
-    // Placement player (K=40) beats Veteran (K=32) at equal 1000 Elo 3-0
+    // Rebalanced half-K: K=20 for both placement and standard
     const asym = calculateAaclMatchElo(
       { elo: 1000, rankedMatchesPlayed: 3 },
       { elo: 1000, rankedMatchesPlayed: 20 },
@@ -125,10 +125,10 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
       0,
       0,
     );
-    expect(asym.kFactorA).toBe(40);
-    expect(asym.kFactorB).toBe(32);
-    expect(asym.deltaA).toBe(20); // 40 * 0.5 * 1.0
-    expect(asym.deltaB).toBe(-16); // -32 * 0.5 * 1.0
+    expect(asym.kFactorA).toBe(20);
+    expect(asym.kFactorB).toBe(20);
+    expect(asym.deltaA).toBe(10); // 20 * 0.5 * 1.0
+    expect(asym.deltaB).toBe(-10); // -20 * 0.5 * 1.0
   });
 
   it('enforces same-opponent 24h multiplier schedule (1.0, 1.0, 0.5, 0.25, 0) and Elo floor 0', () => {
@@ -146,8 +146,8 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
       0,
       2,
     );
-    expect(match3.deltaA).toBe(8);
-    expect(match3.deltaB).toBe(-8);
+    expect(match3.deltaA).toBe(5);
+    expect(match3.deltaB).toBe(-5);
 
     const match4 = calculateAaclMatchElo(
       { elo: 1000, rankedMatchesPlayed: 15 },
@@ -156,8 +156,8 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
       0,
       3,
     );
-    expect(match4.deltaA).toBe(4);
-    expect(match4.deltaB).toBe(-4);
+    expect(match4.deltaA).toBe(3);
+    expect(match4.deltaB).toBe(-3);
 
     const match5 = calculateAaclMatchElo(
       { elo: 1000, rankedMatchesPlayed: 15 },
@@ -169,7 +169,7 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
     expect(match5.deltaA).toBe(0);
     expect(match5.deltaB).toBe(0);
 
-    // Elo floor 0 check (5 vs 5 -> normal loss -16 clamped to floor 0)
+    // Elo floor 0 check (5 vs 5 -> normal loss -10 clamped to floor 0)
     const nearFloor = calculateAaclMatchElo(
       { elo: 5, rankedMatchesPlayed: 15 },
       { elo: 5, rankedMatchesPlayed: 15 },
@@ -177,7 +177,7 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
       0,
       0,
     );
-    expect(nearFloor.deltaB).toBe(-16);
+    expect(nearFloor.deltaB).toBe(-10);
     expect(nearFloor.eloAfterB).toBe(0);
   });
 
@@ -210,31 +210,31 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
     expect(preview.multiplierPercent).toBe(50);
     expect(preview.isBlockedByDailyLimit).toBe(false);
     expect(preview.outcomes.win3_0.deltaA).toBe(2);
-    expect(preview.outcomes.loss0_3.deltaB).toBe(14);
+    expect(preview.outcomes.loss0_3.deltaB).toBe(8);
 
-    // Forfeit penalty: normal 3-0 at 1000v1000 (K=32) gives winner +16, offender -16 -> extra -9 burned so offender loses -25
+    // Forfeit penalty: normal 3-0 at 1000v1000 (K=20) gives winner +10, offender -10 -> extra -15 burned so offender loses -25
     const forfeit = calculateForfeitPenalty(
       { elo: 1000, rankedMatchesPlayed: 15 },
       { elo: 1000, rankedMatchesPlayed: 15 },
       0,
       25,
     );
-    expect(forfeit.normalWinnerDelta).toBe(16); // Opponent does NOT get extra penalty Elo!
-    expect(forfeit.normalOffenderDelta).toBe(-16);
-    expect(forfeit.extraBurnedElo).toBe(9);
+    expect(forfeit.normalWinnerDelta).toBe(10); // Opponent does NOT get extra penalty Elo!
+    expect(forfeit.normalOffenderDelta).toBe(-10);
+    expect(forfeit.extraBurnedElo).toBe(15);
     expect(forfeit.offenderTotalDelta).toBe(-25);
-    expect(forfeit.winnerEloAfter).toBe(1016);
+    expect(forfeit.winnerEloAfter).toBe(1010);
     expect(forfeit.offenderEloAfter).toBe(975);
 
-    // When normal loss already exceeds 25 (e.g., 1300 loses to 1000 = -27), extraBurnedElo = 0
+    // When normal loss (17) is below minimum penalty 25, extraBurnedElo = 8
     const heavyForfeit = calculateForfeitPenalty(
       { elo: 1000, rankedMatchesPlayed: 15 },
       { elo: 1300, rankedMatchesPlayed: 15 },
       0,
       25,
     );
-    expect(heavyForfeit.normalWinnerDelta).toBe(27);
-    expect(heavyForfeit.offenderTotalDelta).toBe(-27);
-    expect(heavyForfeit.extraBurnedElo).toBe(0);
+    expect(heavyForfeit.normalWinnerDelta).toBe(17);
+    expect(heavyForfeit.offenderTotalDelta).toBe(-25);
+    expect(heavyForfeit.extraBurnedElo).toBe(8);
   });
 });

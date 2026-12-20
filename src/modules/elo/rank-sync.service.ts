@@ -81,6 +81,25 @@ export function findRankByCode(
   return list.find((r) => r.code === code);
 }
 
+export const MAX_TIER_MIN_ELO = 2200;
+export const MAX_LEVEL_STEP_ELO = 100;
+
+export function getMaxLevel(elo: number): number | null {
+  const clamped = Math.max(0, Math.round(elo));
+  if (clamped < MAX_TIER_MIN_ELO) return null;
+  return Math.floor((clamped - MAX_TIER_MIN_ELO) / MAX_LEVEL_STEP_ELO) + 1;
+}
+
+export function formatRankLabelForElo(
+  elo: number,
+  fallbackRank?: Pick<RankTierDefinition, 'rankNumber' | 'name'>,
+): string {
+  const lv = getMaxLevel(elo);
+  if (lv !== null) return `MAX Lv.${lv}`;
+  if (fallbackRank) return formatRankDisplay(fallbackRank);
+  return formatRankDisplay(resolveRankForElo(elo, getDefaultRankDefinitions()));
+}
+
 export function getNextRankProgress(
   elo: number,
   ranks: readonly RankTierDefinition[],
@@ -90,28 +109,61 @@ export function getNextRankProgress(
   eloToNextRank: number | null;
   progressPercent: number;
 } {
+  const clampedElo = Math.max(0, Math.round(elo));
   const sorted = [
     ...(ranks.length > 0 ? ranks : getDefaultRankDefinitions()),
   ].sort((a, b) => a.rankNumber - b.rankNumber);
 
-  const currentRank = resolveRankForElo(elo, sorted);
+  const maxLv = getMaxLevel(clampedElo);
+  if (maxLv !== null) {
+    const tierStart = MAX_TIER_MIN_ELO + (maxLv - 1) * MAX_LEVEL_STEP_ELO;
+    const nextStart = MAX_TIER_MIN_ELO + maxLv * MAX_LEVEL_STEP_ELO;
+    const intoTier = Math.max(0, clampedElo - tierStart);
+    const progressPercent = Math.min(
+      99,
+      Math.max(0, Math.floor((intoTier / MAX_LEVEL_STEP_ELO) * 100)),
+    );
+    return {
+      currentRank: {
+        rankNumber: 10 + maxLv,
+        code: `MAX_LV_${maxLv}`,
+        name: `MAX Lv.${maxLv}`,
+        minElo: tierStart,
+        maxElo: nextStart - 1,
+        discordRoleId: null,
+        colorHex: '#FACC15',
+      },
+      nextRank: {
+        rankNumber: 10 + maxLv + 1,
+        code: `MAX_LV_${maxLv + 1}`,
+        name: `MAX Lv.${maxLv + 1}`,
+        minElo: nextStart,
+        maxElo: null,
+        discordRoleId: null,
+        colorHex: '#FACC15',
+      },
+      eloToNextRank: Math.max(1, nextStart - clampedElo),
+      progressPercent,
+    };
+  }
+
+  const currentRank = resolveRankForElo(clampedElo, sorted);
   const currentIdx = sorted.findIndex((r) => r.code === currentRank.code);
   const nextRank =
     currentIdx >= 0 && currentIdx + 1 < sorted.length
       ? sorted[currentIdx + 1]!
-      : null;
-
-  if (!nextRank) {
-    return {
-      currentRank,
-      nextRank: null,
-      eloToNextRank: null,
-      progressPercent: 100,
-    };
-  }
+      : {
+          rankNumber: 11,
+          code: 'MAX_LV_1',
+          name: 'MAX Lv.1',
+          minElo: MAX_TIER_MIN_ELO,
+          maxElo: null,
+          discordRoleId: null,
+          colorHex: '#FACC15',
+        };
 
   const span = Math.max(1, nextRank.minElo - currentRank.minElo);
-  const intoTier = Math.max(0, elo - currentRank.minElo);
+  const intoTier = Math.max(0, clampedElo - currentRank.minElo);
   const progressPercent = Math.min(
     99,
     Math.max(0, Math.floor((intoTier / span) * 100)),
@@ -120,7 +172,7 @@ export function getNextRankProgress(
   return {
     currentRank,
     nextRank,
-    eloToNextRank: Math.max(1, nextRank.minElo - elo),
+    eloToNextRank: Math.max(1, nextRank.minElo - clampedElo),
     progressPercent,
   };
 }
@@ -149,22 +201,34 @@ export class RankSyncService {
     previousElo: number;
     newElo: number;
     ranks: readonly RankTierDefinition[];
+    maxRoleId?: string | null;
   }): Promise<RankSyncOutcome> {
     const previousRank = resolveRankForElo(params.previousElo, params.ranks);
     const newRank = resolveRankForElo(params.newElo, params.ranks);
+    const prevMaxLv = getMaxLevel(params.previousElo) ?? 0;
+    const newMaxLv = getMaxLevel(params.newElo) ?? 0;
 
     const direction: RankSyncOutcome['direction'] =
-      newRank.rankNumber > previousRank.rankNumber
+      newMaxLv > prevMaxLv || (newMaxLv === prevMaxLv && newRank.rankNumber > previousRank.rankNumber)
         ? 'PROMOTED'
-        : newRank.rankNumber < previousRank.rankNumber
+        : newMaxLv < prevMaxLv || (newMaxLv === prevMaxLv && newRank.rankNumber < previousRank.rankNumber)
           ? 'DEMOTED'
           : 'UNCHANGED';
+
+    // Target role: if >= 2200 and maxRoleId configured, use maxRoleId; otherwise fall back to r10
+    const targetRoleId =
+      newMaxLv > 0 && params.maxRoleId
+        ? params.maxRoleId
+        : newRank.discordRoleId;
 
     const managedRankRoleIds = new Set(
       params.ranks
         .map((r) => r.discordRoleId)
         .filter((id): id is string => Boolean(id)),
     );
+    if (params.maxRoleId) {
+      managedRankRoleIds.add(params.maxRoleId);
+    }
 
     const rolesAdded: string[] = [];
     const rolesRemoved: string[] = [];
@@ -173,6 +237,8 @@ export class RankSyncService {
       return { previousRank, newRank, direction, rolesAdded, rolesRemoved };
     }
 
+    const rankLabel = formatRankLabelForElo(params.newElo, newRank);
+
     try {
       const currentRoles = await this.roleAdapter.getMemberRoleIds(
         params.guildId,
@@ -180,27 +246,27 @@ export class RankSyncService {
       );
       const currentRoleSet = new Set(currentRoles);
 
-      // Remove ONLY stale EloRankDefinition roles — NEVER touch Staff, Founder, Verified, or Booster roles
+      // Remove ONLY stale rank/MAX roles — NEVER touch Staff, Founder, Verified, or Booster roles
       for (const roleId of managedRankRoleIds) {
-        if (roleId !== newRank.discordRoleId && currentRoleSet.has(roleId)) {
+        if (roleId !== targetRoleId && currentRoleSet.has(roleId)) {
           await this.roleAdapter.removeRole(
             params.guildId,
             params.discordId,
             roleId,
-            `AACL Rank Sync: ${formatRankDisplay(newRank)} (${params.newElo} Elo)`,
+            `AAL Rank Sync: ${rankLabel} (${params.newElo} Elo)`,
           );
           rolesRemoved.push(roleId);
         }
       }
 
-      if (newRank.discordRoleId && !currentRoleSet.has(newRank.discordRoleId)) {
+      if (targetRoleId && !currentRoleSet.has(targetRoleId)) {
         await this.roleAdapter.addRole(
           params.guildId,
           params.discordId,
-          newRank.discordRoleId,
-          `AACL Rank Sync: ${formatRankDisplay(newRank)} (${params.newElo} Elo)`,
+          targetRoleId,
+          `AAL Rank Sync: ${rankLabel} (${params.newElo} Elo)`,
         );
-        rolesAdded.push(newRank.discordRoleId);
+        rolesAdded.push(targetRoleId);
       }
     } catch (err) {
       this.logger.warn(

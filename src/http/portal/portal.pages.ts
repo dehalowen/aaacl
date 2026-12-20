@@ -49,6 +49,7 @@ const BADGE_AND_AURA_CSS = `
 .aura-plasma{border-color:rgba(168,85,247,0.5);box-shadow:0 24px 60px rgba(0,0,0,0.55),0 0 42px rgba(124,58,237,0.34)}
 .aura-amethyst{border-color:rgba(236,72,153,0.52);box-shadow:0 24px 60px rgba(0,0,0,0.55),0 0 48px rgba(190,24,93,0.32),0 0 24px rgba(147,51,234,0.3)}
 .aura-singularity{border-color:rgba(250,204,21,0.68);box-shadow:0 24px 60px rgba(0,0,0,0.6),0 0 55px rgba(250,204,21,0.24),0 0 38px rgba(147,51,234,0.45)}
+.aura-max{border-color:rgba(253,224,71,0.85);background-image:linear-gradient(145deg,rgba(250,204,21,0.12),rgba(168,85,247,0.16),rgba(10,8,20,0.92));box-shadow:0 24px 64px rgba(0,0,0,0.68),0 0 60px rgba(250,204,21,0.3),0 0 44px rgba(192,132,252,0.52)}
 .fomo-banner{margin:20px 0 24px;padding:20px 24px;border-radius:18px;background:linear-gradient(135deg,rgba(124,58,237,0.24),rgba(239,68,68,0.16),rgba(245,158,11,0.14));border:1px solid rgba(250,204,21,0.52);box-shadow:0 0 38px rgba(124,58,237,0.24);display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
 .fomo-banner strong{color:#FEF08A;letter-spacing:.05em}
 `;
@@ -333,7 +334,7 @@ export function renderOAuthSuccessPage(
         <h2 class="op-handle">@${escapeHtml(result.robloxUsername)}</h2>
         <div class="op-sub">${escapeHtml(result.robloxDisplayName)} • ID <span class="mono">${escapeHtml(result.robloxUserId)}</span></div>
         <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
-          <span class="rank-badge">r4 • 1000 ELO</span>
+          <span class="rank-badge">r1 • 1000 ELO</span>
           <span class="pill ${hasWarning ? 'pill-amber' : 'pill-emerald'}" style="padding:3px 10px;font-size:11px;">${hasWarning ? 'ROLE SYNC PENDING' : 'VERIFIED'}</span>
         </div>
       </div>

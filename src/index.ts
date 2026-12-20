@@ -333,6 +333,7 @@ async function bootstrap(): Promise<void> {
         guildId,
         currentSeasonNumber: config.currentSeasonNumber,
         leaverPenaltyTotalElo: config.leaverPenaltyTotalElo,
+        maxRoleId: config.maxRoleId,
         streakConfig: {
           streaksChannelId: config.streaksChannelId,
           streakMilestones: config.streakMilestones,

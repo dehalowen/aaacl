@@ -7,6 +7,7 @@ import type {
 } from '@prisma/client';
 import {
   formatRankDisplay,
+  formatRankLabelForElo,
   getDefaultRankDefinitions,
   getNextRankProgress,
   resolveRankForElo,
@@ -642,7 +643,7 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
           elo: p.elo,
           peakElo: p.peakElo,
           rankNumber: tier.rankNumber,
-          rankName: formatRankDisplay(tier),
+          rankName: formatRankLabelForElo(p.elo, tier),
           wins: p.wins,
           losses: p.losses,
           draws: p.draws,
@@ -867,9 +868,9 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
         elo: profile.elo,
         peakElo: profile.peakElo,
         rankNumber: progress.currentRank.rankNumber,
-        rankName: formatRankDisplay(progress.currentRank),
-        peakRankName: formatRankDisplay(peakRank),
-        nextRankName: progress.nextRank ? formatRankDisplay(progress.nextRank) : null,
+        rankName: formatRankLabelForElo(profile.elo, progress.currentRank),
+        peakRankName: formatRankLabelForElo(profile.peakElo, peakRank),
+        nextRankName: progress.nextRank ? progress.nextRank.name : null,
         eloToNextRank: progress.eloToNextRank,
         progressPercent: progress.progressPercent,
         promotionTension: formatPromotionTension({
@@ -966,7 +967,7 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
           eloBefore: eloABefore,
           eloAfter: match.playerAEloAfter,
           eloDelta: match.playerAEloDelta,
-          rankName: formatRankDisplay(resolveRankForElo(eloA, ranks)),
+          rankName: formatRankLabelForElo(eloA, resolveRankForElo(eloA, ranks)),
           videoUrl: sanitizeExternalHttpsUrl(match.playerAVideoUrl),
         },
         playerB: match.playerBDiscordId
@@ -978,7 +979,7 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
               eloBefore: eloBBefore,
               eloAfter: match.playerBEloAfter,
               eloDelta: match.playerBEloDelta,
-              rankName: formatRankDisplay(resolveRankForElo(eloB, ranks)),
+              rankName: formatRankLabelForElo(eloB, resolveRankForElo(eloB, ranks)),
               videoUrl: sanitizeExternalHttpsUrl(match.playerBVideoUrl),
             }
           : null,
@@ -1077,7 +1078,7 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
             id: p.robloxUserId ?? p.discordId,
             username: p.robloxUsername ?? `Operator_${p.discordId.slice(-4)}`,
             elo: p.elo,
-            rankName: formatRankDisplay(resolveRankForElo(p.elo, ranks)),
+            rankName: formatRankLabelForElo(p.elo, resolveRankForElo(p.elo, ranks)),
           })),
           matches: matchRows.map((m) => ({
             matchCode: m.matchCode,

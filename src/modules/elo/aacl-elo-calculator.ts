@@ -3,8 +3,8 @@ import { ValidationError } from '../../shared/errors.js';
 export const STARTING_ELO = 1000;
 export const MIN_ELO_FLOOR = 0;
 export const PLACEMENT_MATCH_THRESHOLD = 10;
-export const PLACEMENT_K_FACTOR = 40;
-export const STANDARD_K_FACTOR = 32;
+export const PLACEMENT_K_FACTOR = 20;
+export const STANDARD_K_FACTOR = 20;
 export const MAX_DAILY_MATCHES_SAME_OPPONENT = 4;
 
 export const VALID_THREE_ROUND_SCORES = [

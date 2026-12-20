@@ -45,6 +45,7 @@ export interface EloGuildPolicy {
   guildId: string;
   currentSeasonNumber: number;
   leaverPenaltyTotalElo: number;
+  maxRoleId?: string | null;
   streakConfig: StreakConfig;
   rbacPolicy: RbacGuildPolicy;
 }
@@ -427,6 +428,7 @@ export class EloService {
         previousElo: profileA.elo,
         newElo: eloAfterA,
         ranks,
+        maxRoleId: policy.maxRoleId,
       }),
       this.rankSyncService.syncPlayerRankRole({
         guildId: input.guildId,
@@ -434,6 +436,7 @@ export class EloService {
         previousElo: profileB.elo,
         newElo: eloAfterB,
         ranks,
+        maxRoleId: policy.maxRoleId,
       }),
     ]);
 
@@ -784,6 +787,7 @@ export class EloService {
         previousElo: txRes.eloBeforeA,
         newElo: txRes.eloAfterA,
         ranks,
+        maxRoleId: policy.maxRoleId,
       }),
       this.rankSyncService.syncPlayerRankRole({
         guildId: input.guildId,
@@ -791,6 +795,7 @@ export class EloService {
         previousElo: txRes.eloBeforeB,
         newElo: txRes.eloAfterB,
         ranks,
+        maxRoleId: policy.maxRoleId,
       }),
     ]);
 
@@ -911,6 +916,7 @@ export class EloService {
       throw new ConflictError(res.error, 'MATCH_REVERSAL_FAILED');
     }
 
+    const policy = await this.loadGuildPolicy(params.guildId);
     await Promise.all([
       this.rankSyncService.syncPlayerRankRole({
         guildId: params.guildId,
@@ -918,6 +924,7 @@ export class EloService {
         previousElo: res.eloAfterA - res.deltaA,
         newElo: res.eloAfterA,
         ranks,
+        maxRoleId: policy.maxRoleId,
       }),
       ...(res.match.playerBDiscordId
         ? [
@@ -927,6 +934,7 @@ export class EloService {
               previousElo: res.eloAfterB - res.deltaB,
               newElo: res.eloAfterB,
               ranks,
+              maxRoleId: policy.maxRoleId,
             }),
           ]
         : []),
@@ -1183,6 +1191,7 @@ export class EloService {
       previousElo: eloBefore,
       newElo: eloAfter,
       ranks,
+      maxRoleId: policy.maxRoleId,
     });
 
     return { profile: updatedProfile, ledger, rankSync, actorRole };
@@ -1274,6 +1283,7 @@ export class EloService {
       previousElo: eloBefore,
       newElo: eloAfter,
       ranks,
+      maxRoleId: policy.maxRoleId,
     });
 
     return { profile: updatedProfile, ledger, rankSync };

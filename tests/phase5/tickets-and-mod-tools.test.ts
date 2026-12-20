@@ -969,7 +969,7 @@ describe('Phase 5: Dispute Tickets, /match-resolve & Zero-Trust Mod Commands', (
 
     expect(resolved.match.status).toBe('FORFEITED');
     expect(resolved.eloOutcome?.deltaA).toBe(-25); // burned penalty
-    expect(resolved.eloOutcome?.deltaB).toBe(16); // normal 3-0 gain, no extra penalty transferred
+    expect(resolved.eloOutcome?.deltaB).toBe(10); // normal 3-0 gain, no extra penalty transferred
     expect(resolved.queueBan?.targetDiscordId).toBe('100000000000000001');
     expect(resolved.ticketsClosed).toBe(1);
 

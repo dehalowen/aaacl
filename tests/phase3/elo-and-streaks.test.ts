@@ -400,10 +400,10 @@ describe('Phase 3: Transactional EloLedger, 10-Rank Sync, #streaks & Dual Comman
     });
 
     expect(first.alreadyApplied).toBe(false);
-    expect(first.deltaA).toBe(16);
-    expect(first.eloAfterA).toBe(1016);
-    expect(first.deltaB).toBe(-16);
-    expect(first.eloAfterB).toBe(984);
+    expect(first.deltaA).toBe(10);
+    expect(first.eloAfterA).toBe(1010);
+    expect(first.deltaB).toBe(-10);
+    expect(first.eloAfterB).toBe(990);
 
     // Duplicate confirmation with same matchId -> idempotent NO-OP
     const duplicate = await eloService.applyRankedMatchOutcome({
@@ -418,26 +418,25 @@ describe('Phase 3: Transactional EloLedger, 10-Rank Sync, #streaks & Dual Comman
     });
     expect(duplicate.alreadyApplied).toBe(true);
     expect(store.ledgers).toHaveLength(2);
-    expect((await store.findPlayer('guild_1', 'pA'))?.elo).toBe(1016);
-
+    expect((await store.findPlayer('guild_1', 'pA'))?.elo).toBe(1010);
     // Elo Earned Today
-    expect(await eloService.getEloEarnedToday('guild_1', 'pA', today)).toBe(16);
-    expect(await eloService.getEloEarnedToday('guild_1', 'pB', today)).toBe(-16);
+    expect(await eloService.getEloEarnedToday('guild_1', 'pA', today)).toBe(10);
+    expect(await eloService.getEloEarnedToday('guild_1', 'pB', today)).toBe(-10);
   });
 
   it('auto promotes and auto demotes across all 10 rank boundaries while NEVER touching non-rank roles', async () => {
     const ranks = await eloService.getRankDefinitions('guild_1');
     expect(resolveRankForElo(0, ranks).code).toBe('RANK_1_STARTER');
-    expect(resolveRankForElo(799, ranks).code).toBe('RANK_1_STARTER');
-    expect(resolveRankForElo(800, ranks).code).toBe('RANK_2_BEGINNER');
-    expect(resolveRankForElo(999, ranks).code).toBe('RANK_3_LEARNER');
-    expect(resolveRankForElo(1000, ranks).code).toBe('RANK_4_IMPROVING');
-    expect(resolveRankForElo(1599, ranks).code).toBe('RANK_9_MASTER');
-    expect(resolveRankForElo(1600, ranks).code).toBe('RANK_10_ELITE');
+    expect(resolveRankForElo(1099, ranks).code).toBe('RANK_1_STARTER');
+    expect(resolveRankForElo(1100, ranks).code).toBe('RANK_2_BEGINNER');
+    expect(resolveRankForElo(1299, ranks).code).toBe('RANK_3_LEARNER');
+    expect(resolveRankForElo(1300, ranks).code).toBe('RANK_4_IMPROVING');
+    expect(resolveRankForElo(2049, ranks).code).toBe('RANK_9_MASTER');
+    expect(resolveRankForElo(2050, ranks).code).toBe('RANK_10_ELITE');
 
-    // Seed pA at 795 (Starter) with Verified, Booster, and Staff roles + Rank 1 role
-    store.seedPlayer('guild_1', 'pA', { elo: 795, rankedMatchesPlayed: 15 });
-    store.seedPlayer('guild_1', 'pB', { elo: 805, rankedMatchesPlayed: 15 });
+    // Seed pA at 1095 (r1) and pB at 1105 (r2) with non-rank roles intact
+    store.seedPlayer('guild_1', 'pA', { elo: 1095, rankedMatchesPlayed: 15 });
+    store.seedPlayer('guild_1', 'pB', { elo: 1105, rankedMatchesPlayed: 15 });
 
     memberRoles.set(
       'pA',

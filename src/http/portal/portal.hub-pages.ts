@@ -467,21 +467,30 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
   function calc(){
     if(!eA||!eB||!grid)return;
     var a=Number(eA.value)||1000,b=Number(eB.value)||1000;
-    var kA=(Number(mA.value)||0)<10?48:32;
-    var kB=(Number(mB.value)||0)<10?48:32;
+    var K=20;
     var expA=1/(1+Math.pow(10,(b-a)/400));
     var expB=1-expA;
     var outs=[
-      {l:'3 - 0 Win',sA:1,sB:0,m:1.15},
-      {l:'2 - 1 Win',sA:2/3,sB:1/3,m:1},
-      {l:'1.5 - 1.5 Draw',sA:0.5,sB:0.5,m:1},
-      {l:'1 - 2 Loss',sA:1/3,sB:2/3,m:1},
-      {l:'0 - 3 Loss',sA:0,sB:1,m:1.15}
+      {l:'3 - 0 Win',pA:3,pB:0},
+      {l:'2 - 1 Win',pA:2,pB:1},
+      {l:'1.5 - 1.5 Draw',pA:1.5,pB:1.5},
+      {l:'1 - 2 Loss',pA:1,pB:2},
+      {l:'0 - 3 Loss',pA:0,pB:3}
     ];
     while(grid.firstChild)grid.removeChild(grid.firstChild);
     outs.forEach(function(o){
-      var dA=Math.round(kA*(o.sA-expA)*o.m);
-      var dB=Math.round(kB*(o.sB-expB)*o.m);
+      var dA=0,dB=0;
+      if(o.pA===o.pB){
+        dA=Math.round(K*(0.5-expA));
+        dB=-dA;
+      }else{
+        var aWon=o.pA>o.pB;
+        var m=0.5+Math.abs(o.pA-o.pB)/6;
+        var expW=aWon?expA:expB;
+        var dw=Math.max(1,Math.round(K*(1-expW)*m));
+        dA=aWon?dw:-dw;
+        dB=-dA;
+      }
       var cell=document.createElement('div');cell.className='sim-cell';
       var t=document.createElement('div');t.style.fontSize='11px';t.style.color='var(--muted)';t.textContent=o.l;
       var vA=document.createElement('div');vA.className='mono';vA.style.fontWeight='900';vA.style.marginTop='4px';vA.style.color=dA>=0?'#86EFAC':'#FCA5A5';vA.textContent='A: '+(dA>=0?'+'+dA:dA);
@@ -510,6 +519,7 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
 .tier-row{display:grid;grid-template-columns:120px 1fr 120px;align-items:center;gap:14px;padding:12px 16px;border-radius:14px;background:rgba(10,8,20,0.8);border:1px solid var(--border);transition:transform 220ms var(--ease-out-expo),border-color var(--ease-hover)}
 @media(hover:hover) and (pointer:fine){.tier-row:hover{transform:translate3d(0,-2px,10px);border-color:var(--border-bright)}}
 .tier-row.t-hi{border-color:rgba(250,204,21,0.52);box-shadow:0 0 26px rgba(250,204,21,0.16)}
+.tier-row.t-max{border-color:rgba(253,224,71,0.85);background:linear-gradient(135deg,rgba(250,204,21,0.14),rgba(168,85,247,0.2),rgba(10,8,20,0.88));box-shadow:0 0 38px rgba(250,204,21,0.24),0 0 28px rgba(192,132,252,0.4)}
 .tier-row.t-mid{border-color:rgba(192,132,252,0.4)}
 .tier-bar{height:10px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden}
 .tier-fill{height:100%;background:linear-gradient(90deg,var(--violet),var(--lilac))}
@@ -540,36 +550,47 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
     })
     .join('');
 
+  const maxApexRow = `<div class="tier-row card-3d t-max energy-ring">
+    <div><span class="rank-badge" style="border-color:rgba(253,224,71,0.8);color:#FEF08A;background:linear-gradient(135deg,rgba(250,204,21,0.26),rgba(168,85,247,0.34));">👑 MAX Lv.1+</span></div>
+    <div>
+      <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px;">
+        <span class="mono" style="color:#FEF08A;font-weight:800;">2200+ ELO • Uncapped (+1 Lv every 100 ELO)</span>
+        <span class="muted">Prestige Apex</span>
+      </div>
+      <div class="tier-bar"><div class="tier-fill" style="width:100%;background:linear-gradient(90deg,#FACC15,#C084FC,#A855F7)"></div></div>
+    </div>
+    <div class="mono" style="text-align:right;font-weight:800;color:#FEF08A;">∞ Infinite</div>
+  </div>`;
+
   const bodyHtml = `
 <section class="glass-card">
   <span class="pill">🏔️ Competitive Tier Pyramid</span>
-  <h1 style="margin:12px 0 4px;font-size:28px;font-weight:900;">Ability Arena League Ranks (r1 → r10)</h1>
-  <p class="muted" style="margin:0;font-size:14px;">Season ${data.season} live distribution across ${data.totalVerified} verified operator(s).</p>
-  <div class="pyramid">${pyramidRows}</div>
+  <h1 style="margin:12px 0 4px;font-size:28px;font-weight:900;">Ability Arena League Ranks (r1 → r10 → MAX Lv.N)</h1>
+  <p class="muted" style="margin:0;font-size:14px;">Season ${data.season} live distribution across ${data.totalVerified} verified operator(s). Starting rating: 1000 (r1). Reaching r10 requires 105 equal-ELO 3-0 wins.</p>
+  <div class="pyramid">${maxApexRow}${pyramidRows}</div>
   <div style="padding-top:20px;border-top:1px solid var(--border);">
     <span class="pill">🧮 Standalone ELO Calculator</span>
     <div class="calc-inputs">
       <div><label for="rc-a">Your ELO</label><input id="rc-a" type="number" min="0" max="4000" value="1000" /></div>
-      <div><label for="rc-b">Opponent ELO</label><input id="rc-b" type="number" min="0" max="4000" value="1050" /></div>
+      <div><label for="rc-b">Opponent ELO</label><input id="rc-b" type="number" min="0" max="4000" value="1000" /></div>
       <div>
         <label for="rc-score">Match Score</label>
         <select id="rc-score">
-          <option value="3-0">3 - 0 Win</option>
-          <option value="2-1" selected>2 - 1 Win</option>
-          <option value="1.5-1.5">1.5 - 1.5 Draw</option>
-          <option value="1-2">1 - 2 Loss</option>
-          <option value="0-3">0 - 3 Loss</option>
+          <option value="3-0" selected>3 - 0 Win (+10 equal)</option>
+          <option value="2-1">2 - 1 Win (+7 equal)</option>
+          <option value="1.5-1.5">1.5 - 1.5 Draw (0 equal)</option>
+          <option value="1-2">1 - 2 Loss (-7 equal)</option>
+          <option value="0-3">0 - 3 Loss (-10 equal)</option>
         </select>
       </div>
       <div>
         <label for="rc-k">K-Factor</label>
         <select id="rc-k">
-          <option value="32" selected>Standard (K=32)</option>
-          <option value="48">Placement (K=48)</option>
+          <option value="20" selected>AAL League Scale (K=20)</option>
         </select>
       </div>
     </div>
-    <div class="calc-out mono" id="rc-out">Expected change: +18 ELO → 1018</div>
+    <div class="calc-out mono" id="rc-out">Estimated change: +10 ELO → 1010 ELO</div>
   </div>
 </section>`;
 
@@ -578,11 +599,19 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
   var a=document.getElementById('rc-a'),b=document.getElementById('rc-b'),s=document.getElementById('rc-score'),k=document.getElementById('rc-k'),out=document.getElementById('rc-out');
   function upd(){
     if(!a||!b||!s||!k||!out)return;
-    var ea=Number(a.value)||1000,eb=Number(b.value)||1000,kf=Number(k.value)||32;
+    var ea=Number(a.value)||1000,eb=Number(b.value)||1000,kf=Number(k.value)||20;
     var exp=1/(1+Math.pow(10,(eb-ea)/400));
-    var map={'3-0':[1,1.15],'2-1':[2/3,1],'1.5-1.5':[0.5,1],'1-2':[1/3,1],'0-3':[0,1.15]};
-    var pair=map[s.value]||[0.5,1];
-    var delta=Math.round(kf*(pair[0]-exp)*pair[1]);
+    var map={'3-0':[3,0],'2-1':[2,1],'1.5-1.5':[1.5,1.5],'1-2':[1,2],'0-3':[0,3]};
+    var pair=map[s.value]||[1.5,1.5];
+    var delta=0;
+    if(pair[0]===pair[1]){delta=Math.round(kf*(0.5-exp));}
+    else{
+      var won=pair[0]>pair[1];
+      var m=0.5+Math.abs(pair[0]-pair[1])/6;
+      var expW=won?exp:(1-exp);
+      var dw=Math.max(1,Math.round(kf*(1-expW)*m));
+      delta=won?dw:-dw;
+    }
     var after=Math.max(0,ea+delta);
     out.style.color=delta>=0?'#86EFAC':'#FCA5A5';
     out.textContent='Estimated change: '+(delta>=0?'+'+delta:delta)+' ELO  →  '+after+' ELO';

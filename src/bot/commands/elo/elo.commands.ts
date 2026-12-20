@@ -14,6 +14,7 @@ import {
 } from '../../../modules/elo/aacl-elo-calculator.js';
 import {
   formatRankDisplay,
+  formatRankLabelForElo,
   renderProgressBar,
   resolveRankForElo,
 } from '../../../modules/elo/rank-sync.service.js';
@@ -95,7 +96,7 @@ export async function buildLeaderboardMessagePayload(
           const streak = Number(p.currentWinStreak) || 0;
           const ks = Number(p.kingslayerCount) || 0;
           const tier = ranks.length > 0 ? resolveRankForElo(elo, ranks) : null;
-          const rankLabel = tier ? formatRankDisplay(tier) : (p.currentRankCode ?? 'r4');
+          const rankLabel = formatRankLabelForElo(p.elo, tier ?? undefined);
           const robloxTag = p.robloxUsername ? `(\`@${p.robloxUsername}\`)` : '';
           const streakBadge = isBountyActive(streak)
             ? ` • 🔥 **BOUNTY (${streak}W)**`
@@ -218,8 +219,8 @@ export function createEloCommands(
       const p = summary.profile;
 
       const nextRankText = summary.nextRank
-        ? `${summary.eloToNextRank} elo to **${formatRankDisplay(summary.nextRank)}**\n${renderProgressBar(summary.progressPercent)}`
-        : '👑 max rank reached (**r10**)';
+        ? `${summary.eloToNextRank} elo to **${summary.nextRank.name}**\n${renderProgressBar(summary.progressPercent)}`
+        : `👑 **${formatRankLabelForElo(p.elo, summary.currentRank)}**`;
 
       const kFactorText = summary.isPlacement
         ? `Placement (\`K = ${summary.kFactor}\`, ${p.rankedMatchesPlayed}/${PLACEMENT_MATCH_THRESHOLD} matches)`
@@ -243,7 +244,7 @@ export function createEloCommands(
         )
         .addFields(
           { name: 'Current Elo', value: `**${p.elo}**`, inline: true },
-          { name: 'Current Rank', value: formatRankDisplay(summary.currentRank), inline: true },
+          { name: 'Current Rank', value: formatRankLabelForElo(p.elo, summary.currentRank), inline: true },
           {
             name: 'Elo Earned Today',
             value: `**${formatSignedElo(summary.eloEarnedToday)}**`,
@@ -251,7 +252,7 @@ export function createEloCommands(
           },
           {
             name: 'Peak Elo & Rank',
-            value: `**${p.peakElo}** (${formatRankDisplay(summary.peakRank)})`,
+            value: `**${p.peakElo}** (${formatRankLabelForElo(p.peakElo, summary.peakRank)})`,
             inline: true,
           },
           {
@@ -364,8 +365,8 @@ export function createEloCommands(
         .setColor(s.isBlockedByDailyLimit ? 0xe74c3c : 0x2ecc71)
         .setDescription(
           [
-            `**You:** <@${preview.playerA.discordId}> — **${preview.playerA.elo} Elo** (${formatRankDisplay(preview.rankA)}, \`K=${s.kFactorA}\`)`,
-            `**Opponent:** <@${preview.playerB.discordId}> — **${preview.playerB.elo} Elo** (${formatRankDisplay(preview.rankB)}, \`K=${s.kFactorB}\`)`,
+            `**You:** <@${preview.playerA.discordId}> — **${preview.playerA.elo} Elo** (${formatRankLabelForElo(preview.playerA.elo, preview.rankA)}, \`K=${s.kFactorA}\`)`,
+            `**Opponent:** <@${preview.playerB.discordId}> — **${preview.playerB.elo} Elo** (${formatRankLabelForElo(preview.playerB.elo, preview.rankB)}, \`K=${s.kFactorB}\`)`,
             `**Elo Gap:** \`${s.eloGap}\` *(>300 gap matches are allowed)*`,
             `**24h Same-Opponent Multiplier:** ${multiplierNotice}`,
           ].join('\n'),
@@ -407,16 +408,19 @@ export function createEloCommands(
         return `**${formatRankDisplay(r)}:** \`${range} elo\`${roleTag}${marker}`;
       });
 
+      const rankLabelNow = formatRankLabelForElo(summary.profile.elo, summary.currentRank);
       const progressLine = summary.nextRank
-        ? `${renderProgressBar(summary.progressPercent)} | **${summary.eloToNextRank} elo** to **${formatRankDisplay(summary.nextRank)}**`
-        : '👑 ur at the top rank (**r10**)';
+        ? `${renderProgressBar(summary.progressPercent)} | **${summary.eloToNextRank} elo** to **${summary.nextRank.name}**`
+        : `👑 **${rankLabelNow}** (uncapped prestige)`;
+
+      tableLines.push('**👑 MAX Lv.1+:** `2200+ elo` • uncapped (+1 Lv every 100 ELO)');
 
       const embed = new EmbedBuilder()
-        .setTitle('🏅 AAL Ranks (r1 to r10)')
-        .setColor(0x1abc9c)
+        .setTitle('🏅 AAL Ranks (r1 to r10 → MAX Lv.N)')
+        .setColor(0xfacc15)
         .setDescription(tableLines.join('\n'))
         .addFields({
-          name: `ur progress (${summary.profile.elo} elo • ${formatRankDisplay(summary.currentRank)})`,
+          name: `ur progress (${summary.profile.elo} elo • ${rankLabelNow})`,
           value: progressLine,
         })
         .setTimestamp();
@@ -440,7 +444,7 @@ export function createEloCommands(
               .map((p, i) => {
                 const tier = resolveRankForElo(p.elo, overview.ranks);
                 const rTag = p.robloxUsername ? ` (\`@${p.robloxUsername}\`)` : '';
-                return `${i + 1}. 🔥 **${p.currentWinStreak}W** | <@${p.discordId}>${rTag} • **${p.elo} elo** (${formatRankDisplay(tier)})`;
+                return `${i + 1}. 🔥 **${p.currentWinStreak}W** | <@${p.discordId}>${rTag} • **${p.elo} elo** (${formatRankLabelForElo(p.elo, tier)})`;
               })
               .join('\n');
 
@@ -602,7 +606,7 @@ export function createEloCommands(
         .addFields(
           { name: 'Verified Roblox', value: robloxSection, inline: false },
           { name: 'Elo', value: `**${p.elo}**`, inline: true },
-          { name: 'Rank', value: formatRankDisplay(summary.currentRank), inline: true },
+          { name: 'Rank', value: formatRankLabelForElo(p.elo, summary.currentRank), inline: true },
           {
             name: 'Elo Earned Today',
             value: `**${formatSignedElo(summary.eloEarnedToday)}**`,
@@ -610,7 +614,7 @@ export function createEloCommands(
           },
           {
             name: 'Peak Rank',
-            value: `${formatRankDisplay(summary.peakRank)} (${p.peakElo})`,
+            value: `${formatRankLabelForElo(p.peakElo, summary.peakRank)} (${p.peakElo})`,
             inline: true,
           },
           {
@@ -727,7 +731,7 @@ export function createEloCommands(
           `✅ **${res.actorRole} Elo Adjustment Recorded**`,
           `• **Target:** <@${targetDiscordId}>`,
           `• **Elo Change:** \`${res.ledger.eloBefore} → ${res.ledger.eloAfter}\` (**${formatSignedElo(res.ledger.delta)}**)`,
-          `• **Rank:** ${formatRankDisplay(res.rankSync.newRank)} (${res.rankSync.direction})`,
+          `• **Rank:** ${formatRankLabelForElo(res.ledger.eloAfter, res.rankSync.newRank)} (${res.rankSync.direction})`,
           `• **Ledger ID:** \`${res.ledger.id}\``,
           `• **Reason:** ${reason}`,
         ].join('\n'),

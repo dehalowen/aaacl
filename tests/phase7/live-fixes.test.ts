@@ -36,16 +36,16 @@ const silentLogger = pino({ enabled: false });
 describe('Live Fixes: r1-r10 Ranks, ... Ability Pool, [New Code] Button & Typed /guild-config', () => {
   it('defines r1..r10 with exact Elo ranges and unhardcoded null default role IDs', () => {
     const expected: Array<[number, string, number, number | null]> = [
-      [1, 'r1', 0, 799],
-      [2, 'r2', 800, 899],
-      [3, 'r3', 900, 999],
-      [4, 'r4', 1000, 1099],
-      [5, 'r5', 1100, 1199],
-      [6, 'r6', 1200, 1299],
-      [7, 'r7', 1300, 1399],
-      [8, 'r8', 1400, 1499],
-      [9, 'r9', 1500, 1599],
-      [10, 'r10', 1600, null],
+      [1, 'r1', 0, 1099],
+      [2, 'r2', 1100, 1199],
+      [3, 'r3', 1200, 1299],
+      [4, 'r4', 1300, 1399],
+      [5, 'r5', 1400, 1499],
+      [6, 'r6', 1500, 1619],
+      [7, 'r7', 1620, 1739],
+      [8, 'r8', 1740, 1889],
+      [9, 'r9', 1890, 2049],
+      [10, 'r10', 2050, 2199],
     ];
 
     expect(DEFAULT_AACL_RANKS).toHaveLength(10);
@@ -237,6 +237,7 @@ describe('Live Fixes: r1-r10 Ranks, ... Ability Pool, [New Code] Button & Typed 
       founderIds: ['founder_1'],
       moderatorRoleIds: ['111111111111111111'],
       verifiedRoleId: '1579634447362293880',
+      maxRoleId: null,
       lockedRoleId: null,
       quarantineRoleId: null,
       quarantinedRoleId: null,

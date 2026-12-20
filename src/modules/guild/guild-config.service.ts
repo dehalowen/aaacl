@@ -11,16 +11,16 @@ export interface DefaultRankSeed {
 }
 
 export const DEFAULT_AACL_RANKS: readonly DefaultRankSeed[] = [
-  { rankNumber: 1, code: 'RANK_1_STARTER', name: 'r1', minElo: 0, maxElo: 799, discordRoleId: null, colorHex: '#95A5A6' },
-  { rankNumber: 2, code: 'RANK_2_BEGINNER', name: 'r2', minElo: 800, maxElo: 899, discordRoleId: null, colorHex: '#7F8C8D' },
-  { rankNumber: 3, code: 'RANK_3_LEARNER', name: 'r3', minElo: 900, maxElo: 999, discordRoleId: null, colorHex: '#3498DB' },
-  { rankNumber: 4, code: 'RANK_4_IMPROVING', name: 'r4', minElo: 1000, maxElo: 1099, discordRoleId: null, colorHex: '#2ECC71' },
-  { rankNumber: 5, code: 'RANK_5_SKILLED', name: 'r5', minElo: 1100, maxElo: 1199, discordRoleId: null, colorHex: '#1ABC9C' },
-  { rankNumber: 6, code: 'RANK_6_ADVANCED', name: 'r6', minElo: 1200, maxElo: 1299, discordRoleId: null, colorHex: '#9B59B6' },
-  { rankNumber: 7, code: 'RANK_7_EXPERT', name: 'r7', minElo: 1300, maxElo: 1399, discordRoleId: null, colorHex: '#E67E22' },
-  { rankNumber: 8, code: 'RANK_8_PROFESSIONAL', name: 'r8', minElo: 1400, maxElo: 1499, discordRoleId: null, colorHex: '#E74C3C' },
-  { rankNumber: 9, code: 'RANK_9_MASTER', name: 'r9', minElo: 1500, maxElo: 1599, discordRoleId: null, colorHex: '#F1C40F' },
-  { rankNumber: 10, code: 'RANK_10_ELITE', name: 'r10', minElo: 1600, maxElo: null, discordRoleId: null, colorHex: '#FF2E63' },
+  { rankNumber: 1, code: 'RANK_1_STARTER', name: 'r1', minElo: 0, maxElo: 1099, discordRoleId: null, colorHex: '#95A5A6' },
+  { rankNumber: 2, code: 'RANK_2_BEGINNER', name: 'r2', minElo: 1100, maxElo: 1199, discordRoleId: null, colorHex: '#7F8C8D' },
+  { rankNumber: 3, code: 'RANK_3_LEARNER', name: 'r3', minElo: 1200, maxElo: 1299, discordRoleId: null, colorHex: '#3498DB' },
+  { rankNumber: 4, code: 'RANK_4_IMPROVING', name: 'r4', minElo: 1300, maxElo: 1399, discordRoleId: null, colorHex: '#2ECC71' },
+  { rankNumber: 5, code: 'RANK_5_SKILLED', name: 'r5', minElo: 1400, maxElo: 1499, discordRoleId: null, colorHex: '#1ABC9C' },
+  { rankNumber: 6, code: 'RANK_6_ADVANCED', name: 'r6', minElo: 1500, maxElo: 1619, discordRoleId: null, colorHex: '#9B59B6' },
+  { rankNumber: 7, code: 'RANK_7_EXPERT', name: 'r7', minElo: 1620, maxElo: 1739, discordRoleId: null, colorHex: '#E67E22' },
+  { rankNumber: 8, code: 'RANK_8_PROFESSIONAL', name: 'r8', minElo: 1740, maxElo: 1889, discordRoleId: null, colorHex: '#E74C3C' },
+  { rankNumber: 9, code: 'RANK_9_MASTER', name: 'r9', minElo: 1890, maxElo: 2049, discordRoleId: null, colorHex: '#F1C40F' },
+  { rankNumber: 10, code: 'RANK_10_ELITE', name: 'r10', minElo: 2050, maxElo: 2199, discordRoleId: null, colorHex: '#FF2E63' },
 ] as const;
 
 export interface DefaultAbilitySeed {

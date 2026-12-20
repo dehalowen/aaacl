@@ -180,6 +180,7 @@ model GuildConfig {
   founderIds                  String[] @default([])
   moderatorRoleIds            String[] @default([])
   verifiedRoleId              String?
+  maxRoleId                   String?
   lockedRoleId                String?
   quarantineRoleId            String?
   quarantinedRoleId           String?

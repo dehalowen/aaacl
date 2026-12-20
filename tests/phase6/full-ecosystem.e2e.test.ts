@@ -112,6 +112,7 @@ class FullEcosystemMemoryDb
       founderIds: ['founder_1', 'founder_2'],
       moderatorRoleIds: ['role_mod'],
       verifiedRoleId: 'role_verified',
+      maxRoleId: null,
       lockedRoleId: null,
       quarantineRoleId: null,
       quarantinedRoleId: null,

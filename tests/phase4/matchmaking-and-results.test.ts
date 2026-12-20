@@ -1152,8 +1152,8 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
     expect(resultEmbed.fields?.[0]?.inline).toBe(true);
     expect(resultEmbed.fields?.[1]?.name).toBe('Lost');
     expect(resultEmbed.fields?.[1]?.inline).toBe(true);
-    expect(resultEmbed.fields?.[0]?.value).toContain('+11 elo');
-    expect(resultEmbed.fields?.[1]?.value).toContain('-11 elo');
+    expect(resultEmbed.fields?.[0]?.value).toContain('+7 elo');
+    expect(resultEmbed.fields?.[1]?.value).toContain('-7 elo');
 
     // Submitter cannot confirm own result
     await expect(
@@ -1172,8 +1172,8 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
       confirmerDiscordId: '100000000000000002',
       now: t0,
     });
-    expect(confirmed.eloOutcome.deltaA).toBe(11);
-    expect(confirmed.eloOutcome.deltaB).toBe(-11);
+    expect(confirmed.eloOutcome.deltaA).toBe(7);
+    expect(confirmed.eloOutcome.deltaB).toBe(-7);
     expect(await jobStore.countPendingJobs()).toBe(0);
 
     await expect(
@@ -1366,7 +1366,7 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
     });
     expect(dc2.redoCount).toBe(2);
     expect(dc2.triggeredForfeit).toBe(true);
-    expect(dc2.forfeit?.eloOutcome.deltaA).toBe(16);
+    expect(dc2.forfeit?.eloOutcome.deltaA).toBe(10);
     expect(dc2.forfeit?.eloOutcome.deltaB).toBe(-25);
     expect(matchStore.queueBans).toHaveLength(1);
   });

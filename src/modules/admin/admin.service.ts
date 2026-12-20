@@ -644,6 +644,7 @@ export class AdminService {
       verificationChannelId?: string;
       // Roles
       verifiedRoleId?: string;
+      maxRoleId?: string;
       lockedRoleId?: string;
       modRoleId?: string;
       quarantineRoleId?: string;
@@ -753,6 +754,7 @@ export class AdminService {
 
     // Roles
     checkRole(u.verifiedRoleId, 'verified role', (id) => (patch.verifiedRoleId = id));
+    checkRole(u.maxRoleId, 'MAX rank role (2200+)', (id) => (patch.maxRoleId = id));
     checkRole(u.lockedRoleId, 'locked role', (id) => (patch.lockedRoleId = id));
     checkRole(u.modRoleId, 'mod role', (id) => {
       patch.moderatorRoleIds = Array.from(new Set([...config.moderatorRoleIds, id]));

@@ -347,19 +347,20 @@ describe('Phase 4: SNG Competitive Hype Engine (Bounty, Kingslayer, Rivalries, B
 
   it('computes promotion tension, tier aura classes, season prestige badges, and H2H rivalries accurately', () => {
     expect(
-      formatPromotionTension({ nextRank: { name: 'r5' }, eloToNextRank: 14 }),
-    ).toBe('14 ELO to r5 — 1 win away!');
+      formatPromotionTension({ nextRank: { name: 'r5' }, eloToNextRank: 9 }),
+    ).toBe('9 ELO to r5 — 1 win away!');
     expect(
       formatPromotionTension({ nextRank: { name: 'r5' }, eloToNextRank: 60 }),
     ).toBe('60 ELO to r5');
     expect(
       formatPromotionTension({ nextRank: null, eloToNextRank: 0 }),
-    ).toBe('PEAK TIER r10 — APEX');
+    ).toBe('MAX TIER — UNCAPPED');
 
     expect(getTierAuraClass(2)).toBe('aura-obsidian');
     expect(getTierAuraClass(5)).toBe('aura-plasma');
     expect(getTierAuraClass(8)).toBe('aura-amethyst');
     expect(getTierAuraClass(10)).toBe('aura-singularity');
+    expect(getTierAuraClass(11)).toBe('aura-max');
 
     expect(isBountyActive(2)).toBe(false);
     expect(isBountyActive(3)).toBe(true);
