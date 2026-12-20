@@ -71,12 +71,6 @@ export const TICKET_PANEL_CATEGORIES: readonly TicketPanelCategoryDef[] = [
     emoji: '🛡️',
     founderOnly: true,
   },
-  {
-    value: 'OTHER',
-    label: 'General / Clan Support',
-    description: 'Missing roles, OAuth linking issues, bugs, or clan-related questions.',
-    emoji: '💬',
-  },
 ];
 
 function getCategoryMeta(category: TicketCategory): {
@@ -118,17 +112,14 @@ export function buildTicketPanelPayload(): {
     '• **🛡️ Staff Reports**',
     '> Report misconduct by a staff member (restricted to Founders / Management only).',
     '',
-    '• **💬 General / Clan Support**',
-    '> Missing roles, OAuth linking issues, bugs, or clan-related questions.',
-    '',
     '**Please ensure you do not misuse tickets. False reports or trolling in tickets may result in a ticket blacklist or queue ban.**',
   ].join('\n');
 
   const embed = new EmbedBuilder()
-    .setTitle('🎫 SINGULARITY — Support Tickets')
+    .setTitle('🎫 Ability Arena League — Support Tickets')
     .setColor(SNG_COLOR_VIOLET)
     .setDescription(description)
-    .setFooter({ text: 'SINGULARITY (SNG) • Private & Audited Ticket System' })
+    .setFooter({ text: 'Ability Arena League (AAL) • Private & Audited Ticket System' })
     .setTimestamp();
 
   const select = new StringSelectMenuBuilder()
@@ -178,7 +169,7 @@ export function buildTicketSummaryEmbed(params: {
           : SNG_COLOR_VIOLET;
 
   const embed = new EmbedBuilder()
-    .setTitle(`🎫 SINGULARITY Ticket • ${ticket.ticketCode}`)
+    .setTitle(`🎫 Ability Arena League Ticket • ${ticket.ticketCode}`)
     .setColor(color)
     .setDescription(ticket.description)
     .addFields(
@@ -235,7 +226,7 @@ export function buildTicketSummaryEmbed(params: {
     });
   } else {
     embed.setFooter({
-      text: 'SINGULARITY (SNG) • Attach Medal.tv or YouTube proof clips using the button below.',
+      text: 'Ability Arena League (AAL) • Attach Medal.tv or YouTube proof clips using the button below.',
     });
   }
 
@@ -392,7 +383,7 @@ export async function provisionPrivateTicketThread(params: {
         type: ChannelType.PrivateThread,
         invitable: false,
         autoArchiveDuration: 1440,
-        reason: `SNG ticket ${ticket.ticketCode}${founderOnly ? ' (Founder-only)' : ''}`,
+        reason: `AAL ticket ${ticket.ticketCode}${founderOnly ? ' (Founder-only)' : ''}`,
       });
 
       const memberIdsToAdd = new Set<string>([ticket.openerDiscordId]);
@@ -511,7 +502,7 @@ export async function provisionPrivateTicketThread(params: {
       type: ChannelType.GuildText,
       parent: parentChannel?.parentId ?? undefined,
       permissionOverwrites: overwrites,
-      reason: `SNG ticket ${ticket.ticketCode} (private channel fallback)`,
+      reason: `AAL ticket ${ticket.ticketCode} (private channel fallback)`,
     });
 
     await privateChannel.send({
@@ -537,7 +528,7 @@ export function createTicketPanelCommand(deps: {
 }): HybridCommandDefinition {
   return {
     name: 'ticket-panel',
-    description: 'post the SINGULARITY categorized support ticket panel',
+    description: 'post the Ability Arena League categorized support ticket panel',
     accessLevel: 'MODERATOR',
     sensitiveStaffOnly: true,
     options: [
@@ -799,8 +790,8 @@ export async function handleTicketButtonInteraction(params: {
         const ch = await client.channels.fetch(closed.threadId).catch(() => null);
         if (ch && ch.isThread()) {
           const thread = ch as ThreadChannel;
-          await thread.setLocked(true, 'SNG ticket closed').catch(() => undefined);
-          await thread.setArchived(true, 'SNG ticket closed').catch(() => undefined);
+          await thread.setLocked(true, 'AAL ticket closed').catch(() => undefined);
+          await thread.setArchived(true, 'AAL ticket closed').catch(() => undefined);
         } else if (ch && ch.type === ChannelType.GuildText) {
           const textCh = ch as TextChannel;
           await textCh.permissionOverwrites

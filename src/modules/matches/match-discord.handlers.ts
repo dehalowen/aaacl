@@ -1,5 +1,7 @@
 import {
   ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ChannelType,
   MessageFlags,
   ModalBuilder,
@@ -7,6 +9,7 @@ import {
   TextInputStyle,
   type ButtonInteraction,
   type Client,
+  type MessageActionRowComponentBuilder,
   type ModalSubmitInteraction,
   type TextChannel,
   type ThreadChannel,
@@ -22,6 +25,7 @@ import {
   MATCH_DC_BUTTON_PREFIX,
   MATCH_JOIN_BUTTON_PREFIX,
   MATCH_LEAVE_BUTTON_PREFIX,
+  MATCH_LEAVE_CONFIRM_PREFIX,
   MATCH_MUTUAL_CANCEL_BUTTON_PREFIX,
   MATCH_REPORT_BUTTON_PREFIX,
   MATCH_ROUND_CONFIRM_PREFIX,
@@ -201,6 +205,7 @@ export async function handleMatchButtonInteraction(params: {
   const isMatchButton =
     customId.startsWith(MATCH_JOIN_BUTTON_PREFIX) ||
     customId.startsWith(MATCH_LEAVE_BUTTON_PREFIX) ||
+    customId.startsWith(MATCH_LEAVE_CONFIRM_PREFIX) ||
     customId.startsWith(MATCH_CONFIRM_BUTTON_PREFIX) ||
     customId.startsWith(MATCH_REPORT_BUTTON_PREFIX) ||
     customId.startsWith(MATCH_DC_BUTTON_PREFIX) ||
@@ -234,9 +239,19 @@ export async function handleMatchButtonInteraction(params: {
         logger,
       });
 
-      const updatedMatch = threadId
-        ? { ...joined.match, threadId }
-        : joined.match;
+      // Atomic rollback if Discord thread creation fails -> prevents zombie matches!
+      if (!threadId) {
+        await matchmakingService.rollbackJoinedMatch(joined.match.id).catch((rbErr) => {
+          logger.error({ rbErr, matchCode }, 'Failed to roll back match after thread creation failure');
+        });
+        await interaction.followUp({
+          content: `Could not create the private 1v1 match thread for \`${matchCode}\` (check bot permissions: Create Private Threads / Send Messages). The match was rolled back to OPEN.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+
+      const updatedMatch = { ...joined.match, threadId };
 
       // Immediately disable [Join Match] / [Leave Match] on #1vs1-search card
       await interaction.editReply({
@@ -260,17 +275,112 @@ export async function handleMatchButtonInteraction(params: {
     }
 
     if (customId.startsWith(MATCH_LEAVE_BUTTON_PREFIX)) {
-      await interaction.deferUpdate();
       const matchCode = customId.slice(MATCH_LEAVE_BUTTON_PREFIX.length);
-      await matchmakingService.leaveOpenMatch({
+      const match = await matchmakingService.findMatchByCode(
+        interaction.guildId,
+        matchCode,
+      );
+      if (!match) {
+        await interaction.reply({
+          content: `No open match \`${matchCode}\` found.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+      if (match.creatorDiscordId !== interaction.user.id) {
+        await interaction.reply({
+          content: 'Only the match creator can leave this open match.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+
+      const isSelfZombie =
+        match.status === 'IN_PROGRESS' &&
+        match.playerADiscordId === match.playerBDiscordId;
+      const isThreadlessZombie =
+        match.status === 'IN_PROGRESS' && !match.threadId;
+
+      if (match.status !== 'OPEN' && !isSelfZombie && !isThreadlessZombie) {
+        await interaction.reply({
+          content: 'This match is already active. Use Mutual Cancel or Report inside the match thread.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+
+      const expiresAtMs = Date.now() + 5_000;
+      const confirmRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${MATCH_LEAVE_CONFIRM_PREFIX}${matchCode}:${expiresAtMs}`)
+          .setLabel('Yes, I want to leave')
+          .setStyle(ButtonStyle.Danger),
+      );
+
+      await interaction.reply({
+        content: '⚠️ **Are you sure?** You are about to leave this match. Click confirm within **5 seconds**.',
+        components: [confirmRow],
+        flags: MessageFlags.Ephemeral,
+      });
+
+      const timeout = setTimeout(() => {
+        void interaction
+          .deleteReply()
+          .catch(() =>
+            interaction
+              .editReply({
+                content: 'Confirmation timed out. Press Leave Match again.',
+                components: [],
+              })
+              .catch(() => undefined),
+          );
+      }, 5_000);
+      timeout.unref?.();
+      return true;
+    }
+
+    if (customId.startsWith(MATCH_LEAVE_CONFIRM_PREFIX)) {
+      await interaction.deferUpdate();
+      const raw = customId.slice(MATCH_LEAVE_CONFIRM_PREFIX.length);
+      const [matchCode, expRaw] = raw.split(':');
+      const expiresAtMs = Number(expRaw);
+      if (!matchCode || !Number.isFinite(expiresAtMs) || Date.now() > expiresAtMs) {
+        await interaction.editReply({
+          content: 'Confirmation expired. Press Leave Match again.',
+          components: [],
+        });
+        return true;
+      }
+
+      const cancelled = await matchmakingService.leaveOpenMatch({
         guildId: interaction.guildId,
         matchCode,
         actorDiscordId: interaction.user.id,
       });
 
+      // Disable Join / Leave buttons on the original open match card in Discord
+      if (cancelled.searchChannelId && cancelled.searchMessageId && client.isReady()) {
+        const ch = await client.channels
+          .fetch(cancelled.searchChannelId)
+          .catch(() => null);
+        if (ch && ch.isTextBased() && 'messages' in ch) {
+          const origMsg = await ch.messages
+            .fetch(cancelled.searchMessageId)
+            .catch(() => null);
+          if (origMsg) {
+            await origMsg
+              .edit({
+                content: `match \`${matchCode}\` was cancelled by the creator`,
+                components: buildSearchRequestButtons(matchCode, true),
+              })
+              .catch(() => undefined);
+          }
+        }
+      }
+
       await interaction.editReply({
-        content: `match \`${matchCode}\` was cancelled by the creator`,
-        components: buildSearchRequestButtons(matchCode, true),
+        content: 'You left the match.',
+        components: [],
       });
       return true;
     }

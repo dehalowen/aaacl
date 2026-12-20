@@ -169,7 +169,7 @@ export function buildStreakMilestoneEmbed(params: {
       { name: 'Match ID', value: `\`${params.matchCode}\``, inline: true },
       { name: 'Latest Opponent Beaten', value: defeatedLabel, inline: false },
     )
-    .setFooter({ text: 'SINGULARITY (SNG) • Competitive Bounty Engine' })
+    .setFooter({ text: 'Ability Arena League (AAL) • Competitive Bounty Engine' })
     .setTimestamp();
 }
 
@@ -198,7 +198,7 @@ export function buildStreakBreakerEmbed(params: {
       { name: 'Rank & Elo', value: `${params.breaker.rankDisplay} (**${params.breaker.eloAfter}**)`, inline: true },
       { name: 'Match ID', value: `\`${params.matchCode}\``, inline: true },
     )
-    .setFooter({ text: 'SINGULARITY (SNG) • Bounty Claimed' })
+    .setFooter({ text: 'Ability Arena League (AAL) • Bounty Claimed' })
     .setTimestamp();
 }
 

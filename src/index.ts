@@ -1,6 +1,11 @@
 import 'dotenv/config';
 import { EmbedBuilder, type TextBasedChannel } from 'discord.js';
 import { parseEnv, resolveRobloxRedirectUri } from './config/env.js';
+import {
+  AuthorizationError,
+  ConflictError,
+  ValidationError,
+} from './shared/errors.js';
 import { createLogger } from './shared/logger.js';
 import { disconnectPrisma, getPrismaClient } from './db/prisma.js';
 import { PrismaGuildConfigService } from './modules/guild/guild-config.service.js';
@@ -78,6 +83,12 @@ import {
   MatchmakingService,
   type MatchGuildPolicy,
 } from './modules/matches/matchmaking.service.js';
+import {
+  DuelChallengeManager,
+  createDirectDuelCommand,
+  handleDuelButtonInteraction,
+} from './modules/matches/duel.discord.js';
+import { AAL_BRAND } from './http/portal/aal-brand.js';
 import {
   archiveMatchThreadSafe,
   handleMatchButtonInteraction,
@@ -664,6 +675,7 @@ async function bootstrap(): Promise<void> {
     },
   );
 
+  const duelManager = new DuelChallengeManager();
   registry.registerMany([
     createPingCommand(() =>
       discordClient?.isReady() ? Math.round(discordClient.ws.ping) : null,
@@ -774,6 +786,54 @@ async function bootstrap(): Promise<void> {
           modMaxPenaltiesPerHour: cfg.modMaxPenaltiesPerHour,
         };
       },
+    }),
+    createDirectDuelCommand({
+      matchmakingService,
+      duelManager,
+      getClient: () => discordClient,
+      getDuelChannelId: async (guildId) => {
+        const cfg = await guildConfigService.ensureGuildConfig(guildId);
+        return cfg.duelChannelId ?? AAL_BRAND.defaultDuelChannelId;
+      },
+      validateDuelPair: async ({ guildId, challengerDiscordId, opponentDiscordId }) => {
+        const now = new Date();
+        const [pA, pB, banA, banB, matchA, matchB, pairLock, abilityList, priorMatches24h] =
+          await Promise.all([
+            prisma.playerProfile.findUnique({ where: { guildId_discordId: { guildId, discordId: challengerDiscordId } } }),
+            prisma.playerProfile.findUnique({ where: { guildId_discordId: { guildId, discordId: opponentDiscordId } } }),
+            prisma.queueBan.findFirst({ where: { guildId, targetDiscordId: challengerDiscordId, revokedAt: null, expiresAt: { gt: now } } }),
+            prisma.queueBan.findFirst({ where: { guildId, targetDiscordId: opponentDiscordId, revokedAt: null, expiresAt: { gt: now } } }),
+            prisma.match.findFirst({ where: { guildId, status: { in: ['OPEN', 'IN_PROGRESS', 'PENDING_CONFIRMATION', 'DISPUTED', 'UNDER_REVIEW'] }, OR: [{ playerADiscordId: challengerDiscordId }, { playerBDiscordId: challengerDiscordId }] } }),
+            prisma.match.findFirst({ where: { guildId, status: { in: ['OPEN', 'IN_PROGRESS', 'PENDING_CONFIRMATION', 'DISPUTED', 'UNDER_REVIEW'] }, OR: [{ playerADiscordId: opponentDiscordId }, { playerBDiscordId: opponentDiscordId }] } }),
+            matchStore.findActivePairLock(guildId, challengerDiscordId, opponentDiscordId, now),
+            matchStore.listEnabledAbilities(guildId),
+            eloService.getPriorMatches24h(guildId, challengerDiscordId, opponentDiscordId, now),
+          ]);
+
+        if (!pA?.isVerified || pA.underageFlagged) {
+          throw new AuthorizationError('Verify your Roblox account first with /verify.', 'VERIFICATION_REQUIRED');
+        }
+        if (!pB?.isVerified || pB.underageFlagged) {
+          throw new ValidationError('Your opponent must verify their Roblox account first with /verify.');
+        }
+        if (banA) throw new AuthorizationError('You currently have an active queue ban.', 'QUEUE_BANNED');
+        if (banB) throw new AuthorizationError('Your opponent currently has an active queue ban.', 'QUEUE_BANNED');
+        if (matchA) throw new ConflictError(`You already have an active match (\`${matchA.matchCode}\`).`, 'ALREADY_IN_MATCH');
+        if (matchB) throw new ConflictError(`Your opponent already has an active match (\`${matchB.matchCode}\`).`, 'ALREADY_IN_MATCH');
+        if (pairLock) throw new AuthorizationError('You and this opponent have an active pair lock.', 'PAIR_LOCKED');
+        if (priorMatches24h >= 4) throw new AuthorizationError('You have already played this opponent 4 times in the last 24h.', 'DAILY_OPPONENT_LIMIT_REACHED');
+
+        return {
+          abilityList,
+          eloA: pA.elo,
+          matchesPlayedA: pA.rankedMatchesPlayed,
+          eloB: pB.elo,
+          matchesPlayedB: pB.rankedMatchesPlayed,
+          priorMatches24h,
+        };
+      },
+      logger,
+      publicBaseUrl: env.PUBLIC_BASE_URL,
     }),
   ]);
 
@@ -919,6 +979,20 @@ async function bootstrap(): Promise<void> {
             logger,
           });
           if (handledT1C) return;
+          const handledDuel = await handleDuelButtonInteraction({
+            interaction,
+            client: discordClient,
+            duelManager,
+            matchmakingService,
+            loadGuildPolicy: loadMatchGuildPolicy,
+            onMatchThreadCreated: (matchId, guildId, threadId) => {
+              ticketLogService.trackChannel(threadId, { guildId, matchId });
+            },
+            logger,
+            publicBaseUrl: env.PUBLIC_BASE_URL,
+          });
+          if (handledDuel) return;
+
           const handledQueue = await handleSmartQueueButtonInteraction({
             interaction,
             client: discordClient,
@@ -1210,7 +1284,7 @@ async function bootstrap(): Promise<void> {
     logger,
   );
 
-  // Start HTTP Server (Render keep-alive + SINGULARITY Web Portal + Roblox OAuth 2.0 routes)
+  // Start HTTP Server (Render keep-alive + Ability Arena League Web Portal + Roblox OAuth 2.0 routes)
   const portalData = new PrismaPortalDataProvider(
     prisma,
     env.DISCORD_GUILD_ID || undefined,

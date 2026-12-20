@@ -354,7 +354,7 @@ describe('Phase 4: SNG Competitive Hype Engine (Bounty, Kingslayer, Rivalries, B
     ).toBe('60 ELO to r5');
     expect(
       formatPromotionTension({ nextRank: null, eloToNextRank: 0 }),
-    ).toBe('PEAK TIER r10 — SINGULARITY');
+    ).toBe('PEAK TIER r10 — APEX');
 
     expect(getTierAuraClass(2)).toBe('aura-obsidian');
     expect(getTierAuraClass(5)).toBe('aura-plasma');

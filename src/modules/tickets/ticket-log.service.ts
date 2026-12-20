@@ -264,7 +264,7 @@ export function renderTicketTranscriptHtml(params: {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${escapeHtml(title)} — SINGULARITY Transcript</title>
+<title>${escapeHtml(title)} — Ability Arena League Transcript</title>
 <style>
   body{margin:0;padding:24px;background:#05050A;color:#F8FAFC;font-family:Inter,system-ui,-apple-system,sans-serif;line-height:1.5}
   .wrap{max-width:920px;margin:0 auto;background:#0D0819;border:1px solid rgba(192,132,252,0.28);border-radius:16px;padding:24px}
@@ -429,7 +429,7 @@ export class TicketLogService {
     const uniqueChannels = Array.from(new Set(params.channelIds.filter(Boolean)));
     const transcript = await this.buildTranscriptForChannels({
       code: params.code,
-      title: `SINGULARITY Transcript • ${params.code}`,
+      title: `Ability Arena League Transcript • ${params.code}`,
       subtitle: `Category: ${params.category} • Verdict: ${params.verdict}`,
       channelIds: uniqueChannels,
     });

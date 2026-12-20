@@ -353,8 +353,7 @@ describe('Phase 7: Honeypot Trap, Join-Raid Shield, Spam Burst, CLAN_JUMPING, /l
     expect(jumpingCmd.accessLevel).toBe('MODERATOR');
     expect(jumpingCmd.sensitiveStaffOnly).toBe(true);
 
-    // Verify intuitive short aliases resolve cleanly
-    expect(registry.resolve('1v1')?.name).toBe('1vs1-create');
+    // Verify intuitive short aliases resolve cleanly (`1v1` is now the dedicated /1v1 @player duel command)
     expect(registry.resolve('play')?.name).toBe('1vs1-create');
     expect(registry.resolve('res')?.name).toBe('1vs1-results');
     expect(registry.resolve('score')?.name).toBe('1vs1-results');

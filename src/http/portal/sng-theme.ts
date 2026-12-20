@@ -1,38 +1,17 @@
 import { randomBytes } from 'node:crypto';
 import { escapeHtml } from '../routes/roblox-oauth.routes.js';
+import {
+  AAL_BRAND,
+  getAalFaviconDataUri,
+  renderAalLogoMark,
+} from './aal-brand.js';
 
 /**
- * Razor-sharp inline geometric faceted purple S crystal emblem for SINGULARITY (SNG).
- * Zero external requests, crisp at every DPI.
- * (Roblox Creator Hub App Listing thumbnail asset reference: 78281860581469)
+ * Backwards-compatible alias delegating to the modular AAL brand mark.
+ * Swap logos in one place via `public/aal-logo.png` or `src/http/portal/aal-brand.ts`.
  */
-export function renderSngCrystalEmblem(size = 44, className = 'sng-emblem'): string {
-  return `<svg class="${escapeHtml(className)}" width="${size}" height="${size}" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-  <defs>
-    <linearGradient id="sng-facet-hi" x1="18" y1="8" x2="104" y2="112" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E9D5FF"/>
-      <stop offset="35%" stop-color="#C084FC"/>
-      <stop offset="72%" stop-color="#7C3AED"/>
-      <stop offset="100%" stop-color="#3B0764"/>
-    </linearGradient>
-    <linearGradient id="sng-facet-mid" x1="100" y1="12" x2="20" y2="108" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#A855F7"/>
-      <stop offset="55%" stop-color="#6D28D9"/>
-      <stop offset="100%" stop-color="#1E1B4B"/>
-    </linearGradient>
-    <linearGradient id="sng-edge" x1="0" y1="0" x2="120" y2="120" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F5D0FE"/>
-      <stop offset="100%" stop-color="#7C3AED"/>
-    </linearGradient>
-  </defs>
-  <polygon points="60,4 106,30 106,90 60,116 14,90 14,30" fill="rgba(124,58,237,0.14)" stroke="url(#sng-edge)" stroke-width="2"/>
-  <polygon points="60,14 96,34 60,48 24,34" fill="url(#sng-facet-hi)" opacity="0.95"/>
-  <polygon points="24,34 60,48 86,62 46,66 24,54" fill="url(#sng-facet-mid)"/>
-  <polygon points="46,66 86,62 96,86 60,106 24,86 58,82" fill="url(#sng-facet-hi)"/>
-  <polygon points="60,48 96,34 86,52 60,56" fill="#E9D5FF" opacity="0.45"/>
-  <polygon points="24,86 60,106 58,82 34,76" fill="#4C1D95" opacity="0.72"/>
-  <polyline points="88,36 58,24 34,38 38,54 82,66 86,84 60,98 32,84" stroke="#F3E8FF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-</svg>`;
+export function renderSngCrystalEmblem(size = 44, className = 'aal-emblem'): string {
+  return renderAalLogoMark(size, className);
 }
 
 export interface PortalLayoutOptions {
@@ -145,7 +124,7 @@ a:hover{color:var(--lilac-soft)}
 }
 `;
 
-const EVENT_HORIZON_SCRIPT = `
+const ARENA_GRID_SCRIPT = `
 (function(){
   var c=document.getElementById('eh-canvas');
   if(!c)return;
@@ -160,73 +139,63 @@ const EVENT_HORIZON_SCRIPT = `
     amber:['245,158,11','253,230,138','124,58,237'],
     crimson:['239,68,68','252,165,165','147,51,234']
   }[accent]||['124,58,237','192,132,252','147,51,234'];
-  var stars=[],ring=[];
   function resize(){
     dpr=Math.min(window.devicePixelRatio||1,2);
     w=window.innerWidth;h=window.innerHeight;
     c.width=Math.floor(w*dpr);c.height=Math.floor(h*dpr);
     ctx.setTransform(dpr,0,0,dpr,0,0);
-    var mob=w<700;
-    var sCount=reduced?30:(mob?55:110);
-    var rCount=reduced?24:(mob?45:95);
-    stars=[];ring=[];
-    for(var i=0;i<sCount;i++){
-      stars.push({x:Math.random()*w,y:Math.random()*h,r:Math.random()*1.4+0.3,a:Math.random()*0.6+0.15,s:Math.random()*0.4+0.1});
-    }
-    var baseR=Math.min(w,h)*(mob?0.24:0.27);
-    for(var j=0;j<rCount;j++){
-      ring.push({
-        ang:Math.random()*Math.PI*2,
-        rad:baseR*(0.78+Math.random()*0.72),
-        spd:(0.0018+Math.random()*0.0042)*(Math.random()<0.85?1:-0.4),
-        sz:Math.random()*2.1+0.7,
-        col:palette[j%palette.length],
-        tilt:0.34+Math.random()*0.18
-      });
-    }
   }
   resize();
   window.addEventListener('resize',resize);
   if(!reduced){
     window.addEventListener('pointermove',function(e){
-      tx=((e.clientX/Math.max(1,w))-0.5)*28;
-      ty=((e.clientY/Math.max(1,h))-0.5)*18;
+      tx=((e.clientX/Math.max(1,w))-0.5)*22;
+      ty=((e.clientY/Math.max(1,h))-0.5)*14;
     },{passive:true});
   }
   document.addEventListener('visibilitychange',function(){paused=document.hidden;});
   var t=0;
   function frame(){
     if(!paused){
-      t+=0.016;
-      mx+=(tx-mx)*0.04;my+=(ty-my)*0.04;
+      t+=0.012;
+      mx+=(tx-mx)*0.05;my+=(ty-my)*0.05;
       ctx.clearRect(0,0,w,h);
-      var cx=w*0.5+mx,cy=Math.min(h*0.36,340)+my;
-      var rad=Math.min(w,h)*(w<700?0.3:0.34);
-      var bg=ctx.createRadialGradient(cx,cy,rad*0.08,cx,cy,rad*1.45);
-      bg.addColorStop(0,'rgba(5,5,10,0.96)');
-      bg.addColorStop(0.28,'rgba('+palette[0]+',0.22)');
-      bg.addColorStop(0.55,'rgba('+palette[2]+',0.09)');
-      bg.addColorStop(1,'rgba(5,5,10,0)');
-      ctx.fillStyle=bg;ctx.fillRect(0,0,w,h);
-      for(var i=0;i<stars.length;i++){
-        var st=stars[i];
-        var pulse=0.55+0.45*Math.sin(t*st.s*3+i);
-        ctx.fillStyle='rgba(233,213,255,'+(st.a*pulse).toFixed(3)+')';
-        ctx.beginPath();ctx.arc(st.x+mx*0.18,st.y+my*0.18,st.r,0,Math.PI*2);ctx.fill();
+      var cx=w*0.5+mx*0.6,cy=Math.min(h*0.34,290)+my*0.5;
+      var rad=Math.min(w,h)*(w<700?0.32:0.36);
+      var core=ctx.createRadialGradient(cx,cy,8,cx,cy,rad*1.3);
+      core.addColorStop(0,'rgba('+palette[1]+',0.22)');
+      core.addColorStop(0.35,'rgba('+palette[0]+',0.14)');
+      core.addColorStop(1,'rgba(5,5,10,0)');
+      ctx.fillStyle=core;ctx.fillRect(0,0,w,h);
+      var step=w<700?46:58;
+      var shiftY=(reduced?0:(t*18)%step);
+      ctx.strokeStyle='rgba('+palette[0]+',0.10)';
+      ctx.lineWidth=1;
+      ctx.beginPath();
+      for(var x=-step;x<w+step;x+=step){
+        var gx=x+mx*0.35;
+        ctx.moveTo(gx,0);ctx.lineTo(gx,h);
       }
-      for(var j=0;j<ring.length;j++){
-        var p=ring[j];
-        if(!reduced)p.ang+=p.spd;
-        var px=cx+Math.cos(p.ang)*p.rad;
-        var py=cy+Math.sin(p.ang)*p.rad*p.tilt;
-        var alpha=0.25+0.55*((Math.sin(p.ang)+1)*0.5);
-        ctx.fillStyle='rgba('+p.col+','+alpha.toFixed(3)+')';
-        ctx.beginPath();ctx.arc(px,py,p.sz,0,Math.PI*2);ctx.fill();
+      for(var y=-step;y<h+step;y+=step){
+        var gy=y+shiftY+my*0.2;
+        ctx.moveTo(0,gy);ctx.lineTo(w,gy);
       }
+      ctx.stroke();
       ctx.save();
-      ctx.beginPath();ctx.arc(cx,cy,rad*0.24,0,Math.PI*2);
-      ctx.fillStyle='#05050A';ctx.fill();
-      ctx.lineWidth=1.5;ctx.strokeStyle='rgba('+palette[1]+',0.42)';ctx.stroke();
+      ctx.translate(cx,cy);
+      var pulse=reduced?1:(1+0.04*Math.sin(t*2.4));
+      for(var r=0;r<2;r++){
+        ctx.beginPath();
+        ctx.strokeStyle='rgba('+palette[r===0?1:0]+','+(r===0?0.26:0.16)+')';
+        ctx.lineWidth=r===0?1.5:1;
+        var hr=rad*(r===0?0.30:0.44)*pulse;
+        for(var k=0;k<6;k++){
+          var a=(Math.PI/3)*k+(r===0?t*0.25:-t*0.15);
+          var hx=Math.cos(a)*hr,hy=Math.sin(a)*hr;
+          if(k===0)ctx.moveTo(hx,hy);else ctx.lineTo(hx,hy);
+        }
+        ctx.closePath();ctx.stroke();
+      }
       ctx.restore();
     }
     if(!reduced)requestAnimationFrame(frame);
@@ -352,13 +321,14 @@ export function buildPortalLayout(options: PortalLayoutOptions): RenderedPortalP
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta name="theme-color" content="#7C3AED" />
+  <meta name="theme-color" content="${AAL_BRAND.colorPrimaryHex}" />
+  <link rel="icon" href="${escapeHtml(getAalFaviconDataUri())}" type="image/svg+xml" />
   <meta name="description" content="${escapeHtml(options.description)}" />
-  <meta property="og:site_name" content="SINGULARITY (SNG)" />
+  <meta property="og:site_name" content="${escapeHtml(AAL_BRAND.fullName)} (${escapeHtml(AAL_BRAND.shortName)})" />
   <meta property="og:title" content="${escapeHtml(options.title)}" />
   <meta property="og:description" content="${escapeHtml(options.description)}" />
   <meta property="og:type" content="website" />
-  <title>${escapeHtml(options.title)} — SINGULARITY (SNG)</title>
+  <title>${escapeHtml(options.title)} — ${escapeHtml(AAL_BRAND.fullName)} (${escapeHtml(AAL_BRAND.shortName)})</title>
   ${options.extraHeadHtml ?? ''}
   <style nonce="${nonce}">${BASE_CSS}${options.extraStyles ?? ''}</style>
 </head>
@@ -369,10 +339,10 @@ export function buildPortalLayout(options: PortalLayoutOptions): RenderedPortalP
     <header class="topbar">
       <div class="topbar-inner">
         <a class="brand" href="/">
-          ${renderSngCrystalEmblem(38)}
+          ${renderAalLogoMark(38)}
           <span class="brand-name">
-            <span class="brand-title">SINGULARITY</span>
-            <span class="brand-sub">SNG • The Next AA Competitive Clan</span>
+            <span class="brand-title">${escapeHtml(AAL_BRAND.fullName.toUpperCase())}</span>
+            <span class="brand-sub">${escapeHtml(AAL_BRAND.shortName)} • ${escapeHtml(AAL_BRAND.tagline)}</span>
           </span>
         </a>
         <nav class="nav" aria-label="Primary">
@@ -393,7 +363,7 @@ export function buildPortalLayout(options: PortalLayoutOptions): RenderedPortalP
     </main>
     <footer class="footer">
       <div class="footer-inner">
-        <span>SINGULARITY (SNG) • Official Competitive League Verification &amp; Elo Portal</span>
+        <span>${escapeHtml(AAL_BRAND.fullName)} (${escapeHtml(AAL_BRAND.shortName)}) • Competitive League Verification &amp; Elo Portal</span>
         <div class="footer-links">
           <a href="/">Portal</a>
           <a href="/leaderboard">Leaderboard</a>
@@ -411,7 +381,7 @@ export function buildPortalLayout(options: PortalLayoutOptions): RenderedPortalP
     <div class="cmd-modal">
       <div class="cmd-input-wrap">
         <span style="color:var(--lilac);font-size:16px;">⌘</span>
-        <input id="cmd-input" class="cmd-input" type="search" autocomplete="off" placeholder="Search operators, match codes, abilities, or pages..." />
+        <input id="cmd-input" class="cmd-input" type="search" autocomplete="off" placeholder="Search players, match codes, abilities, or pages..." />
       </div>
       <div id="cmd-results" class="cmd-results"></div>
       <div class="cmd-foot">
@@ -420,7 +390,7 @@ export function buildPortalLayout(options: PortalLayoutOptions): RenderedPortalP
       </div>
     </div>
   </div>
-  <script nonce="${nonce}">${EVENT_HORIZON_SCRIPT}${CMD_PALETTE_SCRIPT}${options.extraScript ?? ''}</script>
+  <script nonce="${nonce}">${ARENA_GRID_SCRIPT}${CMD_PALETTE_SCRIPT}${options.extraScript ?? ''}</script>
 </body>
 </html>`;
 

@@ -45,11 +45,11 @@ function defaultRenderStatusHtml(params: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${escapeHtml(params.title)} — SINGULARITY (SNG)</title>
+  <title>${escapeHtml(params.title)} — Ability Arena League (AAL)</title>
 </head>
 <body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#05050A;color:#f9fafb;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:24px;">
   <main style="max-width:520px;width:100%;background:#0D0819;border:1px solid #2e1065;border-top:4px solid ${escapeHtml(params.accentColor)};border-radius:14px;padding:28px;text-align:center;box-shadow:0 20px 45px rgba(0,0,0,0.55);">
-    <p style="margin:0 0 8px;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#c084fc;">SINGULARITY (SNG) • Competitive League</p>
+    <p style="margin:0 0 8px;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#c084fc;">Ability Arena League (AAL) • Competitive League</p>
     <h1 style="margin:0 0 12px;font-size:24px;">${escapeHtml(params.heading)}</h1>
     <p style="margin:0;color:#cbd5e1;line-height:1.6;">${escapeHtml(params.body)}</p>
     ${detailsHtml}
@@ -70,7 +70,7 @@ const defaultRenderer: OAuthCallbackHtmlRenderer = {
           : 'Roblox Account Verified!',
         body: hasWarning
           ? `Your Discord and Roblox accounts are linked, but automatic Discord role assignment hit a snag: ${result.roleSyncWarning}`
-          : 'Your Discord and Roblox accounts are now linked 1:1 for SINGULARITY (SNG) competitive 1v1 matchmaking. Your Verified role has been synced.',
+          : 'Your Discord and Roblox accounts are now linked 1:1 for Ability Arena League (AAL) competitive 1v1 matchmaking. Your Verified role has been synced.',
         accentColor: hasWarning ? '#f59e0b' : '#22c55e',
         details: [
           { label: 'Roblox Username', value: `@${result.robloxUsername}` },

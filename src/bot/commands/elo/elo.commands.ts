@@ -112,11 +112,11 @@ export async function buildLeaderboardMessagePayload(
   }
 
   const embed = new EmbedBuilder()
-    .setTitle('🏆 SINGULARITY (SNG) • Competitive 1v1 Leaderboard')
+    .setTitle('🏆 Ability Arena League (AAL) • Competitive 1v1 Leaderboard')
     .setColor(SNG_COLOR_VIOLET)
     .setDescription(description)
     .setFooter({
-      text: `SINGULARITY (SNG) • Page ${currentPage} of ${totalPages} • ${total} verified operator(s)`,
+      text: `Ability Arena League (AAL) • Page ${currentPage} of ${totalPages} • ${total} verified operator(s)`,
     })
     .setTimestamp();
 
@@ -235,7 +235,7 @@ export function createEloCommands(
               .join('\n');
 
       const embed = new EmbedBuilder()
-        .setTitle('📊 SINGULARITY (SNG) • Competitive Elo')
+        .setTitle('📊 Ability Arena League (AAL) • Competitive Elo')
         .setColor(SNG_COLOR_VIOLET)
         .setDescription(
           `<@${targetId}>${p.robloxUsername ? ` • Roblox: **\`@${p.robloxUsername}\`**` : ''}`,
@@ -595,7 +595,7 @@ export function createEloCommands(
       }
 
       const embed = new EmbedBuilder()
-        .setTitle('⚔️ SINGULARITY (SNG) • Operator Profile')
+        .setTitle('⚔️ Ability Arena League (AAL) • Operator Profile')
         .setColor(isBountyActive(p.currentWinStreak) ? 0xf59e0b : SNG_COLOR_VIOLET)
         .setDescription(descriptionLines.join('\n'))
         .addFields(
@@ -645,7 +645,7 @@ export function createEloCommands(
             : []),
           { name: 'Recent Elo Activity', value: recentLines, inline: false },
         )
-        .setFooter({ text: 'SINGULARITY (SNG) • The Next AA Competitive Clan' })
+        .setFooter({ text: 'Ability Arena League (AAL) • Competitive 1v1 & Team League for Ability Arena' })
         .setTimestamp();
 
       if (p.robloxAvatarUrl && p.robloxAvatarUrl.startsWith('https://')) {

@@ -162,6 +162,7 @@ export interface MatchStore {
     input: JoinMatchAtomicInput,
   ): Promise<{ joined: true; match: Match } | { joined: false }>;
   attachThreadId(matchId: string, threadId: string): Promise<Match>;
+  rollbackJoinedMatchToOpen?(matchId: string): Promise<Match | null>;
   cancelOpenMatchAtomically(
     matchId: string,
     creatorDiscordId: string,
@@ -406,6 +407,7 @@ export class PrismaMatchStore implements MatchStore {
           id: input.matchId,
           status: 'OPEN',
           playerBDiscordId: null,
+          playerADiscordId: { not: input.joinerDiscordId },
         },
         data: {
           status: 'IN_PROGRESS',
@@ -435,6 +437,24 @@ export class PrismaMatchStore implements MatchStore {
     });
   }
 
+  async rollbackJoinedMatchToOpen(matchId: string): Promise<Match | null> {
+    const res = await this.prisma.match.updateMany({
+      where: {
+        id: matchId,
+        status: 'IN_PROGRESS',
+        threadId: null,
+      },
+      data: {
+        status: 'OPEN',
+        playerBDiscordId: null,
+        playerBEloBefore: null,
+        startedAt: null,
+      },
+    });
+    if (res.count !== 1) return null;
+    return this.prisma.match.findUnique({ where: { id: matchId } });
+  }
+
   async cancelOpenMatchAtomically(
     matchId: string,
     creatorDiscordId: string,
@@ -443,9 +463,12 @@ export class PrismaMatchStore implements MatchStore {
       const updated = await tx.match.updateMany({
         where: {
           id: matchId,
-          status: 'OPEN',
           creatorDiscordId,
-          playerBDiscordId: null,
+          OR: [
+            { status: 'OPEN', playerBDiscordId: null },
+            { status: 'IN_PROGRESS', playerBDiscordId: creatorDiscordId },
+            { status: 'IN_PROGRESS', threadId: null },
+          ],
         },
         data: {
           status: 'CANCELLED',

@@ -1104,20 +1104,82 @@ export class PrismaEloStore implements EloStore {
     limit: number,
   ): Promise<{ items: PlayerProfile[]; total: number }> {
     const where = { guildId, isVerified: true };
-    const [items, total] = await Promise.all([
-      this.prisma.playerProfile.findMany({
-        where,
-        orderBy: [
-          { elo: 'desc' },
-          { wins: 'desc' },
-          { rankedMatchesPlayed: 'desc' },
-        ],
-        skip: offset,
-        take: limit,
-      }),
-      this.prisma.playerProfile.count({ where }),
-    ]);
-    return { items, total };
+    try {
+      const [items, total] = await Promise.all([
+        this.prisma.playerProfile.findMany({
+          where,
+          orderBy: [
+            { elo: 'desc' },
+            { wins: 'desc' },
+            { rankedMatchesPlayed: 'desc' },
+          ],
+          skip: offset,
+          take: limit,
+        }),
+        this.prisma.playerProfile.count({ where }),
+      ]);
+      return { items, total };
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      // Graceful fallback if a newly added optional column (e.g. kingslayerCount) is missing before migrate deploy
+      if (code === 'P2022') {
+        const [rows, total] = await Promise.all([
+          this.prisma.playerProfile.findMany({
+            where,
+            select: {
+              id: true,
+              guildId: true,
+              discordId: true,
+              robloxUserId: true,
+              robloxUsername: true,
+              robloxDisplayName: true,
+              robloxAvatarUrl: true,
+              robloxAccountCreatedAt: true,
+              isVerified: true,
+              verifiedAt: true,
+              underageFlagged: true,
+              unlinkedAt: true,
+              relinkCooldownUntil: true,
+              verificationOverriddenBy: true,
+              verificationOverrideReason: true,
+              verificationOverriddenAt: true,
+              elo: true,
+              peakElo: true,
+              currentRankCode: true,
+              peakRankCode: true,
+              rankedMatchesPlayed: true,
+              wins: true,
+              losses: true,
+              draws: true,
+              battleWins: true,
+              battleLosses: true,
+              currentWinStreak: true,
+              bestWinStreak: true,
+              streakStartedAt: true,
+              lastStreakBrokenByDiscordId: true,
+              lastMatchAt: true,
+              createdAt: true,
+              updatedAt: true,
+            },
+            orderBy: [
+              { elo: 'desc' },
+              { wins: 'desc' },
+              { rankedMatchesPlayed: 'desc' },
+            ],
+            skip: offset,
+            take: limit,
+          }),
+          this.prisma.playerProfile.count({ where }),
+        ]);
+        const items: PlayerProfile[] = rows.map((r) => ({
+          ...r,
+          kingslayerCount: 0,
+          lastKingslayerAt: null,
+        }));
+        return { items, total };
+      }
+      throw err;
+    }
   }
 
   async listActiveStreaks(

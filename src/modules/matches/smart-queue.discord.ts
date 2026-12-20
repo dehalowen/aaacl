@@ -70,7 +70,7 @@ export function buildSearchPanelPayload(counts: {
   components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
 } {
   const embed = new EmbedBuilder()
-    .setTitle('⚔️ SINGULARITY (SNG) • 1v1 Matchmaking')
+    .setTitle('⚔️ Ability Arena League (AAL) • 1v1 Matchmaking')
     .setColor(0x7c3aed)
     .setDescription(
       [
@@ -82,7 +82,7 @@ export function buildSearchPanelPayload(counts: {
         '• video clip (youtube or medal.tv) is required on every ranked 1v1',
       ].join('\n'),
     )
-    .setFooter({ text: 'SINGULARITY (SNG) • manual challenge still works via /1vs1-create' })
+    .setFooter({ text: 'Ability Arena League (AAL) • manual challenge still works via /1vs1-create' })
     .setTimestamp();
 
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(

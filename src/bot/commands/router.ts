@@ -194,12 +194,27 @@ export class HybridCommandRouter {
         return { executed: false, blockedReason: err.code };
       }
 
+      const anyErr = err as {
+        name?: string;
+        message?: string;
+        code?: string | number;
+        status?: number;
+        rawError?: unknown;
+        meta?: unknown;
+        stack?: string;
+      };
       this.deps.logger.error(
         {
-          err,
           commandName: actionName,
           guildId: input.guildId,
           actorDiscordId: input.actorDiscordId,
+          errName: anyErr?.name,
+          errMessage: anyErr?.message ?? String(err),
+          errCode: anyErr?.code,
+          errStatus: anyErr?.status,
+          errRawError: anyErr?.rawError,
+          errMeta: anyErr?.meta,
+          errStack: anyErr?.stack,
         },
         'Unhandled hybrid command error',
       );

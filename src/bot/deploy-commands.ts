@@ -19,6 +19,10 @@ import { createTicketPanelCommand } from '../modules/tickets/ticket-discord.hand
 import { createTicket1v1CloseCommand } from '../modules/tickets/ticket1v1close.discord.js';
 import { createQuarantineSyncCommand } from '../modules/security/quarantine-sync.service.js';
 import {
+  DuelChallengeManager,
+  createDirectDuelCommand,
+} from '../modules/matches/duel.discord.js';
+import {
   createClearCommand,
   type ClearMessagesService,
 } from '../modules/moderation/clear.service.js';
@@ -125,6 +129,21 @@ async function runCli(): Promise<void> {
       rbacService: {} as never,
       auditService: {} as never,
       loadPolicy: async () => ({} as never),
+    }),
+    createDirectDuelCommand({
+      matchmakingService: {} as MatchmakingService,
+      duelManager: new DuelChallengeManager(),
+      getClient: () => null,
+      getDuelChannelId: async () => '1579632052079296532',
+      validateDuelPair: async () => ({
+        abilityList: [],
+        eloA: 1000,
+        matchesPlayedA: 0,
+        eloB: 1000,
+        matchesPlayedB: 0,
+        priorMatches24h: 0,
+      }),
+      logger,
     }),
   ]);
 

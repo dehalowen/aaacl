@@ -399,11 +399,6 @@ export class MatchmakingService {
     let opponentAbilityName: string | null = null;
     const rawOpp = params.opponentAbilityInput?.trim();
     if (rawOpp) {
-      if (resolvedMode !== 'P2W_VS_F2P') {
-        throw new ValidationError(
-          'opponent_ability is only used in P2W vs F2P mode',
-        );
-      }
       const oppAbility = await this.store.findAbilityByInput(
         params.guildId,
         rawOpp,
@@ -411,13 +406,18 @@ export class MatchmakingService {
       if (!oppAbility) {
         throw new ValidationError(`unknown opponent ability "${rawOpp}"`);
       }
-      if (oppAbility.tier === ability.tier) {
-        throw new ValidationError(
-          `in P2W vs F2P mode one ability must be P2W and the other F2P (**${ability.name}** and **${oppAbility.name}** are both ${ability.tier})`,
-        );
+      if (oppAbility.code.toLowerCase() !== ability.code.toLowerCase()) {
+        // Asymmetric matchup: auto-adjust mode if tiers differ
+        if (oppAbility.tier !== ability.tier) {
+          resolvedMode = 'P2W_VS_F2P';
+        }
+        opponentAbilityCode = oppAbility.code;
+        opponentAbilityName = oppAbility.name;
+      } else {
+        // Same ability passed for both sides -> clean mirror match
+        opponentAbilityCode = null;
+        opponentAbilityName = null;
       }
-      opponentAbilityCode = oppAbility.code;
-      opponentAbilityName = oppAbility.name;
     }
 
     const match = await this.store.createOpenMatch({
@@ -451,6 +451,15 @@ export class MatchmakingService {
     return this.store.attachResultMessage(matchId, messageId);
   }
 
+  async rollbackJoinedMatch(matchId: string): Promise<Match | null> {
+    if (!this.store.rollbackJoinedMatchToOpen) return null;
+    return this.store.rollbackJoinedMatchToOpen(matchId);
+  }
+
+  async findMatchByCode(guildId: string, matchCode: string): Promise<Match | null> {
+    return this.store.findMatchByCode(guildId, matchCode);
+  }
+
   async joinMatch(params: {
     guildId: string;
     matchCode: string;
@@ -466,15 +475,19 @@ export class MatchmakingService {
       throw new NotFoundError('couldnt find that match id', 'MATCH_NOT_FOUND');
     }
 
+    // Strict self-join block checked BEFORE status/filled check so creators never see "someone already joined"
+    if (
+      match.playerADiscordId === params.joinerDiscordId ||
+      match.creatorDiscordId === params.joinerDiscordId
+    ) {
+      throw new ValidationError('You cannot join your own match.');
+    }
+
     if (match.status !== 'OPEN' || match.playerBDiscordId !== null) {
       throw new ConflictError(
         'someone already joined this match',
         'MATCH_ALREADY_FILLED',
       );
-    }
-
-    if (match.creatorDiscordId === params.joinerDiscordId) {
-      throw new ValidationError('u cant join ur own 1v1');
     }
 
     const joinerStats = await this.assertEligibleForQueue(
@@ -579,7 +592,13 @@ export class MatchmakingService {
       );
     }
 
-    if (match.status !== 'OPEN') {
+    const isSelfJoinedZombie =
+      match.status === 'IN_PROGRESS' &&
+      match.playerADiscordId === match.playerBDiscordId;
+    const isThreadlessZombie =
+      match.status === 'IN_PROGRESS' && !match.threadId;
+
+    if (match.status !== 'OPEN' && !isSelfJoinedZombie && !isThreadlessZombie) {
       throw new ConflictError(
         'match already started, use the cancel button in the match thread (both players have to agree)',
         'MATCH_ALREADY_ACTIVE',

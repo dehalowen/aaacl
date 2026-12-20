@@ -191,6 +191,7 @@ model GuildConfig {
   doNotTypeChannelId          String?
   searchChannelId             String?
   searchPanelMessageId        String?
+  duelChannelId               String?
   resultsChannelId            String?
   streaksChannelId            String?
   leaderboardChannelId        String?

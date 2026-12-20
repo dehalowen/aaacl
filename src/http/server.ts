@@ -108,7 +108,7 @@ export async function createHttpServer(
     });
   });
 
-  // Public SINGULARITY (SNG) Web Portal (/, /leaderboard, /player/:id, /match/:code, /privacy, /terms)
+  // Public Ability Arena League (AAL) Web Portal (/, /leaderboard, /player/:id, /match/:code, /privacy, /terms)
   registerPortalRoutes(app, portalData);
 
   if (verificationService) {

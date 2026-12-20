@@ -1376,7 +1376,7 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
     });
     expect(abilityChoices).toEqual([{ name: 'Fireball [F2P]', value: 'FIREBALL' }]);
 
-    // Create via ?1v1 alias
+    // Create via ?play alias (?1v1 is now reserved for direct /1v1 @player duel command)
     const replies: CommandReplyPayload[] = [];
     const createRes = await router.route({
       source: 'prefix',
@@ -1384,7 +1384,7 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
       channelId: 'chan_search',
       actorDiscordId: '100000000000000001',
       actorRoleIds: [],
-      commandName: '1v1',
+      commandName: 'play',
       prefixTokens: ['Fireball'],
       reply: async (p) => {
         replies.push(p);
@@ -1458,16 +1458,21 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
       }),
     ).rejects.toThrow(/F2P ability/);
 
-    // Reject same-tier opponent ability in P2W vs F2P
-    await expect(
-      matchmaking.createMatchRequest({
-        guildId: 'guild_1',
-        creatorDiscordId: '100000000000000001',
-        abilityInput: 'Fireball',
-        matchMode: 'P2W_VS_F2P',
-        opponentAbilityInput: 'Freeze',
-      }),
-    ).rejects.toThrow(/one ability must be P2W and the other F2P/);
+    // Accept matching P2W vs P2W with opponent_ability mirror AND asymmetric F2P abilities
+    const asym = await matchmaking.createMatchRequest({
+      guildId: 'guild_1',
+      creatorDiscordId: '100000000000000001',
+      abilityInput: 'Fireball',
+      matchMode: 'P2W_VS_F2P',
+      opponentAbilityInput: 'Freeze',
+    });
+    expect(asym.match.abilityName).toBe('Fireball');
+    expect(asym.match.opponentAbilityName).toBe('Freeze');
+    await matchmaking.leaveOpenMatch({
+      guildId: 'guild_1',
+      matchCode: asym.match.matchCode,
+      actorDiscordId: '100000000000000001',
+    });
 
     // Accept valid P2W vs F2P matchup
     const mixed = await matchmaking.createMatchRequest({

@@ -53,7 +53,7 @@ export async function runQuarantineChannelSync(params: {
     doNotTypeChannelId,
     channels,
     delayMs = 200,
-    reason = 'SNG Quarantine strict channel isolation',
+    reason = 'AAL Quarantine strict channel isolation',
   } = params;
 
   let updatedCount = 0;
@@ -264,7 +264,7 @@ export function bindQuarantineChannelCreateListener(params: {
       await channel.permissionOverwrites.edit(
         cfg.quarantinedRoleId,
         { ViewChannel: false },
-        { reason: 'SNG auto-lock new channel from Quarantined role' },
+        { reason: 'AAL auto-lock new channel from Quarantined role' },
       );
     } catch (err) {
       logger.warn(

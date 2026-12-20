@@ -23,7 +23,7 @@ export function createMatchCommands(
 ): HybridCommandDefinition[] {
   const createMatchCommand: HybridCommandDefinition = {
     name: '1vs1-create',
-    aliases: ['1v1', 'play'],
+    aliases: ['play'],
     description: 'open a new 1v1 match',
     accessLevel: 'VERIFIED_PLAYER',
     options: [

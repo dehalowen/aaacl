@@ -91,7 +91,7 @@ export async function sendClearSummaryToMessageLog(params: {
         { name: '14-Day Limit Hit', value: params.stoppedByAgeLimit ? '`Yes`' : '`No`', inline: true },
         { name: 'Filters', value: params.filtersSummary, inline: false },
       )
-      .setFooter({ text: `SINGULARITY (SNG) • Bulk Clear Summary` })
+      .setFooter({ text: `Ability Arena League (AAL) • Bulk Clear Summary` })
       .setTimestamp(now);
 
     await (

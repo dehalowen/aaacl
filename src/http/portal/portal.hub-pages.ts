@@ -147,7 +147,7 @@ export function renderMatchesPage(data: PortalMatchesFeed): RenderedPortalPage {
 
   return buildPortalLayout({
     title: 'Match Center & Clips',
-    description: 'Live SINGULARITY (SNG) ranked 1v1 match center, active matches, and verified Medal.tv / YouTube clips.',
+    description: 'Live Ability Arena League (AAL) ranked 1v1 match center, active matches, and verified Medal.tv / YouTube clips.',
     activePath: '/matches',
     bodyHtml,
     extraStyles,
@@ -257,7 +257,7 @@ export function renderMetaPage(data: PortalMetaIntel, initialQuery = ''): Render
 
   return buildPortalLayout({
     title: 'Ability Meta Intel',
-    description: 'SINGULARITY (SNG) Ability Arena meta intel, pick/win rates, F2P vs P2W pool, and top specialists.',
+    description: 'Ability Arena League (AAL) Ability Arena meta intel, pick/win rates, F2P vs P2W pool, and top specialists.',
     activePath: '/meta',
     bodyHtml,
     extraStyles,
@@ -458,7 +458,7 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
 
   return buildPortalLayout({
     title: 'Compare & ELO Simulator',
-    description: 'SINGULARITY (SNG) 1v1 Head-to-Head operator comparison, radar stats, and live ELO outcome simulator.',
+    description: 'Ability Arena League (AAL) 1v1 Head-to-Head operator comparison, radar stats, and live ELO outcome simulator.',
     activePath: '/compare',
     bodyHtml,
     extraStyles,
@@ -504,7 +504,7 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
   const bodyHtml = `
 <section class="glass-card">
   <span class="pill">🏔️ Competitive Tier Pyramid</span>
-  <h1 style="margin:12px 0 4px;font-size:28px;font-weight:900;">SINGULARITY Ranks (r1 → r10)</h1>
+  <h1 style="margin:12px 0 4px;font-size:28px;font-weight:900;">Ability Arena League Ranks (r1 → r10)</h1>
   <p class="muted" style="margin:0;font-size:14px;">Season ${data.season} live distribution across ${data.totalVerified} verified operator(s).</p>
   <div class="pyramid">${pyramidRows}</div>
   <div style="padding-top:20px;border-top:1px solid var(--border);">
@@ -555,7 +555,7 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
 
   return buildPortalLayout({
     title: 'Rank Pyramid (r1–r10)',
-    description: 'SINGULARITY (SNG) competitive rank tiers r1 to r10, live distribution, and standalone ELO calculator.',
+    description: 'Ability Arena League (AAL) competitive rank tiers r1 to r10, live distribution, and standalone ELO calculator.',
     activePath: '/ranks',
     bodyHtml,
     extraStyles,

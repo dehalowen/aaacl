@@ -158,7 +158,7 @@ export function buildOAuthNotConfiguredReply(): {
         '• Please check back shortly or notify a Founder in Discord.',
       ].join('\n'),
     )
-    .setFooter({ text: 'SINGULARITY (SNG) Verification Portal' });
+    .setFooter({ text: 'Ability Arena League (AAL) Verification Portal' });
 
   return { embeds: [embed], ephemeral: true };
 }
@@ -188,7 +188,7 @@ export function buildPrivateOAuthReply(
         `• Personal link expires <t:${unixExp}:R> (single use)`,
       ].join('\n'),
     )
-    .setFooter({ text: 'SINGULARITY (SNG) • Never share your personal verification link' });
+    .setFooter({ text: 'Ability Arena League (AAL) • Never share your personal verification link' });
 
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
     new ButtonBuilder()
@@ -206,7 +206,7 @@ export function buildPublicVerifyPromptReply(): {
   components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
 } {
   const embed = new EmbedBuilder()
-    .setTitle('🔐 SINGULARITY (SNG) — Roblox Verification')
+    .setTitle('🔐 Ability Arena League (AAL) — Roblox Verification')
     .setColor(0x7c3aed)
     .setDescription(
       [
@@ -219,7 +219,7 @@ export function buildPublicVerifyPromptReply(): {
         '*Requires a Roblox account at least 30 days old. Strict 1 account per Discord user.*',
       ].join('\n'),
     )
-    .setFooter({ text: 'SINGULARITY (SNG) • The Next AA Competitive Clan' });
+    .setFooter({ text: 'Ability Arena League (AAL) • Competitive 1v1 & Team League for Ability Arena' });
 
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
     new ButtonBuilder()

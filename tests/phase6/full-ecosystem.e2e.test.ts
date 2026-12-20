@@ -121,6 +121,7 @@ class FullEcosystemMemoryDb
       doNotTypeChannelId: null,
       searchChannelId: null,
       searchPanelMessageId: null,
+      duelChannelId: null,
       resultsChannelId: null,
       streaksChannelId: 'chan_streaks',
       leaderboardChannelId: null,

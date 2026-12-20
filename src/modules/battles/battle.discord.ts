@@ -45,7 +45,7 @@ export function buildBattleLobbyEmbed(
   const p2wLabel = battle.allowP2W ? 'P2W Allowed' : 'F2P Only';
 
   const embed = new EmbedBuilder()
-    .setTitle(`⚔️ SINGULARITY ${modeLabel} Battle (${battle.battleCode})`)
+    .setTitle(`⚔️ Ability Arena League ${modeLabel} Battle (${battle.battleCode})`)
     .setColor(
       battle.status === 'OPEN'
         ? 0x7c3aed

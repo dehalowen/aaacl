@@ -156,12 +156,12 @@ describe('Phase 5: Tickety-Style /ticket-panel, Modal, Founder-Only Staff Report
   it('builds the SNG Support Tickets panel with 5 categories and opens exact 2-field modal on select', async () => {
     const payload = buildTicketPanelPayload();
     const embedJson = payload.embeds[0]!.toJSON();
-    expect(embedJson.title).toContain('SINGULARITY — Support Tickets');
+    expect(embedJson.title).toContain('Ability Arena League — Support Tickets');
     expect(embedJson.description).toContain('Match Disputes');
     expect(embedJson.description).toContain('Player Reports');
     expect(embedJson.description).toContain('Appeals');
     expect(embedJson.description).toContain('Staff Reports');
-    expect(embedJson.description).toContain('General / Clan Support');
+    expect(embedJson.description).not.toContain('General / Clan Support');
 
     let shownModal: { toJSON(): { components: Array<{ components: Array<{ custom_id: string; label: string }> }> } } | null = null;
     const handled = await handleTicketPanelSelectInteraction({

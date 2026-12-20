@@ -55,7 +55,7 @@ export function formatPromotionTension(params: {
   eloToNextRank: number;
 }): string {
   if (!params.nextRank) {
-    return 'PEAK TIER r10 — SINGULARITY';
+    return 'PEAK TIER r10 — APEX';
   }
   if (params.eloToNextRank <= 25) {
     return `${params.eloToNextRank} ELO to ${params.nextRank.name} — 1 win away!`;

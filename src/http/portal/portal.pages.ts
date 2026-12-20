@@ -136,7 +136,7 @@ export function renderHomePage(stats: PortalOverviewStats): RenderedPortalPage {
             <div>
               <span class="pill">🎬 Hall of Clips</span>
               <h2 style="margin:12px 0 4px;font-size:22px;">Recent Verified POV Clips</h2>
-              <p class="muted" style="margin:0;font-size:13px;">Every ranked SINGULARITY match is backed by verified YouTube or Medal.tv proof.</p>
+              <p class="muted" style="margin:0;font-size:13px;">Every ranked Ability Arena League match is backed by verified YouTube or Medal.tv proof.</p>
             </div>
             <a class="btn btn-ghost" href="/leaderboard">Full Standings</a>
           </div>
@@ -172,9 +172,9 @@ export function renderHomePage(stats: PortalOverviewStats): RenderedPortalPage {
 <section class="hero">
   <div class="hero-ring">${renderSngCrystalEmblem(68)}</div>
   <span class="pill">Official Roblox OAuth 2.0 Portal</span>
-  <h1>SINGULARITY (SNG)<br/>Competitive Arena Portal</h1>
+  <h1>Ability Arena League (AAL)<br/>Competitive Arena Portal</h1>
   <p class="hero-lead">
-    The Next AA Competitive Clan. Link your Discord and Roblox accounts 1:1 with zero passwords,
+    Competitive 1v1 & Team League for Ability Arena. Link your Discord and Roblox accounts 1:1 with zero passwords,
     compete in verified 3-round 1v1 Elo ladders, and climb from <strong>r1</strong> to <strong>r10</strong>.
   </p>
   <div class="hero-actions">
@@ -211,7 +211,7 @@ ${fomoBannerHtml}
 <section class="glass-card">
   <span class="pill">How Account Linking Works</span>
   <h2 style="margin:14px 0 6px;font-size:24px;">3 Steps to Competitive Access</h2>
-  <p class="muted" style="margin:0;font-size:14px;">Verification starts securely inside the SINGULARITY Discord server using PKCE S256 &amp; single-use OAuth states.</p>
+  <p class="muted" style="margin:0;font-size:14px;">Verification starts securely inside the Ability Arena League Discord server using PKCE S256 &amp; single-use OAuth states.</p>
   <div class="timeline">
     <div class="step-card">
       <div class="step-num">1</div>
@@ -237,7 +237,7 @@ ${fomoBannerHtml}
 </section>
 
 <section class="glass-card" style="margin-top:24px;">
-  <span class="pill">⚡ SNG Esports Hub 2.0</span>
+  <span class="pill">⚡ AAL Esports Hub 2.0</span>
   <h2 style="margin:12px 0 6px;font-size:22px;">Explore the Competitive Ecosystem</h2>
   <p class="muted" style="margin:0 0 18px;font-size:14px;">Press <code class="mono">Ctrl+K</code> anywhere to jump straight to any operator, match code, or ability.</p>
   <div class="trust-strip" style="margin-top:0;">
@@ -254,7 +254,7 @@ ${clipsSectionHtml}`;
   return buildPortalLayout({
     title: 'Verification Portal',
     description:
-      'SINGULARITY (SNG) — The Next AA Competitive Clan. Official Roblox OAuth 2.0 verification portal, live Elo leaderboard, Arena Pulse, and Hall of Clips.',
+      'Ability Arena League (AAL) — Competitive 1v1 & Team League for Ability Arena. Official Roblox OAuth 2.0 verification portal, live Elo leaderboard, Arena Pulse, and Hall of Clips.',
     activePath: '/',
     bodyHtml,
     extraStyles,
@@ -313,8 +313,8 @@ export function renderOAuthSuccessPage(
   <p class="muted" style="margin:0;font-size:15px;">
     ${
       hasWarning
-        ? 'Your Roblox account is linked in the SINGULARITY database, but Discord role sync needs staff attention.'
-        : 'Welcome to SINGULARITY (SNG). Your Verified role is active and ranked matchmaking is unlocked.'
+        ? 'Your Roblox account is linked in the Ability Arena League database, but Discord role sync needs staff attention.'
+        : 'Welcome to Ability Arena League (AAL). Your Verified role is active and ranked matchmaking is unlocked.'
     }
   </p>
 
@@ -353,7 +353,7 @@ export function renderOAuthSuccessPage(
 
   return buildPortalLayout({
     title: hasWarning ? 'Account Linked — Role Sync Pending' : 'Verification Complete',
-    description: 'SINGULARITY (SNG) Roblox OAuth 2.0 verification result.',
+    description: 'Ability Arena League (AAL) Roblox OAuth 2.0 verification result.',
     bodyHtml,
     extraStyles,
     extraScript: tiltScript,
@@ -375,7 +375,7 @@ export function renderOAuthErrorPage(params: {
       : params.code === 'UNDERAGE_ROBLOX_ACCOUNT'
         ? 'Your Roblox account must be at least 30 days old to compete. Contact a Founder if you believe this is an error.'
         : params.code === 'ROBLOX_ACCOUNT_BLACKLISTED' || params.code === 'ROBLOX_ACCOUNT_BANNED'
-          ? 'This Roblox account is restricted from competing in SINGULARITY (SNG). Contact staff if you want to appeal.'
+          ? 'This Roblox account is restricted from competing in Ability Arena League (AAL). Contact staff if you want to appeal.'
           : params.code === 'ROBLOX_LINK_CONFLICT' || params.code === 'DISCORD_ALREADY_LINKED'
             ? 'Each Discord account maps 1:1 to one Roblox account. Run /unlink on the original account or open a support ticket.'
             : 'Return to Discord and run /verify again. If the issue persists, wait a minute and retry.';
@@ -553,7 +553,7 @@ tr.lb-row:hover{background:rgba(124,58,237,0.12)}
 <div class="lb-head">
   <div>
     <span class="pill">Season ${data.season} • Live Standings</span>
-    <h1 style="margin:10px 0 4px;font-size:34px;font-weight:900;">SINGULARITY Leaderboard</h1>
+    <h1 style="margin:10px 0 4px;font-size:34px;font-weight:900;">Ability Arena League Leaderboard</h1>
     <p class="muted" style="margin:0;font-size:14px;">Top ${data.entries.length} of ${data.totalVerified} verified competitive operators.</p>
   </div>
   <a class="btn btn-ghost" href="/">How to Join</a>
@@ -582,7 +582,7 @@ ${podiumHtml}
 
   return buildPortalLayout({
     title: `Season ${data.season} Leaderboard`,
-    description: `Live SINGULARITY (SNG) Season ${data.season} competitive 1v1 Elo rankings across ${data.totalVerified} verified operators.`,
+    description: `Live Ability Arena League (AAL) Season ${data.season} competitive 1v1 Elo rankings across ${data.totalVerified} verified operators.`,
     activePath: '/leaderboard',
     bodyHtml,
     extraStyles,
@@ -828,7 +828,7 @@ export function renderPlayerPage(player: PortalPlayerProfile): RenderedPortalPag
 
   return buildPortalLayout({
     title: `@${player.robloxUsername} (${player.elo} Elo • ${player.rankName})`,
-    description: `SINGULARITY (SNG) Operator @${player.robloxUsername} — ${player.elo} Elo (${player.rankName}), Peak ${player.peakElo}, ${player.wins}W-${player.losses}L (${player.winRate}% WR), Best Streak ${player.bestWinStreak}W.`,
+    description: `Ability Arena League (AAL) Operator @${player.robloxUsername} — ${player.elo} Elo (${player.rankName}), Peak ${player.peakElo}, ${player.wins}W-${player.losses}L (${player.winRate}% WR), Best Streak ${player.bestWinStreak}W.`,
     bodyHtml,
     extraStyles,
     extraScript,
@@ -964,7 +964,7 @@ export function renderPrivacyPage(): RenderedPortalPage {
 <article class="glass-card doc-card">
   <span class="pill">Last Updated: December 2026</span>
   <h1>Privacy Policy</h1>
-  <p>SINGULARITY (SNG) operates an official Discord bot and web verification portal for competitive Ability Arena matchmaking. This policy explains clearly what data we collect, why we collect it, and how you control it.</p>
+  <p>Ability Arena League (AAL) operates an official Discord bot and web verification portal for competitive Ability Arena matchmaking. This policy explains clearly what data we collect, why we collect it, and how you control it.</p>
 
   <h2>1. Data We Collect &amp; Store</h2>
   <ul>
@@ -985,12 +985,12 @@ export function renderPrivacyPage(): RenderedPortalPage {
   <p>We never sell, rent, or share user data with third-party advertisers.</p>
 
   <h2>4. Retention, Unlinking &amp; Deletion</h2>
-  <p>You may disconnect your Roblox account at any time by running <code class="mono">/unlink</code> inside the SINGULARITY Discord server (subject to active match or sanction checks). To request full deletion of your profile records, open a support ticket via <code class="mono">/ticket-create</code> in Discord or contact a Server Founder.</p>
+  <p>You may disconnect your Roblox account at any time by running <code class="mono">/unlink</code> inside the Ability Arena League Discord server (subject to active match or sanction checks). To request full deletion of your profile records, open a support ticket via <code class="mono">/ticket-create</code> in Discord or contact a Server Founder.</p>
 </article>`;
 
   return buildPortalLayout({
     title: 'Privacy Policy',
-    description: 'Privacy Policy for SINGULARITY (SNG) Roblox OAuth 2.0 verification and competitive league services.',
+    description: 'Privacy Policy for Ability Arena League (AAL) Roblox OAuth 2.0 verification and competitive league services.',
     activePath: '/privacy',
     bodyHtml,
     extraStyles,
@@ -1010,7 +1010,7 @@ export function renderTermsPage(): RenderedPortalPage {
 <article class="glass-card doc-card">
   <span class="pill">Last Updated: December 2026</span>
   <h1>Terms of Service</h1>
-  <p>By linking your Roblox account and participating in SINGULARITY (SNG) ranked matchmaking, you agree to the following competitive integrity rules and service terms.</p>
+  <p>By linking your Roblox account and participating in Ability Arena League (AAL) ranked matchmaking, you agree to the following competitive integrity rules and service terms.</p>
 
   <h2>1. Eligibility &amp; 1:1 Account Linking</h2>
   <ul>
@@ -1027,15 +1027,15 @@ export function renderTermsPage(): RenderedPortalPage {
   </ul>
 
   <h2>3. Dispute Finality &amp; Moderation</h2>
-  <p>Disputed matches, unconfirmed timeouts, and integrity flags are reviewed by neutral SINGULARITY staff (moderators cannot adjudicate matches they play in). Staff decisions regarding match voids, Elo reversals, queue bans, and blacklists are final, with appeals handled exclusively via official Discord tickets.</p>
+  <p>Disputed matches, unconfirmed timeouts, and integrity flags are reviewed by neutral Ability Arena League staff (moderators cannot adjudicate matches they play in). Staff decisions regarding match voids, Elo reversals, queue bans, and blacklists are final, with appeals handled exclusively via official Discord tickets.</p>
 
   <h2>4. Account Linking Revocation &amp; Affiliation</h2>
-  <p>You may revoke your link anytime with <code class="mono">/unlink</code> or through your Roblox account's Authorized Apps settings. SINGULARITY (SNG) is an independent community competitive league and is not affiliated with, endorsed by, or sponsored by Roblox Corporation or Discord Inc.</p>
+  <p>You may revoke your link anytime with <code class="mono">/unlink</code> or through your Roblox account's Authorized Apps settings. Ability Arena League (AAL) is an independent community competitive league and is not affiliated with, endorsed by, or sponsored by Roblox Corporation or Discord Inc.</p>
 </article>`;
 
   return buildPortalLayout({
     title: 'Terms of Service',
-    description: 'Terms of Service and competitive fair-play rules for SINGULARITY (SNG).',
+    description: 'Terms of Service and competitive fair-play rules for Ability Arena League (AAL).',
     activePath: '/terms',
     bodyHtml,
     extraStyles,

@@ -16,6 +16,7 @@ import type { PlayerMatchCardStats } from './matchmaking.service.js';
 
 export const MATCH_JOIN_BUTTON_PREFIX = 'aacl:match:join:';
 export const MATCH_LEAVE_BUTTON_PREFIX = 'aacl:match:leave:';
+export const MATCH_LEAVE_CONFIRM_PREFIX = 'aacl:match:lconf:';
 export const MATCH_CONFIRM_BUTTON_PREFIX = 'aacl:match:confirm:';
 export const MATCH_REPORT_BUTTON_PREFIX = 'aacl:match:report:';
 export const MATCH_DC_BUTTON_PREFIX = 'aacl:match:dc:';
@@ -160,7 +161,7 @@ export function buildMatchBriefingEmbed(params: {
     : `**Mode:** **${modeLabel}**${queueTag} | **Mirror Ability:** **${match.abilityName}** (both players use this for all 3 rounds, even at 2-0)`;
 
   return new EmbedBuilder()
-    .setTitle(`⚔️ SINGULARITY Match ${match.matchCode} (${modeLabel})`)
+    .setTitle(`⚔️ Ability Arena League Match ${match.matchCode} (${modeLabel})`)
     .setColor(0x7c3aed)
     .setDescription(
       [

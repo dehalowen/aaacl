@@ -196,7 +196,7 @@ export async function handleVerificationButtonInteraction(
 
   if (!interaction.guildId) {
     await interaction.reply({
-      content: 'Verification only works inside the SINGULARITY (SNG) server.',
+      content: 'Verification only works inside the Ability Arena League (AAL) server.',
       flags: MessageFlags.Ephemeral,
     });
     return true;
@@ -343,18 +343,18 @@ export function buildWelcomeEmbed(params: {
     : '`#rules`';
 
   const embed = new EmbedBuilder()
-    .setTitle('🌌 Welcome to SINGULARITY (SNG)')
+    .setTitle('🌌 Welcome to Ability Arena League (AAL)')
     .setColor(0x7c3aed)
     .setDescription(
       [
-        `Welcome <@${params.memberId}> — **The Next AA Competitive Clan**.`,
+        `Welcome <@${params.memberId}> — **Competitive 1v1 & Team League for Ability Arena**.`,
         '',
         `1. Check ${rulesChannelMention}`,
         `2. Run \`/verify\` in ${verifyChannelMention} or click **Connect Roblox Account** below`,
         '3. Start at **1000 Elo (r4)** and climb to **r10**',
       ].join('\n'),
     )
-    .setFooter({ text: 'SINGULARITY (SNG) • Official Competitive League' })
+    .setFooter({ text: 'Ability Arena League (AAL) • Official Competitive League' })
     .setTimestamp();
 
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(

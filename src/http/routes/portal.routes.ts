@@ -1,5 +1,7 @@
+import { createReadStream } from 'node:fs';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PortalDataProvider } from '../portal/portal.data.js';
+import { resolveCustomAalLogoPath } from '../portal/aal-brand.js';
 import {
   renderHomePage,
   renderLeaderboardPage,
@@ -62,6 +64,24 @@ export function registerPortalRoutes(
   app: FastifyInstance,
   dataProvider: PortalDataProvider = fallbackPortalData,
 ): void {
+  // Optional drop-in custom AAL logo endpoint (public/aal-logo.png or assets/aal-logo.png)
+  app.get('/assets/aal-logo', async (_request, reply) => {
+    const logoPath = resolveCustomAalLogoPath();
+    if (!logoPath) {
+      return reply.status(404).send('No custom AAL logo file configured');
+    }
+    const contentType = logoPath.endsWith('.svg')
+      ? 'image/svg+xml'
+      : logoPath.endsWith('.webp')
+        ? 'image/webp'
+        : 'image/png';
+    return reply
+      .status(200)
+      .header('Content-Type', contentType)
+      .header('Cache-Control', 'public, max-age=3600')
+      .send(createReadStream(logoPath));
+  });
+
   // Entry Link for Roblox Creator Hub & public landing page
   app.get('/', async (_request, reply) => {
     const stats = await dataProvider.getOverview().catch(() => ({
@@ -77,7 +97,7 @@ export function registerPortalRoutes(
     return sendPortalPage(reply, renderHomePage(stats), 200, 'public, max-age=30');
   });
 
-  // Live SNG Competitive Rankings (Top 50 cached)
+  // Live AAL Competitive Rankings (Top 50 cached)
   app.get('/leaderboard', async (_request, reply) => {
     const board = await dataProvider.getLeaderboard(50).catch(() => ({
       season: 1,
@@ -204,7 +224,7 @@ export function registerPortalRoutes(
         reply,
         renderNotFoundPage(
           'Operator Not Found',
-          'No verified SINGULARITY (SNG) operator matched that identifier. Verify in Discord with /verify to claim your profile.',
+          'No verified Ability Arena League (AAL) operator matched that identifier. Verify in Discord with /verify to claim your profile.',
         ),
         404,
         'no-store',
