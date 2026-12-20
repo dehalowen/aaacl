@@ -18,6 +18,9 @@ import type {
 export const HONEYPOT_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000; // 28 days (Discord max timeout)
 export const SPAM_BURST_WINDOW_MS = 10_000; // 10 seconds
 export const SPAM_BURST_DISTINCT_USERS_THRESHOLD = 3;
+export const MAX_SPAM_WINDOW_KEYS = 2_000;
+export const MAX_JOIN_WINDOW_GUILDS = 500;
+export const MAX_QUARANTINED_WAVE_ENTRIES = 5_000;
 
 export interface AntiRaidGuildPolicy {
   guildId: string;
@@ -109,6 +112,8 @@ export class AntiRaidService {
   private readonly joinWindows = new Map<string, JoinEntry[]>();
   private readonly spamWindows = new Map<string, SpamEntry[]>();
   private readonly quarantinedInWave = new Set<string>();
+  private readonly activeRaidLockdowns = new Set<string>();
+  private lastPruneAtMs = 0;
 
   constructor(
     private readonly alertStore: SecurityAlertStore,
@@ -117,6 +122,45 @@ export class AntiRaidService {
     private readonly actions: AntiRaidDiscordActions,
     private readonly logger: Logger,
   ) {}
+
+  pruneExpired(nowMs = Date.now(), maxJoinWindowMs = 300_000): void {
+    for (const [key, entries] of this.spamWindows.entries()) {
+      const fresh = entries.filter((e) => nowMs - e.timestampMs <= SPAM_BURST_WINDOW_MS);
+      if (fresh.length === 0) {
+        this.spamWindows.delete(key);
+      } else {
+        this.spamWindows.set(key, fresh);
+      }
+    }
+    while (this.spamWindows.size > MAX_SPAM_WINDOW_KEYS) {
+      const oldest = this.spamWindows.keys().next().value;
+      if (!oldest) break;
+      this.spamWindows.delete(oldest);
+    }
+
+    for (const [guildId, entries] of this.joinWindows.entries()) {
+      const fresh = entries.filter((e) => nowMs - e.timestampMs <= maxJoinWindowMs);
+      if (fresh.length === 0) {
+        this.joinWindows.delete(guildId);
+      } else {
+        this.joinWindows.set(guildId, fresh);
+      }
+    }
+    while (this.joinWindows.size > MAX_JOIN_WINDOW_GUILDS) {
+      const oldest = this.joinWindows.keys().next().value;
+      if (!oldest) break;
+      this.joinWindows.delete(oldest);
+    }
+
+    if (this.quarantinedInWave.size > MAX_QUARANTINED_WAVE_ENTRIES) {
+      this.quarantinedInWave.clear();
+    }
+    this.lastPruneAtMs = nowMs;
+  }
+
+  getSpamWindowSize(): number {
+    return this.spamWindows.size;
+  }
 
   async handleMessage(
     policy: AntiRaidGuildPolicy,
@@ -180,6 +224,13 @@ export class AntiRaidService {
     }
 
     const nowMs = (msg.occurredAt ?? new Date()).getTime();
+    if (
+      nowMs - this.lastPruneAtMs >= SPAM_BURST_WINDOW_MS ||
+      this.spamWindows.size >= MAX_SPAM_WINDOW_KEYS
+    ) {
+      this.pruneExpired(nowMs);
+    }
+
     const bucketKey = `${policy.guildId}:${normalized}`;
     const existing = this.spamWindows.get(bucketKey) ?? [];
     const recent = existing.filter(
@@ -191,7 +242,14 @@ export class AntiRaidService {
       messageId: msg.messageId,
       timestampMs: nowMs,
     });
+    // Refresh insertion order for LRU eviction
+    this.spamWindows.delete(bucketKey);
     this.spamWindows.set(bucketKey, recent);
+    while (this.spamWindows.size > MAX_SPAM_WINDOW_KEYS) {
+      const oldest = this.spamWindows.keys().next().value;
+      if (!oldest) break;
+      this.spamWindows.delete(oldest);
+    }
 
     const distinctUsers = new Set(recent.map((e) => e.discordId));
     if (distinctUsers.size < SPAM_BURST_DISTINCT_USERS_THRESHOLD) {
@@ -347,6 +405,22 @@ export class AntiRaidService {
       quarantinedWaveUserIds.push(entry.discordId);
     }
 
+    // Deduplicate lockdown triggers when raid lockdown is already active so a 200-bot wave
+    // does not spam permission overwrites, DB writes, or Founder DMs on every single join
+    const alreadyLockedDown =
+      policy.lockdownActive || this.activeRaidLockdowns.has(policy.guildId);
+    if (alreadyLockedDown) {
+      return {
+        freshAccountQuarantined,
+        accountAgeDays,
+        raidTriggered: true,
+        joinsInWindow,
+        quarantinedWaveUserIds,
+      };
+    }
+
+    this.activeRaidLockdowns.add(policy.guildId);
+
     if (this.actions.persistLockdownState) {
       await this.actions
         .persistLockdownState(policy.guildId, true)
@@ -424,6 +498,9 @@ export class AntiRaidService {
 
     if (!params.locked) {
       this.quarantinedInWave.clear();
+      this.activeRaidLockdowns.delete(params.policy.guildId);
+    } else {
+      this.activeRaidLockdowns.add(params.policy.guildId);
     }
 
     await this.alertStore.create({
@@ -461,6 +538,7 @@ export class AntiRaidService {
     this.joinWindows.clear();
     this.spamWindows.clear();
     this.quarantinedInWave.clear();
+    this.activeRaidLockdowns.clear();
   }
 }
 
@@ -469,6 +547,14 @@ export function createDiscordAntiRaidActions(
   persistLockdownState: (guildId: string, locked: boolean) => Promise<void>,
   logger: Logger,
 ): AntiRaidDiscordActions {
+  // Store pre-lockdown SendMessages permission overwrites so /lockdown off restores read-only channels faithfully
+  const savedOverwrites = new Map<
+    string,
+    {
+      everyoneSend: boolean | null;
+      verifiedSend: boolean | null;
+    }
+  >();
   return {
     async deleteMessage(channelId, messageId) {
       if (!client.isReady()) return;
@@ -541,17 +627,56 @@ export function createDiscordAntiRaidActions(
           if (!ch || ch.type !== ChannelType.GuildText) continue;
           const textCh = ch as TextChannel;
 
-          await textCh.permissionOverwrites.edit(
-            guild.roles.everyone.id,
-            { SendMessages: locked ? false : null },
-            { reason },
-          );
-          if (verifiedRoleId) {
+          if (locked) {
+            if (!savedOverwrites.has(chId)) {
+              const evOv = textCh.permissionOverwrites.cache.get(
+                guild.roles.everyone.id,
+              );
+              const verOv = verifiedRoleId
+                ? textCh.permissionOverwrites.cache.get(verifiedRoleId)
+                : undefined;
+              const resolveTriState = (
+                ov: { allow: PermissionsBitField; deny: PermissionsBitField } | undefined,
+              ): boolean | null => {
+                if (!ov) return null;
+                if (ov.allow.has(PermissionsBitField.Flags.SendMessages)) return true;
+                if (ov.deny.has(PermissionsBitField.Flags.SendMessages)) return false;
+                return null;
+              };
+              savedOverwrites.set(chId, {
+                everyoneSend: resolveTriState(evOv),
+                verifiedSend: resolveTriState(verOv),
+              });
+            }
+
             await textCh.permissionOverwrites.edit(
-              verifiedRoleId,
-              { SendMessages: locked ? false : true },
+              guild.roles.everyone.id,
+              { SendMessages: false },
               { reason },
             );
+            if (verifiedRoleId) {
+              await textCh.permissionOverwrites.edit(
+                verifiedRoleId,
+                { SendMessages: false },
+                { reason },
+              );
+            }
+          } else {
+            const prev = savedOverwrites.get(chId);
+            savedOverwrites.delete(chId);
+            await textCh.permissionOverwrites.edit(
+              guild.roles.everyone.id,
+              { SendMessages: prev ? prev.everyoneSend : null },
+              { reason },
+            );
+            if (verifiedRoleId) {
+              // Restore previous overwrite or inherit (null) — NEVER force SendMessages: true on read-only channels
+              await textCh.permissionOverwrites.edit(
+                verifiedRoleId,
+                { SendMessages: prev ? prev.verifiedSend : null },
+                { reason },
+              );
+            }
           }
           updated += 1;
         } catch (err) {

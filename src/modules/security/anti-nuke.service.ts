@@ -101,8 +101,11 @@ function getCategoryThreshold(
   }
 }
 
+const MAX_ANTI_NUKE_WINDOW_KEYS = 1_000;
+
 export class AntiNukeWatchdogService {
   private readonly windows = new Map<string, number[]>();
+  private lastPruneAtMs = 0;
 
   constructor(
     private readonly store: SecurityAlertStore,
@@ -110,6 +113,23 @@ export class AntiNukeWatchdogService {
     private readonly logger: Logger,
     private readonly botUserId?: string,
   ) {}
+
+  pruneWindows(nowMs = Date.now(), maxWindowMs = 300_000): void {
+    for (const [key, timestamps] of this.windows.entries()) {
+      const fresh = timestamps.filter((ts) => nowMs - ts <= maxWindowMs);
+      if (fresh.length === 0) {
+        this.windows.delete(key);
+      } else {
+        this.windows.set(key, fresh);
+      }
+    }
+    while (this.windows.size > MAX_ANTI_NUKE_WINDOW_KEYS) {
+      const oldest = this.windows.keys().next().value;
+      if (!oldest) break;
+      this.windows.delete(oldest);
+    }
+    this.lastPruneAtMs = nowMs;
+  }
 
   async observeEvent(
     policy: AntiNukeGuildPolicy,
@@ -135,6 +155,13 @@ export class AntiNukeWatchdogService {
 
     const nowMs = (event.occurredAt ?? new Date()).getTime();
     const windowMs = policy.antiNukeWindowSeconds * 1000;
+    if (
+      nowMs - this.lastPruneAtMs >= windowMs ||
+      this.windows.size >= MAX_ANTI_NUKE_WINDOW_KEYS
+    ) {
+      this.pruneWindows(nowMs, Math.max(windowMs, 60_000));
+    }
+
     const category = getEventCategory(event.eventType);
     const threshold = Math.max(1, getCategoryThreshold(policy, category));
     const actorKey = event.executorDiscordId ?? 'UNKNOWN_EXECUTOR';
@@ -143,6 +170,7 @@ export class AntiNukeWatchdogService {
     const existing = this.windows.get(bucketKey) ?? [];
     const pruned = existing.filter((ts) => nowMs - ts <= windowMs);
     pruned.push(nowMs);
+    this.windows.delete(bucketKey);
     this.windows.set(bucketKey, pruned);
 
     const countInWindow = pruned.length;
@@ -301,18 +329,36 @@ export function bindAntiNukeListeners(
     try {
       const policy = await loadPolicy(channel.guild.id);
       if (!policy) return;
-      const executorId = await resolveAuditExecutor(
-        channel.guild,
-        AuditLogEvent.WebhookCreate,
-        null,
-      );
+      // Inspect audit log entries strictly matching this channelId to avoid false executor blame
+      let executorId: string | null = null;
+      try {
+        const logs = await channel.guild.fetchAuditLogs({
+          type: AuditLogEvent.WebhookCreate,
+          limit: 5,
+        });
+        const now = Date.now();
+        for (const entry of logs.entries.values()) {
+          if (now - entry.createdTimestamp > 15_000) continue;
+          const targetChannelId =
+            entry.target && 'channelId' in entry.target
+              ? String((entry.target as { channelId?: string }).channelId ?? '')
+              : null;
+          if (targetChannelId && targetChannelId !== channel.id) continue;
+          if (entry.executorId) {
+            executorId = entry.executorId;
+            break;
+          }
+        }
+      } catch {
+        executorId = null;
+      }
       if (!executorId) return;
       await watchdog.observeEvent(policy, {
         guildId: channel.guild.id,
         eventType: 'WEBHOOK_CREATE',
         executorDiscordId: executorId,
         targetId: channel.id,
-        details: `Unexpected webhook created/updated in channel #${channel.name}`,
+        details: `Unexpected webhook created/updated in channel #${channel.name} (channel-matched audit log)`,
       });
     } catch (err) {
       logger.error({ err, guildId: channel.guild.id }, 'Anti-nuke webhooksUpdate error');

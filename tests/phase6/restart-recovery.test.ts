@@ -63,6 +63,7 @@ describe('Phase 6: Crash & Restart Recovery (Stale RUNNING Job Reclaim & Exactly
       robloxUserId: discordId,
       robloxUsername: `U_${discordId}`,
       robloxDisplayName: `U_${discordId}`,
+      robloxAvatarUrl: null,
       robloxAccountCreatedAt: new Date('2022-01-01T00:00:00Z'),
       isVerified: true,
       verifiedAt: tSubmit,
@@ -383,8 +384,29 @@ describe('Phase 6: Crash & Restart Recovery (Stale RUNNING Job Reclaim & Exactly
         Object.assign(persistedMatch, data);
         return { ...persistedMatch };
       },
-      async freezeMatchAsDisputedTx(): Promise<never> {
-        throw new Error('unused');
+      async freezeMatchAsDisputedTx(input) {
+        persistedMatch.status = 'DISPUTED';
+        persistedMatch.confirmTimerPaused = true;
+        const ticket = {
+          id: `tkt_${persistedBans.length + 1}`,
+          ticketCode: `TKT-100001`,
+          guildId: input.guildId,
+          openerDiscordId: input.reporterDiscordId,
+          againstDiscordId: input.againstDiscordId,
+          matchId: input.matchId,
+          category: 'MATCH_DISPUTE' as const,
+          status: 'OPEN' as const,
+          description: input.reason,
+          videoUrls: [],
+          claimedByDiscordId: null,
+          resolvedByDiscordId: null,
+          resolutionSummary: null,
+          threadId: null,
+          createdAt: input.now,
+          updatedAt: input.now,
+          resolvedAt: null,
+        };
+        return { match: { ...persistedMatch }, ticket };
       },
       async claimForfeitAndBanTx(input: ForfeitTransitionInput) {
         if (persistedMatch.status !== 'PENDING_CONFIRMATION') {
@@ -478,19 +500,19 @@ describe('Phase 6: Crash & Restart Recovery (Stale RUNNING Job Reclaim & Exactly
     );
     matchmaking.registerSchedulerHandlers();
 
-    // First post-reboot tick reclaims stale RUNNING job and executes forfeit strictly once
+    // First post-reboot tick reclaims stale RUNNING job and escalates unconfirmed match to DISPUTED strictly once
     const firstTick = await scheduler.tick(tReboot);
     expect(firstTick).toEqual({ processed: 1, completed: 1, retried: 0, failed: 0 });
-    expect(persistedMatch.status).toBe('FORFEITED');
-    expect(persistedPlayers.get('p1')?.elo).toBe(1016);
-    expect(persistedPlayers.get('p2')?.elo).toBe(975);
-    expect(persistedBans).toHaveLength(1);
-    expect(persistedLedgers).toHaveLength(2);
+    expect(persistedMatch.status).toBe('DISPUTED');
+    expect(persistedPlayers.get('p1')?.elo).toBe(1000);
+    expect(persistedPlayers.get('p2')?.elo).toBe(1000);
+    expect(persistedBans).toHaveLength(0);
+    expect(persistedLedgers).toHaveLength(0);
 
-    // Subsequent ticks are strictly idempotent (zero double-forfeit)
+    // Subsequent ticks are strictly idempotent (zero duplicate escalation)
     const secondTick = await scheduler.tick(new Date(tReboot.getTime() + 60_000));
     expect(secondTick.processed).toBe(0);
-    expect(persistedBans).toHaveLength(1);
-    expect(persistedLedgers).toHaveLength(2);
+    expect(persistedBans).toHaveLength(0);
+    expect(persistedLedgers).toHaveLength(0);
   });
 });

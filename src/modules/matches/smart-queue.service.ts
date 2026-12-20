@@ -295,10 +295,14 @@ function resolveMatchModeForAbilities(
   return 'P2W_VS_F2P';
 }
 
+const MAX_DECLINE_COOLDOWNS = 5_000;
+
 export class SmartQueueService {
   private readonly queues = new Map<string, SmartQueueEntry[]>();
   private readonly offers = new Map<string, BlindMatchOffer>();
   private readonly declineCooldowns = new Map<string, Date>();
+  private readonly guildLocks = new Map<string, Promise<unknown>>();
+  private isTickRunning = false;
   private tickTimer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -306,6 +310,44 @@ export class SmartQueueService {
     private readonly logger: Logger,
     private readonly callbacks: SmartQueueCallbacks = {},
   ) {}
+
+  private withGuildLock<T>(guildId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.guildLocks.get(guildId) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(fn);
+    const tracked = run
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.guildLocks.get(guildId) === tracked) {
+          this.guildLocks.delete(guildId);
+        }
+      });
+    this.guildLocks.set(guildId, tracked);
+    return run;
+  }
+
+  private setDeclineCooldown(key: string, until: Date, now: Date): void {
+    this.pruneDeclineCooldowns(now);
+    this.declineCooldowns.delete(key);
+    this.declineCooldowns.set(key, until);
+    while (this.declineCooldowns.size > MAX_DECLINE_COOLDOWNS) {
+      const oldest = this.declineCooldowns.keys().next().value;
+      if (!oldest) break;
+      this.declineCooldowns.delete(oldest);
+    }
+  }
+
+  pruneDeclineCooldowns(now = new Date()): void {
+    for (const [k, exp] of this.declineCooldowns.entries()) {
+      if (exp <= now) {
+        this.declineCooldowns.delete(k);
+      }
+    }
+  }
+
+  requeueOfferPlayersToFront(offer: BlindMatchOffer): void {
+    this.requeueToFront(offer.playerB);
+    this.requeueToFront(offer.playerA);
+  }
 
   startBackgroundLoop(intervalMs = 5_000): void {
     if (this.tickTimer) return;
@@ -490,6 +532,17 @@ export class SmartQueueService {
     | { status: 'NEEDS_PREFERENCES' }
     | { status: 'QUEUED'; position: number; offer: BlindMatchOffer | null }
   > {
+    return this.withGuildLock(params.guildId, () => this.joinQueueUnlocked(params));
+  }
+
+  private async joinQueueUnlocked(params: {
+    guildId: string;
+    discordId: string;
+    now?: Date;
+  }): Promise<
+    | { status: 'NEEDS_PREFERENCES' }
+    | { status: 'QUEUED'; position: number; offer: BlindMatchOffer | null }
+  > {
     const now = params.now ?? new Date();
     const { guildId, discordId } = params;
 
@@ -579,7 +632,7 @@ export class SmartQueueService {
     });
     this.queues.set(guildId, queue);
 
-    const createdOffers = await this.tryMatchGuild(guildId, now);
+    const createdOffers = await this.tryMatchGuildUnlocked(guildId, now);
     const myOffer =
       createdOffers.find(
         (o) =>
@@ -615,91 +668,103 @@ export class SmartQueueService {
     expiredOffers: BlindMatchOffer[];
     newOffers: BlindMatchOffer[];
   }> {
-    const afkRemoved: SmartQueueEntry[] = [];
-    const expiredOffers: BlindMatchOffer[] = [];
-    const newOffers: BlindMatchOffer[] = [];
-    const touchedGuilds = new Set<string>();
-
-    // 1. Expire timed-out blind accept offers (30s)
-    for (const offer of Array.from(this.offers.values())) {
-      if (offer.expiresAt <= now) {
-        this.offers.delete(offer.offerId);
-        expiredOffers.push(offer);
-        touchedGuilds.add(offer.guildId);
-
-        const declinerDiscordIds: string[] = [];
-        const requeuedDiscordIds: string[] = [];
-
-        if (!offer.acceptedA) {
-          declinerDiscordIds.push(offer.playerA.discordId);
-          this.declineCooldowns.set(
-            `${offer.guildId}:${offer.playerA.discordId}`,
-            new Date(now.getTime() + DECLINE_COOLDOWN_MS),
-          );
-        } else {
-          requeuedDiscordIds.push(offer.playerA.discordId);
-          this.requeueToFront(offer.playerA);
-        }
-
-        if (!offer.acceptedB) {
-          declinerDiscordIds.push(offer.playerB.discordId);
-          this.declineCooldowns.set(
-            `${offer.guildId}:${offer.playerB.discordId}`,
-            new Date(now.getTime() + DECLINE_COOLDOWN_MS),
-          );
-        } else {
-          requeuedDiscordIds.push(offer.playerB.discordId);
-          this.requeueToFront(offer.playerB);
-        }
-
-        if (this.callbacks.onOfferCancelled) {
-          await this.callbacks
-            .onOfferCancelled({
-              offer,
-              declinerDiscordIds,
-              requeuedDiscordIds,
-              reason: 'TIMEOUT',
-            })
-            .catch(() => undefined);
-        }
-      }
+    if (this.isTickRunning) {
+      return { afkRemoved: [], expiredOffers: [], newOffers: [] };
     }
+    this.isTickRunning = true;
+    try {
+      this.pruneDeclineCooldowns(now);
+      const afkRemoved: SmartQueueEntry[] = [];
+      const expiredOffers: BlindMatchOffer[] = [];
+      const newOffers: BlindMatchOffer[] = [];
+      const touchedGuilds = new Set<string>();
 
-    // 2. Remove >15 min AFK queue entries
-    for (const [guildId, list] of this.queues.entries()) {
-      const kept: SmartQueueEntry[] = [];
-      for (const entry of list) {
-        if (now.getTime() - entry.enqueuedAt.getTime() >= QUEUE_AFK_TIMEOUT_MS) {
-          afkRemoved.push(entry);
-          touchedGuilds.add(guildId);
-          if (this.callbacks.onAfkDequeued) {
-            await this.callbacks.onAfkDequeued(entry).catch(() => undefined);
+      // 1. Expire timed-out blind accept offers (30s)
+      for (const offer of Array.from(this.offers.values())) {
+        if (offer.expiresAt <= now) {
+          this.offers.delete(offer.offerId);
+          expiredOffers.push(offer);
+          touchedGuilds.add(offer.guildId);
+
+          const declinerDiscordIds: string[] = [];
+          const requeuedDiscordIds: string[] = [];
+
+          if (!offer.acceptedA) {
+            declinerDiscordIds.push(offer.playerA.discordId);
+            this.setDeclineCooldown(
+              `${offer.guildId}:${offer.playerA.discordId}`,
+              new Date(now.getTime() + DECLINE_COOLDOWN_MS),
+              now,
+            );
+          } else {
+            requeuedDiscordIds.push(offer.playerA.discordId);
+            this.requeueToFront(offer.playerA);
           }
-        } else {
-          kept.push(entry);
+
+          if (!offer.acceptedB) {
+            declinerDiscordIds.push(offer.playerB.discordId);
+            this.setDeclineCooldown(
+              `${offer.guildId}:${offer.playerB.discordId}`,
+              new Date(now.getTime() + DECLINE_COOLDOWN_MS),
+              now,
+            );
+          } else {
+            requeuedDiscordIds.push(offer.playerB.discordId);
+            this.requeueToFront(offer.playerB);
+          }
+
+          if (this.callbacks.onOfferCancelled) {
+            await this.callbacks
+              .onOfferCancelled({
+                offer,
+                declinerDiscordIds,
+                requeuedDiscordIds,
+                reason: 'TIMEOUT',
+              })
+              .catch(() => undefined);
+          }
         }
       }
-      this.queues.set(guildId, kept);
-    }
 
-    // 3. Re-run expanding 3-stage matchmaker for every guild with >= 2 queued players
-    for (const [guildId, list] of this.queues.entries()) {
-      if (list.length >= 2) {
-        const created = await this.tryMatchGuild(guildId, now);
-        if (created.length > 0) {
-          newOffers.push(...created);
-          touchedGuilds.add(guildId);
+      // 2. Remove >15 min AFK queue entries
+      for (const [guildId, list] of this.queues.entries()) {
+        const kept: SmartQueueEntry[] = [];
+        for (const entry of list) {
+          if (now.getTime() - entry.enqueuedAt.getTime() >= QUEUE_AFK_TIMEOUT_MS) {
+            afkRemoved.push(entry);
+            touchedGuilds.add(guildId);
+            if (this.callbacks.onAfkDequeued) {
+              await this.callbacks.onAfkDequeued(entry).catch(() => undefined);
+            }
+          } else {
+            kept.push(entry);
+          }
+        }
+        this.queues.set(guildId, kept);
+      }
+
+      // 3. Re-run expanding 3-stage matchmaker for every guild with >= 2 queued players
+      for (const guildId of Array.from(this.queues.keys())) {
+        const list = this.queues.get(guildId);
+        if (list && list.length >= 2) {
+          const created = await this.tryMatchGuild(guildId, now);
+          if (created.length > 0) {
+            newOffers.push(...created);
+            touchedGuilds.add(guildId);
+          }
         }
       }
-    }
 
-    if (this.callbacks.onQueueChanged) {
-      for (const guildId of touchedGuilds) {
-        await this.callbacks.onQueueChanged(guildId).catch(() => undefined);
+      if (this.callbacks.onQueueChanged) {
+        for (const guildId of touchedGuilds) {
+          await this.callbacks.onQueueChanged(guildId).catch(() => undefined);
+        }
       }
-    }
 
-    return { afkRemoved, expiredOffers, newOffers };
+      return { afkRemoved, expiredOffers, newOffers };
+    } finally {
+      this.isTickRunning = false;
+    }
   }
 
   private requeueToFront(entry: SmartQueueEntry): void {
@@ -861,6 +926,13 @@ export class SmartQueueService {
     guildId: string,
     now = new Date(),
   ): Promise<BlindMatchOffer[]> {
+    return this.withGuildLock(guildId, () => this.tryMatchGuildUnlocked(guildId, now));
+  }
+
+  private async tryMatchGuildUnlocked(
+    guildId: string,
+    now = new Date(),
+  ): Promise<BlindMatchOffer[]> {
     const queue = this.queues.get(guildId);
     if (!queue || queue.length < 2) return [];
 
@@ -969,42 +1041,51 @@ export class SmartQueueService {
     bothAccepted: boolean;
     offer: BlindMatchOffer;
   }> {
-    const offer = this.offers.get(offerId);
-    if (!offer) {
+    const initial = this.offers.get(offerId);
+    if (!initial) {
       throw new NotFoundError(
         'that match ready check already expired or ended',
         'OFFER_NOT_FOUND',
       );
     }
-    if (offer.expiresAt <= now) {
-      await this.tick(now);
-      throw new DomainError(
-        'OFFER_EXPIRED',
-        'ready check timed out (30s)',
-        410,
-      );
-    }
-
-    if (offer.playerA.discordId === discordId) {
-      offer.acceptedA = true;
-    } else if (offer.playerB.discordId === discordId) {
-      offer.acceptedB = true;
-    } else {
-      throw new AuthorizationError(
-        'this ready check is not for u',
-        'NOT_OFFER_PARTICIPANT',
-      );
-    }
-
-    if (offer.acceptedA && offer.acceptedB) {
-      this.offers.delete(offerId);
-      if (this.callbacks.onOfferReady) {
-        await this.callbacks.onOfferReady(offer);
+    return this.withGuildLock(initial.guildId, async () => {
+      const offer = this.offers.get(offerId);
+      if (!offer) {
+        throw new NotFoundError(
+          'that match ready check already expired or ended',
+          'OFFER_NOT_FOUND',
+        );
       }
-      return { bothAccepted: true, offer };
-    }
+      if (offer.expiresAt <= now) {
+        await this.tick(now);
+        throw new DomainError(
+          'OFFER_EXPIRED',
+          'ready check timed out (30s)',
+          410,
+        );
+      }
 
-    return { bothAccepted: false, offer };
+      if (offer.playerA.discordId === discordId) {
+        offer.acceptedA = true;
+      } else if (offer.playerB.discordId === discordId) {
+        offer.acceptedB = true;
+      } else {
+        throw new AuthorizationError(
+          'this ready check is not for u',
+          'NOT_OFFER_PARTICIPANT',
+        );
+      }
+
+      if (offer.acceptedA && offer.acceptedB) {
+        this.offers.delete(offerId);
+        if (this.callbacks.onOfferReady) {
+          await this.callbacks.onOfferReady(offer);
+        }
+        return { bothAccepted: true, offer };
+      }
+
+      return { bothAccepted: false, offer };
+    });
   }
 
   async declineOffer(
@@ -1035,9 +1116,10 @@ export class SmartQueueService {
     this.offers.delete(offerId);
 
     // 2 minute queue cooldown on decliner
-    this.declineCooldowns.set(
+    this.setDeclineCooldown(
       `${offer.guildId}:${discordId}`,
       new Date(now.getTime() + DECLINE_COOLDOWN_MS),
+      now,
     );
 
     // Put the other player back at the FRONT of the queue

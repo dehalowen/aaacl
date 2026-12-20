@@ -112,6 +112,7 @@ class FullEcosystemMemoryDb
       founderIds: ['founder_1', 'founder_2'],
       moderatorRoleIds: ['role_mod'],
       verifiedRoleId: 'role_verified',
+      lockedRoleId: null,
       quarantineRoleId: null,
       welcomeChannelId: null,
       verificationChannelId: null,
@@ -181,6 +182,7 @@ class FullEcosystemMemoryDb
       robloxUserId: overrides.robloxUserId ?? `${900000 + this.seq}`,
       robloxUsername: overrides.robloxUsername ?? `Rbx_${discordId}`,
       robloxDisplayName: overrides.robloxDisplayName ?? `Rbx_${discordId}`,
+      robloxAvatarUrl: overrides.robloxAvatarUrl ?? null,
       robloxAccountCreatedAt: new Date('2022-01-01T00:00:00Z'),
       isVerified: overrides.isVerified ?? true,
       verifiedAt: now,
@@ -912,13 +914,14 @@ describe('Phase 6: Full Cross-Module E2E Lifecycle (/staff-setup -> 1v1 -> Strea
     expect(createdChannels).toContain('🚫・do-not-type');
     expect(createdChannels).toContain('🛡️・staff-security-alerts');
     expect(createdChannels).toContain('🗂️・message-logs');
-    // 10 r1..r10 rank roles are pre-bound to exact IDs; Quarantined role created
+    // 10 r1..r10 rank roles are unhardcoded and created fresh by /staff-setup, plus Quarantined
     expect(
       applySetup.items.filter(
-        (i) => i.kind === 'RANK_ROLE' && i.action === 'ALREADY_BOUND',
+        (i) => i.kind === 'RANK_ROLE' && i.action === 'CREATED',
       ),
     ).toHaveLength(10);
-    expect(createdRoles).toEqual(['Quarantined']);
+    expect(createdRoles).toContain('Quarantined');
+    expect(createdRoles).toHaveLength(11);
 
     // 3. Verified players complete a 3-0 match -> Elo updated, promoted to Rank 10 Elite, 5-win streak milestone posted
     db.seedVerifiedPlayer('player_elite', {

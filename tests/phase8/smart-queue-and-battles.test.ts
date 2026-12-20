@@ -16,8 +16,6 @@ import type {
 } from '@prisma/client';
 import {
   DEFAULT_ABILITY_POOL,
-  DEFAULT_RESULTS_CHANNEL_ID,
-  DEFAULT_SEARCH_CHANNEL_ID,
 } from '../../src/modules/guild/guild-config.service.js';
 import {
   SmartQueueService,
@@ -75,6 +73,7 @@ function makeProfile(
     robloxUserId: `rbx_${discordId}`,
     robloxUsername: `User_${discordId}`,
     robloxDisplayName: `User_${discordId}`,
+    robloxAvatarUrl: null,
     robloxAccountCreatedAt: new Date('2020-01-01T00:00:00Z'),
     isVerified: true,
     verifiedAt: new Date('2026-01-01T00:00:00Z'),
@@ -105,9 +104,8 @@ function makeProfile(
 }
 
 describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and Organized Battles', () => {
-  it('binds #1v1-search (1579441895891935365) & #1v1-results (1579632054956466237), enforces 3-stage queue, allowP2W:false, blind accept + 2m cooldown, and 15m AFK cleanup', async () => {
-    expect(DEFAULT_SEARCH_CHANNEL_ID).toBe('1579441895891935365');
-    expect(DEFAULT_RESULTS_CHANNEL_ID).toBe('1579632054956466237');
+  it('enforces 3-stage queue, allowP2W:false, blind accept + 2m cooldown, and 15m AFK cleanup', async () => {
+    const testSearchChannelId = '1579441895891935365';
 
     const guildId = '1579440202265530410';
     const abilities: AbilityOption[] = DEFAULT_ABILITY_POOL.map((a, i) => ({
@@ -154,7 +152,7 @@ describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and
       countCompletedMatchesBetweenSince: async () => 0,
       countActiveMatches: async () => 0,
       getSearchPanelInfo: async () => ({
-        searchChannelId: DEFAULT_SEARCH_CHANNEL_ID,
+        searchChannelId: testSearchChannelId,
         searchPanelMessageId: null,
       }),
       saveSearchPanelMessage: async () => undefined,
@@ -593,7 +591,7 @@ describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and
           playerBEloDelta: null,
           sameOpponentMultiplier: input.sameOpponentMultiplier,
           priorMatches24h: input.priorMatches24h,
-          searchChannelId: DEFAULT_SEARCH_CHANNEL_ID,
+          searchChannelId: '1579441895891935365',
           searchMessageId: null,
           threadId: 'thread_1',
           resultMessageId: null,
@@ -660,7 +658,27 @@ describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and
       },
       cancelOpenMatchAtomically: async () => ({ cancelled: false }),
       requestMutualCancelTx: async (id) => ({ bothAgreed: false, match: matches.get(id)! }),
-      submitResultAtomically: async (_i: SubmitResultAtomicInput) => ({ submitted: false }),
+      submitResultAtomically: async (i: SubmitResultAtomicInput) => {
+        const m = matches.get(i.matchId)!;
+        if (m.status !== 'IN_PROGRESS') return { submitted: false };
+        m.status = 'PENDING_CONFIRMATION';
+        m.submittedByDiscordId = i.submittedByDiscordId;
+        m.pointsA = i.pointsA;
+        m.pointsB = i.pointsB;
+        m.winnerDiscordId = i.winnerDiscordId;
+        m.confirmDeadlineAt = i.confirmDeadlineAt;
+        m.submittedAt = i.now;
+        if (i.videoProof) {
+          if (i.submitterIsPlayerA) m.playerAVideoUrl = i.videoProof.rawUrl;
+          else m.playerBVideoUrl = i.videoProof.rawUrl;
+          proofs.push({
+            matchId: m.id,
+            matchCode: m.matchCode,
+            normalizedUrl: i.videoProof.normalizedUrl,
+          });
+        }
+        return { submitted: true, match: m };
+      },
       freezeMatchUnderReviewAtomically: async (i: SubmitResultAtomicInput) => {
         const m = matches.get(i.matchId)!;
         m.status = 'UNDER_REVIEW';
@@ -668,7 +686,14 @@ describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and
       },
       attachResultMessage: async (id) => matches.get(id)!,
       saveAdditionalProof: async (p) => matches.get(p.matchId)!,
-      claimConfirmTransition: async () => ({ claimed: false }),
+      claimConfirmTransition: async (matchId, confirmedByDiscordId, now) => {
+        const m = matches.get(matchId)!;
+        if (m.status !== 'PENDING_CONFIRMATION') return { claimed: false };
+        m.status = 'COMPLETED';
+        m.confirmedByDiscordId = confirmedByDiscordId;
+        m.completedAt = now;
+        return { claimed: true, match: m };
+      },
       updateMatchFinalElo: async (id, d) => {
         const m = matches.get(id)!;
         Object.assign(m, d);
@@ -686,8 +711,8 @@ describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and
     const policy: MatchGuildPolicy = {
       guildId,
       currentSeasonNumber: 1,
-      searchChannelId: DEFAULT_SEARCH_CHANNEL_ID,
-      resultsChannelId: DEFAULT_RESULTS_CHANNEL_ID,
+      searchChannelId: '1579441895891935365',
+      resultsChannelId: '1579632054956466237',
       moderatorRoleIds: [],
       confirmTimeoutMinutes: 30,
       leaverPenaltyTotalElo: 25,
@@ -798,13 +823,25 @@ describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and
       }),
     ).rejects.toThrow();
 
-    // Valid Medal.tv link finalizes match, awards Elo, and prevents double-finalization
-    const finalized = await mm.submitClipAndFinalizeRoundMatch({
+    // 1st player's valid Medal.tv clip moves match to PENDING_CONFIRMATION (requires opponent clip/confirmation before awarding Elo)
+    const firstClip = await mm.submitClipAndFinalizeRoundMatch({
       guildId,
       matchCode: joined.match.matchCode,
       submitterDiscordId: 'p1',
       videoUrl: 'https://medal.tv/games/roblox/clips/abc12345',
       now: new Date(t0.getTime() + 200_000),
+    });
+    expect(firstClip.frozenUnderReview).toBe(false);
+    expect(firstClip.pendingConfirmation).toBeDefined();
+    expect(firstClip.confirmed).toBeUndefined();
+
+    // Opponent submits their clip -> finalizes match and awards Elo
+    const finalized = await mm.submitClipAndFinalizeRoundMatch({
+      guildId,
+      matchCode: joined.match.matchCode,
+      submitterDiscordId: 'p2',
+      videoUrl: 'https://youtu.be/dQw4w9WgXcQ',
+      now: new Date(t0.getTime() + 205_000),
     });
     expect(finalized.frozenUnderReview).toBe(false);
     expect(finalized.confirmed?.eloOutcome.deltaA).toBeGreaterThan(0);

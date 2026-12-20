@@ -79,6 +79,7 @@ export function createDiscordClient(options: CreateDiscordClientOptions): Client
 export function createDiscordAntiNukeNotifier(
   client: Client,
   logger: Logger,
+  onTriggerLockdown?: (guildId: string, reason: string) => Promise<void>,
 ): AntiNukeNotifier {
   return {
     async notifySecurityChannel(_guildId, channelId, message) {
@@ -109,6 +110,18 @@ export function createDiscordAntiNukeNotifier(
             'Failed to DM Founder for anti-nuke security alert',
           );
         }
+      }
+    },
+
+    async triggerLockdown(guildId, reason) {
+      if (!onTriggerLockdown) return;
+      try {
+        await onTriggerLockdown(guildId, reason);
+      } catch (err) {
+        logger.error(
+          { err, guildId, reason },
+          'Failed to trigger anti-nuke lockdown',
+        );
       }
     },
   };

@@ -71,6 +71,7 @@ export class PrismaAdminStore implements AdminStore {
   constructor(
     private readonly prisma: PrismaClient,
     private readonly ensureGuildConfig: (guildId: string) => Promise<GuildConfig>,
+    private readonly onGuildConfigUpdated?: (guildId: string) => void,
   ) {}
 
   async getGuildConfig(guildId: string): Promise<GuildConfig> {
@@ -82,10 +83,12 @@ export class PrismaAdminStore implements AdminStore {
     patch: Prisma.GuildConfigUpdateInput,
   ): Promise<GuildConfig> {
     await this.ensureGuildConfig(guildId);
-    return this.prisma.guildConfig.update({
+    const updated = await this.prisma.guildConfig.update({
       where: { guildId },
       data: patch,
     });
+    this.onGuildConfigUpdated?.(guildId);
+    return updated;
   }
 
   async listRanks(guildId: string): Promise<RankTierDefinition[]> {
@@ -215,85 +218,103 @@ export class PrismaAdminStore implements AdminStore {
     reason: string;
     mutations: readonly SeasonRolloverPlayerMutation[];
   }): Promise<{ snapshotsCreated: number; playersReset: number }> {
-    return this.prisma.$transaction(async (tx) => {
-      let snapshotsCreated = 0;
-      let playersReset = 0;
+    const result = await this.prisma.$transaction(
+      async (tx) => {
+        const CHUNK_SIZE = 25;
+        let snapshotsCreated = 0;
+        let playersReset = 0;
 
-      for (const m of params.mutations) {
-        await tx.seasonSnapshot.upsert({
-          where: {
-            guildId_seasonNumber_discordId: {
+        for (let i = 0; i < params.mutations.length; i += CHUNK_SIZE) {
+          const chunk = params.mutations.slice(i, i + CHUNK_SIZE);
+
+          await Promise.all(
+            chunk.map((m) =>
+              tx.seasonSnapshot.upsert({
+                where: {
+                  guildId_seasonNumber_discordId: {
+                    guildId: params.guildId,
+                    seasonNumber: params.closingSeasonNumber,
+                    discordId: m.discordId,
+                  },
+                },
+                create: {
+                  guildId: params.guildId,
+                  seasonNumber: params.closingSeasonNumber,
+                  discordId: m.discordId,
+                  finalElo: m.eloBefore,
+                  peakElo: m.peakElo,
+                  finalRankCode: m.rankBeforeCode,
+                  peakRankCode: m.peakRankCode,
+                  rankedMatchesPlayed: m.rankedMatchesPlayed,
+                  wins: m.wins,
+                  losses: m.losses,
+                  draws: m.draws,
+                  bestWinStreak: m.bestWinStreak,
+                },
+                update: {
+                  finalElo: m.eloBefore,
+                  peakElo: m.peakElo,
+                  finalRankCode: m.rankBeforeCode,
+                  peakRankCode: m.peakRankCode,
+                },
+              }),
+            ),
+          );
+          snapshotsCreated += chunk.length;
+
+          // Permanently preserve peakElo and peakRankCode while soft-resetting active elo
+          await Promise.all(
+            chunk.map((m) =>
+              tx.playerProfile.update({
+                where: {
+                  guildId_discordId: {
+                    guildId: params.guildId,
+                    discordId: m.discordId,
+                  },
+                },
+                data: {
+                  elo: m.eloAfter,
+                  currentRankCode: m.rankAfterCode,
+                  currentWinStreak: 0,
+                  streakStartedAt: null,
+                },
+              }),
+            ),
+          );
+
+          await tx.eloLedger.createMany({
+            data: chunk.map((m) => ({
+              idempotencyKey: `season-reset:${params.closingSeasonNumber}->${params.nextSeasonNumber}:${params.guildId}:${m.discordId}`,
               guildId: params.guildId,
-              seasonNumber: params.closingSeasonNumber,
+              seasonNumber: params.nextSeasonNumber,
               discordId: m.discordId,
-            },
-          },
-          create: {
-            guildId: params.guildId,
-            seasonNumber: params.closingSeasonNumber,
-            discordId: m.discordId,
-            finalElo: m.eloBefore,
-            peakElo: m.peakElo,
-            finalRankCode: m.rankBeforeCode,
-            peakRankCode: m.peakRankCode,
-            rankedMatchesPlayed: m.rankedMatchesPlayed,
-            wins: m.wins,
-            losses: m.losses,
-            draws: m.draws,
-            bestWinStreak: m.bestWinStreak,
-          },
-          update: {
-            finalElo: m.eloBefore,
-            peakElo: m.peakElo,
-            finalRankCode: m.rankBeforeCode,
-            peakRankCode: m.peakRankCode,
-          },
-        });
-        snapshotsCreated += 1;
+              matchId: null,
+              reason: 'SEASON_SOFT_RESET' as const,
+              eloBefore: m.eloBefore,
+              delta: m.delta,
+              eloAfter: m.eloAfter,
+              burnedPenaltyDelta: 0,
+              rankBefore: m.rankBeforeCode,
+              rankAfter: m.rankAfterCode,
+              actorDiscordId: params.actorDiscordId,
+              note: `Season rollover (${params.seasonName}): ${params.reason}`,
+            })),
+            skipDuplicates: true,
+          });
+          playersReset += chunk.length;
+        }
 
-        // Permanently preserve peakElo and peakRankCode while soft-resetting active elo
-        await tx.playerProfile.update({
-          where: {
-            guildId_discordId: {
-              guildId: params.guildId,
-              discordId: m.discordId,
-            },
-          },
-          data: {
-            elo: m.eloAfter,
-            currentRankCode: m.rankAfterCode,
-            currentWinStreak: 0,
-            streakStartedAt: null,
-          },
+        await tx.guildConfig.update({
+          where: { guildId: params.guildId },
+          data: { currentSeasonNumber: params.nextSeasonNumber },
         });
 
-        await tx.eloLedger.create({
-          data: {
-            idempotencyKey: `season-reset:${params.closingSeasonNumber}->${params.nextSeasonNumber}:${params.guildId}:${m.discordId}`,
-            guildId: params.guildId,
-            seasonNumber: params.nextSeasonNumber,
-            discordId: m.discordId,
-            matchId: null,
-            reason: 'SEASON_SOFT_RESET',
-            eloBefore: m.eloBefore,
-            delta: m.delta,
-            eloAfter: m.eloAfter,
-            burnedPenaltyDelta: 0,
-            rankBefore: m.rankBeforeCode,
-            rankAfter: m.rankAfterCode,
-            actorDiscordId: params.actorDiscordId,
-            note: `Season rollover (${params.seasonName}): ${params.reason}`,
-          },
-        });
-        playersReset += 1;
-      }
+        return { snapshotsCreated, playersReset };
+      },
+      { maxWait: 10_000, timeout: 30_000 },
+    );
 
-      await tx.guildConfig.update({
-        where: { guildId: params.guildId },
-        data: { currentSeasonNumber: params.nextSeasonNumber },
-      });
-
-      return { snapshotsCreated, playersReset };
-    });
+    this.onGuildConfigUpdated?.(params.guildId);
+    return result;
   }
 }

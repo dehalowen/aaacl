@@ -229,6 +229,7 @@ class InMemoryEloStore implements EloStore {
       robloxUserId: overrides.robloxUserId ?? `${500000 + this.seq}`,
       robloxUsername: overrides.robloxUsername ?? `Rbx_${discordId}`,
       robloxDisplayName: overrides.robloxDisplayName ?? `Rbx_${discordId}`,
+      robloxAvatarUrl: overrides.robloxAvatarUrl ?? null,
       robloxAccountCreatedAt: new Date('2022-01-01T00:00:00Z'),
       isVerified: overrides.isVerified ?? true,
       verifiedAt: now,
@@ -1286,7 +1287,7 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
     );
     restartedMatchmaking.registerSchedulerHandlers();
 
-    // Tick at +31 minutes -> fires persisted MATCH_CONFIRM_TIMEOUT once!
+    // Tick at +31 minutes -> fires persisted MATCH_CONFIRM_TIMEOUT once and escalates to DISPUTED (no blind auto-forfeit)!
     const tickAfterRestart = await restartedScheduler.tick(
       new Date(t0.getTime() + 31 * 60_000),
     );
@@ -1294,15 +1295,15 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
 
     const p1 = await eloStore.findPlayer('guild_1', '100000000000000001');
     const p2 = await eloStore.findPlayer('guild_1', '100000000000000002');
-    // P1 gets normal 3-0 gain (+16), NEVER receives extra penalty Elo
-    expect(p1?.elo).toBe(1016);
-    // P2 loses -25 total (-16 normal + -9 burned)
-    expect(p2?.elo).toBe(975);
-    expect(matchStore.queueBans).toHaveLength(1);
-    expect(matchStore.queueBans[0]?.targetDiscordId).toBe('100000000000000002');
+    // Unconfirmed scores are escalated to staff DISPUTED review with 0 Elo change and 0 auto queue ban
+    expect(p1?.elo).toBe(1000);
+    expect(p2?.elo).toBe(1000);
+    expect(matchStore.queueBans).toHaveLength(0);
+    expect(matchStore.tickets).toHaveLength(1);
+    expect(matchStore.tickets[0]?.category).toBe('MATCH_DISPUTE');
     expect(
       (await matchStore.findMatchById(created.match.id))?.status,
-    ).toBe('FORFEITED');
+    ).toBe('DISPUTED');
   });
 
   it('enforces disconnect redo: rejects non-medal/yt hosts, allows 1st redo, auto-forfeits on 2nd disconnect', async () => {

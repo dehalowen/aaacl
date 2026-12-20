@@ -31,6 +31,7 @@ export interface ScheduledJobStore {
   ): Promise<void>;
   markFailed(jobId: string, errorMessage: string): Promise<void>;
   countPendingJobs(): Promise<number>;
+  pruneFinishedJobs?(olderThan: Date): Promise<number>;
 }
 
 export class PrismaScheduledJobStore implements ScheduledJobStore {
@@ -157,10 +158,21 @@ export class PrismaScheduledJobStore implements ScheduledJobStore {
   async countPendingJobs(): Promise<number> {
     return this.prisma.scheduledJob.count({ where: { status: 'PENDING' } });
   }
+
+  async pruneFinishedJobs(olderThan: Date): Promise<number> {
+    const res = await this.prisma.scheduledJob.deleteMany({
+      where: {
+        status: { in: ['COMPLETED', 'CANCELLED', 'FAILED'] },
+        updatedAt: { lt: olderThan },
+      },
+    });
+    return res.count;
+  }
 }
 
 export interface JobSchedulerOptions {
   pollIntervalMs?: number;
+  idleMaxPollIntervalMs?: number;
   staleLockMs?: number;
   batchSize?: number;
   retryBaseDelayMs?: number;
@@ -171,8 +183,10 @@ export class JobSchedulerService {
   private timer: NodeJS.Timeout | null = null;
   private isTickRunning = false;
   private running = false;
+  private consecutiveIdleTicks = 0;
 
   private readonly pollIntervalMs: number;
+  private readonly idleMaxPollIntervalMs: number;
   private readonly staleLockMs: number;
   private readonly batchSize: number;
   private readonly retryBaseDelayMs: number;
@@ -182,7 +196,9 @@ export class JobSchedulerService {
     private readonly logger: Logger,
     options: JobSchedulerOptions = {},
   ) {
-    this.pollIntervalMs = options.pollIntervalMs ?? 5_000;
+    this.pollIntervalMs = options.pollIntervalMs ?? 15_000;
+    this.idleMaxPollIntervalMs =
+      options.idleMaxPollIntervalMs ?? Math.max(this.pollIntervalMs * 2, 30_000);
     this.staleLockMs = options.staleLockMs ?? 60_000;
     this.batchSize = options.batchSize ?? 25;
     this.retryBaseDelayMs = options.retryBaseDelayMs ?? 15_000;
@@ -217,22 +233,35 @@ export class JobSchedulerService {
     }
 
     await this.tick();
+    this.scheduleNextPoll();
+  }
 
-    this.timer = setInterval(() => {
-      this.tick().catch((err) => {
-        this.logger.warn(
-          { err },
-          'JobScheduler tick failed (transient DB/network error); retrying next poll',
-        );
-      });
-    }, this.pollIntervalMs);
+  private scheduleNextPoll(): void {
+    if (!this.running) return;
+    const delayMs =
+      this.consecutiveIdleTicks >= 2
+        ? this.idleMaxPollIntervalMs
+        : this.pollIntervalMs;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.tick()
+        .catch((err) => {
+          this.logger.warn(
+            { err },
+            'JobScheduler tick failed (transient DB/network error); retrying next poll',
+          );
+        })
+        .finally(() => {
+          this.scheduleNextPoll();
+        });
+    }, delayMs);
     this.timer.unref();
   }
 
   stop(): void {
     this.running = false;
     if (this.timer) {
-      clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = null;
     }
   }
@@ -304,6 +333,11 @@ export class JobSchedulerService {
       }
     } finally {
       this.isTickRunning = false;
+      if (processed === 0) {
+        this.consecutiveIdleTicks = Math.min(10, this.consecutiveIdleTicks + 1);
+      } else {
+        this.consecutiveIdleTicks = 0;
+      }
     }
 
     return { processed, completed, retried, failed };

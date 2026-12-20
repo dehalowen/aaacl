@@ -99,6 +99,7 @@ class SharedPhase5MemoryDb
       robloxUserId: `${200000 + this.seq}`,
       robloxUsername: `Rbx_${discordId}`,
       robloxDisplayName: `Rbx_${discordId}`,
+      robloxAvatarUrl: null,
       robloxAccountCreatedAt: new Date('2023-01-01T00:00:00Z'),
       isVerified: true,
       verifiedAt: now,

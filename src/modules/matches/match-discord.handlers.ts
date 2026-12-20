@@ -1,6 +1,7 @@
 import {
   ActionRowBuilder,
   ChannelType,
+  MessageFlags,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -150,6 +151,28 @@ export async function archiveMatchThreadSafe(
   }
 }
 
+export async function disableRoundTrackerMessageSafe(params: {
+  client: Client;
+  threadId: string | null;
+  roundTrackerMessageId: string | null;
+  statusNote: string;
+}): Promise<void> {
+  if (!params.client.isReady() || !params.threadId || !params.roundTrackerMessageId) {
+    return;
+  }
+  try {
+    const ch = await params.client.channels.fetch(params.threadId).catch(() => null);
+    if (!ch || !ch.isTextBased() || !('messages' in ch)) return;
+    const msg = await ch.messages
+      .fetch(params.roundTrackerMessageId)
+      .catch(() => null);
+    if (!msg) return;
+    await msg.edit({ content: params.statusNote, components: [] }).catch(() => undefined);
+  } catch {
+    // non-fatal UI cleanup
+  }
+}
+
 export async function handleMatchButtonInteraction(params: {
   interaction: ButtonInteraction;
   client: Client;
@@ -179,6 +202,7 @@ export async function handleMatchButtonInteraction(params: {
 
   try {
     if (customId.startsWith(MATCH_JOIN_BUTTON_PREFIX)) {
+      await interaction.deferUpdate();
       const matchCode = customId.slice(MATCH_JOIN_BUTTON_PREFIX.length);
       const joined = await matchmakingService.joinMatch({
         guildId: interaction.guildId,
@@ -201,7 +225,7 @@ export async function handleMatchButtonInteraction(params: {
         : joined.match;
 
       // Immediately disable [Join Match] / [Leave Match] on #1vs1-search card
-      await interaction.update({
+      await interaction.editReply({
         embeds: [
           buildSearchRequestEmbed({
             match: updatedMatch,
@@ -216,12 +240,13 @@ export async function handleMatchButtonInteraction(params: {
         content: threadId
           ? `joined match \`${matchCode}\`, head into <#${threadId}>`
           : `joined match \`${matchCode}\` vs <@${joined.match.playerADiscordId}>`,
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
       return true;
     }
 
     if (customId.startsWith(MATCH_LEAVE_BUTTON_PREFIX)) {
+      await interaction.deferUpdate();
       const matchCode = customId.slice(MATCH_LEAVE_BUTTON_PREFIX.length);
       await matchmakingService.leaveOpenMatch({
         guildId: interaction.guildId,
@@ -229,7 +254,7 @@ export async function handleMatchButtonInteraction(params: {
         actorDiscordId: interaction.user.id,
       });
 
-      await interaction.update({
+      await interaction.editReply({
         content: `match \`${matchCode}\` was cancelled by the creator`,
         components: buildSearchRequestButtons(matchCode, true),
       });
@@ -237,6 +262,7 @@ export async function handleMatchButtonInteraction(params: {
     }
 
     if (customId.startsWith(MATCH_CONFIRM_BUTTON_PREFIX)) {
+      await interaction.deferUpdate();
       const matchCode = customId.slice(MATCH_CONFIRM_BUTTON_PREFIX.length);
       const confirmed = await matchmakingService.confirmResult({
         guildId: interaction.guildId,
@@ -244,7 +270,7 @@ export async function handleMatchButtonInteraction(params: {
         confirmerDiscordId: interaction.user.id,
       });
 
-      await interaction.update({
+      await interaction.editReply({
         embeds: [
           buildMatchResultEmbed({
             match: confirmed.match,
@@ -261,10 +287,18 @@ export async function handleMatchButtonInteraction(params: {
         ],
         components: buildMatchResultButtons(matchCode, true),
       });
+
+      await disableRoundTrackerMessageSafe({
+        client,
+        threadId: confirmed.match.threadId,
+        roundTrackerMessageId: confirmed.match.roundTrackerMessageId,
+        statusNote: `✅ match \`${matchCode}\` confirmed & finalized`,
+      });
       return true;
     }
 
     if (customId.startsWith(MATCH_REPORT_BUTTON_PREFIX)) {
+      await interaction.deferUpdate();
       const matchCode = customId.slice(MATCH_REPORT_BUTTON_PREFIX.length);
       const reported = await matchmakingService.reportMatch({
         guildId: interaction.guildId,
@@ -272,8 +306,14 @@ export async function handleMatchButtonInteraction(params: {
         reporterDiscordId: interaction.user.id,
       });
 
-      await interaction.update({
+      await interaction.editReply({
         components: buildMatchResultButtons(matchCode, true),
+      });
+      await disableRoundTrackerMessageSafe({
+        client,
+        threadId: reported.match.threadId,
+        roundTrackerMessageId: reported.match.roundTrackerMessageId,
+        statusNote: `🚩 match \`${matchCode}\` disputed (ticket \`${reported.ticket.ticketCode}\`)`,
       });
       await interaction.followUp({
         content: `match \`${matchCode}\` is now frozen as disputed (30m timer paused, ticket \`${reported.ticket.ticketCode}\` opened). both players keep ur medal/yt clips ready for a mod`,
@@ -285,12 +325,12 @@ export async function handleMatchButtonInteraction(params: {
       const matchCode = customId.slice(MATCH_DC_BUTTON_PREFIX.length);
       await interaction.reply({
         content: `if u lagged out, run \`/match-disconnect match_id:${matchCode} round:<1|2|3> video_url:<medal or yt link>\` (1 redo max per player, 2nd dc counts as forfeit)`,
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
       return true;
     }
 
-    // Open Video Clip modal after all 3 rounds are locked
+    // Open Video Clip modal after all 3 rounds are locked (must NOT defer before showModal)
     if (customId.startsWith(MATCH_CLIP_MODAL_OPEN_PREFIX)) {
       const matchCode = customId.slice(MATCH_CLIP_MODAL_OPEN_PREFIX.length);
       const modal = new ModalBuilder()
@@ -316,6 +356,7 @@ export async function handleMatchButtonInteraction(params: {
       customId.startsWith(MATCH_ROUND_DRAW_PREFIX) ||
       customId.startsWith(MATCH_ROUND_CONFIRM_PREFIX)
     ) {
+      await interaction.deferUpdate();
       const isConfirm = customId.startsWith(MATCH_ROUND_CONFIRM_PREFIX);
       const prefix = isConfirm
         ? MATCH_ROUND_CONFIRM_PREFIX
@@ -360,7 +401,7 @@ export async function handleMatchButtonInteraction(params: {
       const playerALabel = userA?.username ?? 'Player 1';
       const playerBLabel = userB?.username ?? 'Player 2';
 
-      await interaction.update({
+      await interaction.editReply({
         embeds: [
           buildRoundTrackerEmbed({
             match: res.match,
@@ -378,6 +419,7 @@ export async function handleMatchButtonInteraction(params: {
     }
 
     if (customId.startsWith(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX)) {
+      await interaction.deferUpdate();
       const matchCode = customId.slice(MATCH_MUTUAL_CANCEL_BUTTON_PREFIX.length);
       const res = await matchmakingService.requestMutualCancel({
         guildId: interaction.guildId,
@@ -386,8 +428,14 @@ export async function handleMatchButtonInteraction(params: {
       });
 
       if (res.bothAgreed) {
-        await interaction.update({
+        await interaction.editReply({
           components: buildMatchThreadButtons(matchCode, true),
+        });
+        await disableRoundTrackerMessageSafe({
+          client,
+          threadId: res.match.threadId,
+          roundTrackerMessageId: res.match.roundTrackerMessageId,
+          statusNote: `match \`${matchCode}\` mutually cancelled (0 elo change)`,
         });
         await interaction.followUp({
           content: `both players agreed, match \`${matchCode}\` is cancelled (0 elo change)`,
@@ -397,7 +445,7 @@ export async function handleMatchButtonInteraction(params: {
           res.match.playerADiscordId === interaction.user.id
             ? res.match.playerBDiscordId
             : res.match.playerADiscordId;
-        await interaction.reply({
+        await interaction.followUp({
           content: `<@${interaction.user.id}> wants to cancel match \`${matchCode}\`. <@${other}> click **Cancel Match** too if u agree`,
         });
       }
@@ -415,9 +463,9 @@ export async function handleMatchButtonInteraction(params: {
     }
 
     if (interaction.replied || interaction.deferred) {
-      await interaction.followUp({ content: msg, ephemeral: true });
+      await interaction.followUp({ content: msg, flags: MessageFlags.Ephemeral });
     } else {
-      await interaction.reply({ content: msg, ephemeral: true });
+      await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral });
     }
     return true;
   }
@@ -437,7 +485,7 @@ export async function handleMatchClipModalSubmit(params: {
   }
   if (!interaction.guildId) return true;
 
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const matchCode = interaction.customId.slice(
     MATCH_CLIP_MODAL_SUBMIT_PREFIX.length,
   );
@@ -454,8 +502,57 @@ export async function handleMatchClipModalSubmit(params: {
     const policy = await loadGuildPolicy(interaction.guildId);
 
     if (res.frozenUnderReview) {
+      await disableRoundTrackerMessageSafe({
+        client,
+        threadId: res.match.threadId,
+        roundTrackerMessageId: res.match.roundTrackerMessageId,
+        statusNote: `🛡️ match \`${matchCode}\` held for mod review (<90s speed check)`,
+      });
       await interaction.editReply({
         content: `match \`${matchCode}\` finished very fast (${res.speedDurationSeconds ?? '?'}s) and was flagged for quick mod review (0 elo issued yet)`,
+      });
+      return true;
+    }
+
+    if (res.pendingConfirmation) {
+      const pending = res.pendingConfirmation;
+      const pendingEmbed = buildMatchResultEmbed({
+        match: pending.match,
+        playerA: pending.playerA,
+        playerB: pending.playerB,
+        deltaA: pending.previewDeltaA,
+        deltaB: pending.previewDeltaB,
+        eloAfterA: pending.previewEloAfterA,
+        eloAfterB: pending.previewEloAfterB,
+        rankAfterA: pending.previewRankAfterA,
+        rankAfterB: pending.previewRankAfterB,
+        state: 'PENDING',
+        confirmDeadlineAt: pending.confirmDeadlineAt,
+        opponentDiscordId: pending.opponentDiscordId,
+      });
+      const pendingButtons = buildMatchResultButtons(matchCode, false);
+
+      const targetChannelId = policy.resultsChannelId ?? res.match.threadId;
+      if (targetChannelId && client.isReady()) {
+        const resCh = await client.channels.fetch(targetChannelId).catch(() => null);
+        if (resCh && resCh.isTextBased() && 'send' in resCh) {
+          await (resCh as TextChannel).send({
+            content: `<@${pending.opponentDiscordId}> please review the clip & confirm or report match \`${matchCode}\``,
+            embeds: [pendingEmbed],
+            components: pendingButtons,
+          });
+        }
+      }
+
+      await disableRoundTrackerMessageSafe({
+        client,
+        threadId: res.match.threadId,
+        roundTrackerMessageId: res.match.roundTrackerMessageId,
+        statusNote: `⏳ clip submitted for \`${matchCode}\` — waiting on <@${pending.opponentDiscordId}> to confirm`,
+      });
+
+      await interaction.editReply({
+        content: `clip verified! waiting on <@${pending.opponentDiscordId}> to confirm in ${policy.resultsChannelId ? `<#${policy.resultsChannelId}>` : 'the match thread'} before ELO is awarded`,
       });
       return true;
     }
@@ -483,6 +580,13 @@ export async function handleMatchClipModalSubmit(params: {
           await (resCh as TextChannel).send({ embeds: [resultEmbed] });
         }
       }
+
+      await disableRoundTrackerMessageSafe({
+        client,
+        threadId: res.match.threadId,
+        roundTrackerMessageId: res.match.roundTrackerMessageId,
+        statusNote: `✅ match \`${matchCode}\` finalized`,
+      });
 
       // Update live round tracker message inside match thread and lock/archive thread
       if (interaction.channel && interaction.channel.isTextBased() && 'send' in interaction.channel) {

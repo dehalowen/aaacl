@@ -183,6 +183,7 @@ export class InMemoryVerificationStore implements VerificationStore {
       robloxUserId: input.robloxUserId,
       robloxUsername: input.robloxUsername,
       robloxDisplayName: input.robloxDisplayName,
+      robloxAvatarUrl: input.robloxAvatarUrl ?? prev?.robloxAvatarUrl ?? null,
       robloxAccountCreatedAt: input.robloxAccountCreatedAt,
       isVerified: !input.markUnderageBlocked,
       verifiedAt: input.markUnderageBlocked ? null : now,

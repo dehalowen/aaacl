@@ -165,6 +165,52 @@ export interface BattleStore {
     guildId: string,
     discordIds: readonly string[],
   ): Promise<Map<string, { elo: number; isVerified: boolean }>>;
+  findActiveQueueBan?(
+    guildId: string,
+    discordId: string,
+    now: Date,
+  ): Promise<{ expiresAt: Date; reason: string } | null>;
+  joinBattleTx?(params: {
+    battleId: string;
+    discordId: string;
+    maxPlayers: number;
+  }): Promise<OrganizedBattle>;
+  leaveBattleTx?(params: {
+    battleId: string;
+    discordId: string;
+  }): Promise<OrganizedBattle>;
+  startBattleTx?(params: {
+    battleId: string;
+    requiredPlayers: number;
+    expectedTeamSetup: BattleTeamSetup;
+    buildTransition: (
+      rosterDiscordIds: string[],
+    ) => Promise<{
+      status: 'DRAFTING' | 'IN_PROGRESS';
+      teamADiscordIds: string[];
+      teamBDiscordIds: string[];
+      captainADiscordId?: string | null;
+      captainBDiscordId?: string | null;
+      nextPickCaptain?: string | null;
+      startedAt?: Date | null;
+      avgEloA: number;
+      avgEloB: number;
+      drafting: boolean;
+    }>;
+  }): Promise<{
+    battle: OrganizedBattle;
+    avgEloA: number;
+    avgEloB: number;
+    drafting: boolean;
+  }>;
+  draftPickTx?(params: {
+    battleId: string;
+    captainDiscordId: string;
+    pickedDiscordId: string;
+    teamSize: number;
+    now: Date;
+  }): Promise<{ battle: OrganizedBattle; draftComplete: boolean }>;
+  cancelBattleTx?(battleId: string): Promise<OrganizedBattle>;
   completeBattleTx(params: {
     battleId: string;
     guildId: string;
@@ -254,6 +300,257 @@ export class PrismaBattleStore implements BattleStore {
       });
     }
     return map;
+  }
+
+  async findActiveQueueBan(
+    guildId: string,
+    discordId: string,
+    now: Date,
+  ): Promise<{ expiresAt: Date; reason: string } | null> {
+    const ban = await this.prisma.queueBan.findFirst({
+      where: {
+        guildId,
+        targetDiscordId: discordId,
+        revokedAt: null,
+        expiresAt: { gt: now },
+      },
+      orderBy: { expiresAt: 'desc' },
+      select: { expiresAt: true, reason: true },
+    });
+    return ban;
+  }
+
+  async joinBattleTx(params: {
+    battleId: string;
+    discordId: string;
+    maxPlayers: number;
+  }): Promise<OrganizedBattle> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "OrganizedBattle" WHERE id = ${params.battleId} FOR UPDATE`;
+      const battle = await tx.organizedBattle.findUnique({
+        where: { id: params.battleId },
+      });
+      if (!battle) {
+        throw new NotFoundError('couldnt find that battle', 'BATTLE_NOT_FOUND');
+      }
+      if (battle.status !== 'OPEN') {
+        throw new ConflictError(
+          'this battle lobby is no longer open',
+          'BATTLE_NOT_OPEN',
+        );
+      }
+      if (battle.rosterDiscordIds.includes(params.discordId)) {
+        throw new ConflictError(
+          'ur already in this battle lobby',
+          'ALREADY_IN_BATTLE',
+        );
+      }
+      if (battle.rosterDiscordIds.length >= params.maxPlayers) {
+        throw new ConflictError(
+          'this battle lobby is already full',
+          'BATTLE_FULL',
+        );
+      }
+      return tx.organizedBattle.update({
+        where: { id: params.battleId },
+        data: {
+          rosterDiscordIds: [...battle.rosterDiscordIds, params.discordId],
+        },
+      });
+    });
+  }
+
+  async leaveBattleTx(params: {
+    battleId: string;
+    discordId: string;
+  }): Promise<OrganizedBattle> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "OrganizedBattle" WHERE id = ${params.battleId} FOR UPDATE`;
+      const battle = await tx.organizedBattle.findUnique({
+        where: { id: params.battleId },
+      });
+      if (!battle) {
+        throw new NotFoundError('couldnt find that battle', 'BATTLE_NOT_FOUND');
+      }
+      if (battle.status !== 'OPEN') {
+        throw new ConflictError(
+          'cant leave once teams are already being split',
+          'BATTLE_NOT_OPEN',
+        );
+      }
+      if (!battle.rosterDiscordIds.includes(params.discordId)) {
+        throw new ValidationError('ur not in this battle lobby');
+      }
+      return tx.organizedBattle.update({
+        where: { id: params.battleId },
+        data: {
+          rosterDiscordIds: battle.rosterDiscordIds.filter(
+            (id) => id !== params.discordId,
+          ),
+        },
+      });
+    });
+  }
+
+  async startBattleTx(params: {
+    battleId: string;
+    requiredPlayers: number;
+    expectedTeamSetup: BattleTeamSetup;
+    buildTransition: (
+      rosterDiscordIds: string[],
+    ) => Promise<{
+      status: 'DRAFTING' | 'IN_PROGRESS';
+      teamADiscordIds: string[];
+      teamBDiscordIds: string[];
+      captainADiscordId?: string | null;
+      captainBDiscordId?: string | null;
+      nextPickCaptain?: string | null;
+      startedAt?: Date | null;
+      avgEloA: number;
+      avgEloB: number;
+      drafting: boolean;
+    }>;
+  }): Promise<{
+    battle: OrganizedBattle;
+    avgEloA: number;
+    avgEloB: number;
+    drafting: boolean;
+  }> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "OrganizedBattle" WHERE id = ${params.battleId} FOR UPDATE`;
+      const battle = await tx.organizedBattle.findUnique({
+        where: { id: params.battleId },
+      });
+      if (!battle) {
+        throw new NotFoundError('couldnt find that battle', 'BATTLE_NOT_FOUND');
+      }
+      if (battle.status !== 'OPEN') {
+        throw new ConflictError(
+          'battle already started or closed',
+          'BATTLE_NOT_OPEN',
+        );
+      }
+      if (battle.rosterDiscordIds.length !== params.requiredPlayers) {
+        throw new ValidationError(
+          `need exactly ${params.requiredPlayers} players for ${formatBattleModeLabel(battle.mode)} (currently ${battle.rosterDiscordIds.length}/${params.requiredPlayers})`,
+        );
+      }
+      const next = await params.buildTransition(battle.rosterDiscordIds);
+      const updated = await tx.organizedBattle.update({
+        where: { id: params.battleId },
+        data: {
+          status: next.status,
+          teamADiscordIds: next.teamADiscordIds,
+          teamBDiscordIds: next.teamBDiscordIds,
+          ...(next.captainADiscordId !== undefined
+            ? { captainADiscordId: next.captainADiscordId }
+            : {}),
+          ...(next.captainBDiscordId !== undefined
+            ? { captainBDiscordId: next.captainBDiscordId }
+            : {}),
+          ...(next.nextPickCaptain !== undefined
+            ? { nextPickCaptain: next.nextPickCaptain }
+            : {}),
+          ...(next.startedAt !== undefined ? { startedAt: next.startedAt } : {}),
+        },
+      });
+      return {
+        battle: updated,
+        avgEloA: next.avgEloA,
+        avgEloB: next.avgEloB,
+        drafting: next.drafting,
+      };
+    });
+  }
+
+  async draftPickTx(params: {
+    battleId: string;
+    captainDiscordId: string;
+    pickedDiscordId: string;
+    teamSize: number;
+    now: Date;
+  }): Promise<{ battle: OrganizedBattle; draftComplete: boolean }> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "OrganizedBattle" WHERE id = ${params.battleId} FOR UPDATE`;
+      const battle = await tx.organizedBattle.findUnique({
+        where: { id: params.battleId },
+      });
+      if (!battle) {
+        throw new NotFoundError('couldnt find that battle', 'BATTLE_NOT_FOUND');
+      }
+      if (battle.status !== 'DRAFTING') {
+        throw new ConflictError(
+          'this battle is not currently drafting',
+          'NOT_DRAFTING',
+        );
+      }
+      if (battle.nextPickCaptain !== params.captainDiscordId) {
+        throw new AuthorizationError('its not ur turn to pick', 'NOT_YOUR_PICK');
+      }
+      const alreadyPicked = new Set([
+        ...battle.teamADiscordIds,
+        ...battle.teamBDiscordIds,
+      ]);
+      if (
+        !battle.rosterDiscordIds.includes(params.pickedDiscordId) ||
+        alreadyPicked.has(params.pickedDiscordId)
+      ) {
+        throw new ValidationError('that player is not available to pick');
+      }
+
+      const isCapA = params.captainDiscordId === battle.captainADiscordId;
+      const teamA = isCapA
+        ? [...battle.teamADiscordIds, params.pickedDiscordId]
+        : [...battle.teamADiscordIds];
+      const teamB = !isCapA
+        ? [...battle.teamBDiscordIds, params.pickedDiscordId]
+        : [...battle.teamBDiscordIds];
+
+      const remaining = battle.rosterDiscordIds.filter(
+        (id) => !teamA.includes(id) && !teamB.includes(id),
+      );
+      if (remaining.length === 1) {
+        if (teamA.length <= teamB.length) {
+          teamA.push(remaining[0]!);
+        } else {
+          teamB.push(remaining[0]!);
+        }
+      }
+
+      const draftComplete =
+        teamA.length >= params.teamSize && teamB.length >= params.teamSize;
+      const nextCaptain = draftComplete
+        ? null
+        : isCapA
+          ? battle.captainBDiscordId
+          : battle.captainADiscordId;
+
+      const updated = await tx.organizedBattle.update({
+        where: { id: params.battleId },
+        data: {
+          status: draftComplete ? 'IN_PROGRESS' : 'DRAFTING',
+          teamADiscordIds: teamA,
+          teamBDiscordIds: teamB,
+          nextPickCaptain: nextCaptain,
+          ...(draftComplete ? { startedAt: params.now } : {}),
+        },
+      });
+      return { battle: updated, draftComplete };
+    });
+  }
+
+  async cancelBattleTx(battleId: string): Promise<OrganizedBattle> {
+    const res = await this.prisma.organizedBattle.updateMany({
+      where: {
+        id: battleId,
+        status: { in: ['OPEN', 'DRAFTING', 'IN_PROGRESS'] },
+      },
+      data: { status: 'CANCELLED' },
+    });
+    if (res.count === 0) {
+      throw new ConflictError('battle is already finished', 'BATTLE_CLOSED');
+    }
+    return this.prisma.organizedBattle.findUniqueOrThrow({ where: { id: battleId } });
   }
 
   async completeBattleTx(params: {
@@ -356,16 +653,29 @@ export class BattleService {
     const teamSetup = parseBattleTeamSetup(params.teamSetupInput);
     const note = params.note?.trim() ? params.note.trim().slice(0, 200) : null;
 
-    return this.store.createBattle({
-      battleCode: this.generateBattleCode(),
-      guildId: params.guildId,
-      hostDiscordId: params.hostDiscordId,
-      mode,
-      teamSetup,
-      allowP2W: params.allowP2W ?? true,
-      note,
-      channelId: params.channelId ?? null,
-    });
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        return await this.store.createBattle({
+          battleCode: this.generateBattleCode(),
+          guildId: params.guildId,
+          hostDiscordId: params.hostDiscordId,
+          mode,
+          teamSetup,
+          allowP2W: params.allowP2W ?? true,
+          note,
+          channelId: params.channelId ?? null,
+        });
+      } catch (err: unknown) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? (err as { code?: string }).code
+            : undefined;
+        if (code !== 'P2002' || attempt === 4) {
+          throw err;
+        }
+      }
+    }
+    throw new ConflictError('couldnt allocate unique battle code', 'BATTLE_CODE_COLLISION');
   }
 
   async attachLobbyMessage(
@@ -386,7 +696,9 @@ export class BattleService {
     guildId: string;
     battleCode: string;
     discordId: string;
+    now?: Date;
   }): Promise<OrganizedBattle> {
+    const now = params.now ?? new Date();
     const battle = await this.store.findBattleByCode(
       params.guildId,
       params.battleCode,
@@ -398,6 +710,20 @@ export class BattleService {
       throw new ConflictError('this battle lobby is no longer open', 'BATTLE_NOT_OPEN');
     }
 
+    if (this.store.findActiveQueueBan) {
+      const ban = await this.store.findActiveQueueBan(
+        params.guildId,
+        params.discordId,
+        now,
+      );
+      if (ban) {
+        throw new AuthorizationError(
+          `you are currently queue banned until <t:${Math.floor(ban.expiresAt.getTime() / 1000)}:R> (${ban.reason})`,
+          'QUEUE_BANNED',
+        );
+      }
+    }
+
     const infoMap = await this.store.getPlayersInfo(params.guildId, [params.discordId]);
     const info = infoMap.get(params.discordId);
     if (!info?.isVerified) {
@@ -407,11 +733,19 @@ export class BattleService {
       );
     }
 
+    const maxPlayers = getBattleTeamSize(battle.mode) * 2;
+    if (this.store.joinBattleTx) {
+      return this.store.joinBattleTx({
+        battleId: battle.id,
+        discordId: params.discordId,
+        maxPlayers,
+      });
+    }
+
     if (battle.rosterDiscordIds.includes(params.discordId)) {
       throw new ConflictError('ur already in this battle lobby', 'ALREADY_IN_BATTLE');
     }
 
-    const maxPlayers = getBattleTeamSize(battle.mode) * 2;
     if (battle.rosterDiscordIds.length >= maxPlayers) {
       throw new ConflictError('this battle lobby is already full', 'BATTLE_FULL');
     }
@@ -432,6 +766,12 @@ export class BattleService {
     );
     if (!battle) {
       throw new NotFoundError('couldnt find that battle', 'BATTLE_NOT_FOUND');
+    }
+    if (this.store.leaveBattleTx) {
+      return this.store.leaveBattleTx({
+        battleId: battle.id,
+        discordId: params.discordId,
+      });
     }
     if (battle.status !== 'OPEN') {
       throw new ConflictError('cant leave once teams are already being split', 'BATTLE_NOT_OPEN');
@@ -466,60 +806,86 @@ export class BattleService {
     }
     await this.assertHostOrStaff(battle, params.actor);
 
+    const requiredPlayers = getBattleTeamSize(battle.mode) * 2;
+    const buildTransition = async (rosterDiscordIds: string[]) => {
+      const infoMap = await this.store.getPlayersInfo(
+        params.guildId,
+        rosterDiscordIds,
+      );
+      const playersWithElo = rosterDiscordIds.map((discordId) => ({
+        discordId,
+        elo: infoMap.get(discordId)?.elo ?? 1000,
+      }));
+
+      if (battle.teamSetup === 'CAPTAIN_DRAFT') {
+        const sorted = [...playersWithElo].sort((a, b) => b.elo - a.elo);
+        const capA = sorted[0]!;
+        const capB = sorted[1]!;
+        return {
+          status: 'DRAFTING' as const,
+          captainADiscordId: capA.discordId,
+          captainBDiscordId: capB.discordId,
+          teamADiscordIds: [capA.discordId],
+          teamBDiscordIds: [capB.discordId],
+          nextPickCaptain: capA.discordId,
+          avgEloA: capA.elo,
+          avgEloB: capB.elo,
+          drafting: true,
+        };
+      }
+
+      const split = autoBalanceTeamsByElo(playersWithElo);
+      return {
+        status: 'IN_PROGRESS' as const,
+        teamADiscordIds: split.teamA,
+        teamBDiscordIds: split.teamB,
+        startedAt: now,
+        avgEloA: split.avgEloA,
+        avgEloB: split.avgEloB,
+        drafting: false,
+      };
+    };
+
+    if (this.store.startBattleTx) {
+      return this.store.startBattleTx({
+        battleId: battle.id,
+        requiredPlayers,
+        expectedTeamSetup: battle.teamSetup,
+        buildTransition,
+      });
+    }
+
     if (battle.status !== 'OPEN') {
       throw new ConflictError('battle already started or closed', 'BATTLE_NOT_OPEN');
     }
-
-    const requiredPlayers = getBattleTeamSize(battle.mode) * 2;
     if (battle.rosterDiscordIds.length !== requiredPlayers) {
       throw new ValidationError(
         `need exactly ${requiredPlayers} players for ${formatBattleModeLabel(battle.mode)} (currently ${battle.rosterDiscordIds.length}/${requiredPlayers})`,
       );
     }
 
-    const infoMap = await this.store.getPlayersInfo(
-      params.guildId,
-      battle.rosterDiscordIds,
-    );
-    const playersWithElo = battle.rosterDiscordIds.map((discordId) => ({
-      discordId,
-      elo: infoMap.get(discordId)?.elo ?? 1000,
-    }));
-
-    if (battle.teamSetup === 'CAPTAIN_DRAFT') {
-      const sorted = [...playersWithElo].sort((a, b) => b.elo - a.elo);
-      const capA = sorted[0]!;
-      const capB = sorted[1]!;
-
-      const updated = await this.store.updateBattle(battle.id, {
-        status: 'DRAFTING',
-        captainADiscordId: capA.discordId,
-        captainBDiscordId: capB.discordId,
-        teamADiscordIds: [capA.discordId],
-        teamBDiscordIds: [capB.discordId],
-        nextPickCaptain: capA.discordId,
-      });
-      return {
-        battle: updated,
-        avgEloA: capA.elo,
-        avgEloB: capB.elo,
-        drafting: true,
-      };
-    }
-
-    const split = autoBalanceTeamsByElo(playersWithElo);
+    const next = await buildTransition(battle.rosterDiscordIds);
     const updated = await this.store.updateBattle(battle.id, {
-      status: 'IN_PROGRESS',
-      teamADiscordIds: split.teamA,
-      teamBDiscordIds: split.teamB,
-      startedAt: now,
+      status: next.status,
+      teamADiscordIds: next.teamADiscordIds,
+      teamBDiscordIds: next.teamBDiscordIds,
+      ...(next.captainADiscordId !== undefined
+        ? { captainADiscordId: next.captainADiscordId }
+        : {}),
+      ...(next.captainBDiscordId !== undefined
+        ? { captainBDiscordId: next.captainBDiscordId }
+        : {}),
+      ...(next.nextPickCaptain !== undefined
+        ? { nextPickCaptain: next.nextPickCaptain }
+        : {}),
+      ...(next.startedAt !== undefined ? { startedAt: next.startedAt } : {}),
     });
 
     return {
       battle: updated,
-      avgEloA: split.avgEloA,
-      avgEloB: split.avgEloB,
-      drafting: false,
+      avgEloA: next.avgEloA,
+      avgEloB: next.avgEloB,
+      drafting: next.drafting,
     };
   }
 
@@ -543,64 +909,79 @@ export class BattleService {
     if (!battle) {
       throw new NotFoundError('couldnt find that battle', 'BATTLE_NOT_FOUND');
     }
-    if (battle.status !== 'DRAFTING') {
-      throw new ConflictError('this battle is not currently drafting', 'NOT_DRAFTING');
-    }
-    if (battle.nextPickCaptain !== params.captainDiscordId) {
-      throw new AuthorizationError('its not ur turn to pick', 'NOT_YOUR_PICK');
-    }
-
-    const alreadyPicked = new Set([
-      ...battle.teamADiscordIds,
-      ...battle.teamBDiscordIds,
-    ]);
-    if (
-      !battle.rosterDiscordIds.includes(params.pickedDiscordId) ||
-      alreadyPicked.has(params.pickedDiscordId)
-    ) {
-      throw new ValidationError('that player is not available to pick');
-    }
-
-    const isCapA = params.captainDiscordId === battle.captainADiscordId;
-    const teamA = isCapA
-      ? [...battle.teamADiscordIds, params.pickedDiscordId]
-      : [...battle.teamADiscordIds];
-    const teamB = !isCapA
-      ? [...battle.teamBDiscordIds, params.pickedDiscordId]
-      : [...battle.teamBDiscordIds];
-
-    const remaining = battle.rosterDiscordIds.filter(
-      (id) => !teamA.includes(id) && !teamB.includes(id),
-    );
-
-    // If only 1 player remains, auto-assign them to the shorter team and start!
-    if (remaining.length === 1) {
-      if (teamA.length <= teamB.length) {
-        teamA.push(remaining[0]!);
-      } else {
-        teamB.push(remaining[0]!);
-      }
-    }
 
     const teamSize = getBattleTeamSize(battle.mode);
-    const draftComplete = teamA.length >= teamSize && teamB.length >= teamSize;
-    const nextCaptain = draftComplete
-      ? null
-      : isCapA
-        ? battle.captainBDiscordId
-        : battle.captainADiscordId;
+    let updated: OrganizedBattle;
+    let draftComplete: boolean;
 
-    const updated = await this.store.updateBattle(battle.id, {
-      status: draftComplete ? 'IN_PROGRESS' : 'DRAFTING',
-      teamADiscordIds: teamA,
-      teamBDiscordIds: teamB,
-      nextPickCaptain: nextCaptain,
-      ...(draftComplete ? { startedAt: now } : {}),
-    });
+    if (this.store.draftPickTx) {
+      const txRes = await this.store.draftPickTx({
+        battleId: battle.id,
+        captainDiscordId: params.captainDiscordId,
+        pickedDiscordId: params.pickedDiscordId,
+        teamSize,
+        now,
+      });
+      updated = txRes.battle;
+      draftComplete = txRes.draftComplete;
+    } else {
+      if (battle.status !== 'DRAFTING') {
+        throw new ConflictError('this battle is not currently drafting', 'NOT_DRAFTING');
+      }
+      if (battle.nextPickCaptain !== params.captainDiscordId) {
+        throw new AuthorizationError('its not ur turn to pick', 'NOT_YOUR_PICK');
+      }
+
+      const alreadyPicked = new Set([
+        ...battle.teamADiscordIds,
+        ...battle.teamBDiscordIds,
+      ]);
+      if (
+        !battle.rosterDiscordIds.includes(params.pickedDiscordId) ||
+        alreadyPicked.has(params.pickedDiscordId)
+      ) {
+        throw new ValidationError('that player is not available to pick');
+      }
+
+      const isCapA = params.captainDiscordId === battle.captainADiscordId;
+      const teamA = isCapA
+        ? [...battle.teamADiscordIds, params.pickedDiscordId]
+        : [...battle.teamADiscordIds];
+      const teamB = !isCapA
+        ? [...battle.teamBDiscordIds, params.pickedDiscordId]
+        : [...battle.teamBDiscordIds];
+
+      const remaining = battle.rosterDiscordIds.filter(
+        (id) => !teamA.includes(id) && !teamB.includes(id),
+      );
+
+      if (remaining.length === 1) {
+        if (teamA.length <= teamB.length) {
+          teamA.push(remaining[0]!);
+        } else {
+          teamB.push(remaining[0]!);
+        }
+      }
+
+      draftComplete = teamA.length >= teamSize && teamB.length >= teamSize;
+      const nextCaptain = draftComplete
+        ? null
+        : isCapA
+          ? battle.captainBDiscordId
+          : battle.captainADiscordId;
+
+      updated = await this.store.updateBattle(battle.id, {
+        status: draftComplete ? 'IN_PROGRESS' : 'DRAFTING',
+        teamADiscordIds: teamA,
+        teamBDiscordIds: teamB,
+        nextPickCaptain: nextCaptain,
+        ...(draftComplete ? { startedAt: now } : {}),
+      });
+    }
 
     const infoMap = await this.store.getPlayersInfo(
       params.guildId,
-      battle.rosterDiscordIds,
+      updated.rosterDiscordIds,
     );
     const avg = (ids: string[]) =>
       ids.length === 0
@@ -612,8 +993,8 @@ export class BattleService {
 
     return {
       battle: updated,
-      avgEloA: avg(teamA),
-      avgEloB: avg(teamB),
+      avgEloA: avg(updated.teamADiscordIds),
+      avgEloB: avg(updated.teamBDiscordIds),
       draftComplete,
     };
   }
@@ -631,6 +1012,9 @@ export class BattleService {
       throw new NotFoundError('couldnt find that battle', 'BATTLE_NOT_FOUND');
     }
     await this.assertHostOrStaff(battle, params.actor);
+    if (this.store.cancelBattleTx) {
+      return this.store.cancelBattleTx(battle.id);
+    }
     if (battle.status === 'COMPLETED' || battle.status === 'CANCELLED') {
       throw new ConflictError('battle is already finished', 'BATTLE_CLOSED');
     }

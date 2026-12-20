@@ -542,6 +542,7 @@ export class AdminService {
     const stringFieldSet = new Set<string>([
       'commandPrefix',
       'verifiedRoleId',
+      'lockedRoleId',
       'quarantineRoleId',
       'welcomeChannelId',
       'verificationChannelId',
@@ -641,6 +642,7 @@ export class AdminService {
       verificationChannelId?: string;
       // Roles
       verifiedRoleId?: string;
+      lockedRoleId?: string;
       modRoleId?: string;
       quarantineRoleId?: string;
       // Rules
@@ -747,6 +749,7 @@ export class AdminService {
 
     // Roles
     checkRole(u.verifiedRoleId, 'verified role', (id) => (patch.verifiedRoleId = id));
+    checkRole(u.lockedRoleId, 'locked role', (id) => (patch.lockedRoleId = id));
     checkRole(u.modRoleId, 'mod role', (id) => {
       patch.moderatorRoleIds = Array.from(new Set([...config.moderatorRoleIds, id]));
     });
@@ -793,6 +796,47 @@ export class AdminService {
     });
 
     return { config: updated, changes };
+  }
+
+  async removeModeratorRole(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    roleId: string;
+    reason?: string;
+  }): Promise<{ config: GuildConfig; removed: boolean; remainingRoleIds: string[] }> {
+    const config = await this.store.getGuildConfig(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      buildRbacPolicy(config),
+      params.actor,
+      'FOUNDER',
+      'guild-config:mod-remove',
+    );
+
+    const cleaned = params.roleId.trim().replace(/^<@&(\d+)>$/, '$1');
+    if (!/^\d{17,22}$/.test(cleaned)) {
+      throw new ValidationError('provide a valid discord role to remove');
+    }
+
+    const hadRole = config.moderatorRoleIds.includes(cleaned);
+    const remainingRoleIds = config.moderatorRoleIds.filter((id) => id !== cleaned);
+    const updated = hadRole
+      ? await this.store.updateGuildConfig(params.guildId, {
+          moderatorRoleIds: remainingRoleIds,
+        })
+      : config;
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: 'FOUNDER',
+      action: 'guild-config:mod-remove',
+      targetEntityId: cleaned,
+      reason: params.reason?.trim() || `Removed moderator role ${cleaned}`,
+      allowed: true,
+      metadata: { roleId: cleaned, removed: hadRole, remainingCount: remainingRoleIds.length },
+    });
+
+    return { config: updated, removed: hadRole, remainingRoleIds };
   }
 
   async listRanks(params: {
@@ -884,6 +928,7 @@ export class AdminService {
 
     let syncedCount = 0;
     if (!dryRun) {
+      const paceMs = players.length > 10 ? 150 : 0;
       for (const p of players) {
         await this.rankSyncService.syncPlayerRankRole({
           guildId: params.guildId,
@@ -893,6 +938,9 @@ export class AdminService {
           ranks,
         });
         syncedCount += 1;
+        if (paceMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, paceMs));
+        }
       }
     }
 
@@ -1136,6 +1184,7 @@ export class AdminService {
     });
 
     let rolesSynced = 0;
+    const paceMs = mutations.length > 10 ? 150 : 0;
     for (const m of mutations) {
       await this.rankSyncService.syncPlayerRankRole({
         guildId: params.guildId,
@@ -1145,6 +1194,9 @@ export class AdminService {
         ranks,
       });
       rolesSynced += 1;
+      if (paceMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, paceMs));
+      }
     }
 
     await this.auditService.record({

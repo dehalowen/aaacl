@@ -59,7 +59,7 @@ export const envSchema = z.object({
   HTTP_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(100),
   HTTP_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60_000),
 
-  SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().min(500).default(5_000),
+  SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().min(500).default(15_000),
   SCHEDULER_STALE_LOCK_MS: z.coerce.number().int().min(5_000).default(60_000),
 
   KEEP_ALIVE_ENABLED: booleanFromEnv.default(false),

@@ -128,6 +128,7 @@ export interface RoundClipFinalizedResult {
   frozenUnderReview: boolean;
   match: Match;
   speedDurationSeconds?: number | null;
+  pendingConfirmation?: MatchResultSubmittedView;
   confirmed?: MatchConfirmedView;
 }
 
@@ -166,6 +167,11 @@ export function computeRoundScores(match: Pick<Match, 'round1Result' | 'round2Re
 
 export interface MatchNotificationHooks {
   onConfirmTimeoutForfeited?: (view: MatchForfeitedView) => Promise<void>;
+  onConfirmTimeoutDisputed?: (view: {
+    match: Match;
+    ticket: Ticket;
+    unresponsiveDiscordId: string;
+  }) => Promise<void>;
   onMatchArchiveRequested?: (guildId: string, threadId: string) => Promise<void>;
 }
 
@@ -207,6 +213,35 @@ export class MatchmakingService {
         await this.hooks.onMatchArchiveRequested(payload.guildId, payload.threadId);
       }
     });
+
+    this.scheduler.registerHandler('STALE_MATCH_SWEEP', async () => {
+      await this.sweepStaleMatches();
+    });
+  }
+
+  async sweepStaleMatches(now = new Date()): Promise<number> {
+    if (!this.store.expireStaleMatches) return 0;
+    const openBefore = new Date(now.getTime() - 2 * 60 * 60 * 1000); // 2h stale OPEN
+    const inProgressBefore = new Date(now.getTime() - 6 * 60 * 60 * 1000); // 6h stale IN_PROGRESS
+    const expired = await this.store.expireStaleMatches({
+      openBefore,
+      inProgressBefore,
+      now,
+    });
+    for (const m of expired) {
+      if (m.threadId && this.hooks.onMatchArchiveRequested) {
+        await this.hooks
+          .onMatchArchiveRequested(m.guildId, m.threadId)
+          .catch(() => undefined);
+      }
+    }
+    if (expired.length > 0) {
+      this.logger.info(
+        { count: expired.length },
+        'Auto-expired stale OPEN / IN_PROGRESS matches',
+      );
+    }
+    return expired.length;
   }
 
   private async getPlayerCardStats(
@@ -960,40 +995,79 @@ export class MatchmakingService {
       }
     }
 
-    // Atomic state claim prevents double-clicks from double-applying Elo
-    const claimed = await this.store.claimConfirmTransition(
-      match.id,
-      params.confirmerDiscordId,
-      now,
-    );
-    if (!claimed.claimed) {
-      throw new ConflictError(
-        'this match was already confirmed',
-        'ALREADY_CONFIRMED',
+    // Atomic single-transaction state claim + ELO update when Prisma atomic store is available
+    let finalizedMatch: Match;
+    let eloOutcome: ApplyRankedMatchOutcomeResult;
+
+    if (this.eloService.supportsAtomicMatchClaim()) {
+      const atomicRes = await this.eloService.applyMatchOutcomeWithAtomicClaim({
+        input: {
+          guildId: params.guildId,
+          matchId: match.id,
+          matchCode: match.matchCode,
+          playerADiscordId: match.playerADiscordId,
+          playerBDiscordId: match.playerBDiscordId,
+          pointsA: currentMatch.pointsA ?? 0,
+          pointsB: currentMatch.pointsB ?? 0,
+          priorMatches24h: match.priorMatches24h,
+          now,
+        },
+        expectedStatuses: ['PENDING_CONFIRMATION'],
+        nextStatus: 'COMPLETED',
+        matchUpdate: {
+          confirmedByDiscordId: params.confirmerDiscordId,
+          pointsA: currentMatch.pointsA ?? 0,
+          pointsB: currentMatch.pointsB ?? 0,
+          winnerDiscordId: currentMatch.winnerDiscordId,
+          resultSource: 'PLAYER_CONFIRMED',
+          confirmTimerPaused: false,
+          completedAt: now,
+        },
+      });
+      if (!atomicRes.claimed) {
+        throw new ConflictError(
+          'this match was already confirmed',
+          'ALREADY_CONFIRMED',
+        );
+      }
+      finalizedMatch = atomicRes.match;
+      eloOutcome = atomicRes.eloOutcome;
+      await this.scheduler.cancel(buildConfirmTimeoutDedupeKey(match.id));
+    } else {
+      // Fallback for in-memory test stores
+      const claimed = await this.store.claimConfirmTransition(
+        match.id,
+        params.confirmerDiscordId,
+        now,
       );
+      if (!claimed.claimed) {
+        throw new ConflictError(
+          'this match was already confirmed',
+          'ALREADY_CONFIRMED',
+        );
+      }
+
+      await this.scheduler.cancel(buildConfirmTimeoutDedupeKey(match.id));
+
+      eloOutcome = await this.eloService.applyRankedMatchOutcome({
+        guildId: params.guildId,
+        matchId: match.id,
+        matchCode: match.matchCode,
+        playerADiscordId: match.playerADiscordId,
+        playerBDiscordId: match.playerBDiscordId,
+        pointsA: claimed.match.pointsA ?? 0,
+        pointsB: claimed.match.pointsB ?? 0,
+        priorMatches24h: match.priorMatches24h,
+        now,
+      });
+
+      finalizedMatch = await this.store.updateMatchFinalElo(match.id, {
+        playerAEloAfter: eloOutcome.eloAfterA,
+        playerBEloAfter: eloOutcome.eloAfterB,
+        playerAEloDelta: eloOutcome.deltaA,
+        playerBEloDelta: eloOutcome.deltaB,
+      });
     }
-
-    // Cancel pending 30-min timeout job
-    await this.scheduler.cancel(buildConfirmTimeoutDedupeKey(match.id));
-
-    const eloOutcome = await this.eloService.applyRankedMatchOutcome({
-      guildId: params.guildId,
-      matchId: match.id,
-      matchCode: match.matchCode,
-      playerADiscordId: match.playerADiscordId,
-      playerBDiscordId: match.playerBDiscordId,
-      pointsA: claimed.match.pointsA ?? 0,
-      pointsB: claimed.match.pointsB ?? 0,
-      priorMatches24h: match.priorMatches24h,
-      now,
-    });
-
-    const finalizedMatch = await this.store.updateMatchFinalElo(match.id, {
-      playerAEloAfter: eloOutcome.eloAfterA,
-      playerBEloAfter: eloOutcome.eloAfterB,
-      playerAEloDelta: eloOutcome.deltaA,
-      playerBEloDelta: eloOutcome.deltaB,
-    });
 
     if (finalizedMatch.threadId) {
       await this.scheduler.schedule({
@@ -1094,7 +1168,7 @@ export class MatchmakingService {
   async processConfirmTimeout(
     matchId: string,
     now = new Date(),
-  ): Promise<MatchForfeitedView | null> {
+  ): Promise<{ match: Match; ticket: Ticket; unresponsiveDiscordId: string } | null> {
     const match = await this.store.findMatchById(matchId);
     if (
       !match ||
@@ -1105,28 +1179,38 @@ export class MatchmakingService {
       return null;
     }
 
-    // Offender is whoever did NOT submit (the opponent who failed to confirm within 30 min)
     const submitter = match.submittedByDiscordId;
     if (!submitter) return null;
 
-    const offenderDiscordId =
+    const unresponsiveDiscordId =
       submitter === match.playerADiscordId
         ? match.playerBDiscordId
         : match.playerADiscordId;
 
-    const view = await this.executeForfeit({
-      match,
-      offenderDiscordId,
-      resultSource: 'CONFIRM_TIMEOUT_FORFEIT',
-      queueBanReason: `Failed to confirm match ${match.matchCode} within timeout`,
+    // Anti-abuse protection: transition unilateral unconfirmed scores to DISPUTED for staff review
+    // rather than auto-awarding 3-0 + -25 Elo burn + 2h queue ban on an unverified score.
+    await this.scheduler.cancel(buildConfirmTimeoutDedupeKey(match.id));
+
+    const disputed = await this.store.freezeMatchAsDisputedTx({
+      matchId: match.id,
+      guildId: match.guildId,
+      reporterDiscordId: submitter,
+      againstDiscordId: unresponsiveDiscordId,
+      reason: `Confirmation timeout (30m) — <@${unresponsiveDiscordId}> did not confirm score for match ${match.matchCode}; held for staff review.`,
       now,
     });
 
-    if (view && this.hooks.onConfirmTimeoutForfeited) {
-      await this.hooks.onConfirmTimeoutForfeited(view).catch((err) => {
+    const view = {
+      match: disputed.match,
+      ticket: disputed.ticket,
+      unresponsiveDiscordId,
+    };
+
+    if (this.hooks.onConfirmTimeoutDisputed) {
+      await this.hooks.onConfirmTimeoutDisputed(view).catch((err) => {
         this.logger.warn(
           { err, matchId: match.id },
-          'Failed to dispatch confirm-timeout notification hook',
+          'Failed to dispatch confirm-timeout dispute notification hook',
         );
       });
     }
@@ -1568,6 +1652,50 @@ export class MatchmakingService {
       throw new AuthorizationError('ur not in this match', 'NOT_MATCH_PARTICIPANT');
     }
 
+    if (match.status === 'PENDING_CONFIRMATION') {
+      if (match.submittedByDiscordId === params.submitterDiscordId) {
+        throw new ConflictError(
+          'you already submitted your clip — waiting for your opponent to confirm or submit theirs.',
+          'ALREADY_SUBMITTED',
+        );
+      }
+      // Opponent submitting their own clip on a PENDING_CONFIRMATION round match confirms & finalizes!
+      const opponentProof = validateAndNormalizeVideoUrl(
+        params.videoUrl,
+        policy.allowedVideoHosts,
+      );
+      if (this.integrityService) {
+        await this.integrityService.assertUniqueVideoProof({
+          guildId: params.guildId,
+          matchId: match.id,
+          matchCode: match.matchCode,
+          submitterDiscordId: params.submitterDiscordId,
+          normalizedUrl: opponentProof.normalizedUrl,
+          rawUrl: opponentProof.rawUrl,
+        });
+      }
+      await this.store.saveAdditionalProof({
+        matchId: match.id,
+        guildId: params.guildId,
+        discordId: params.submitterDiscordId,
+        isPlayerA,
+        videoUrl: opponentProof.rawUrl,
+        videoUrlNormalized: opponentProof.normalizedUrl,
+        host: opponentProof.host,
+      });
+      const confirmed = await this.confirmResult({
+        guildId: params.guildId,
+        matchCode: match.matchCode,
+        confirmerDiscordId: params.submitterDiscordId,
+        now,
+      });
+      return {
+        frozenUnderReview: false,
+        match: confirmed.match,
+        confirmed,
+      };
+    }
+
     if (match.status !== 'IN_PROGRESS') {
       throw new ConflictError(
         `this match is already ${match.status.toLowerCase().replaceAll('_', ' ')}`,
@@ -1641,7 +1769,94 @@ export class MatchmakingService {
       }
     }
 
-    // Atomic state claim prevents double-finalization
+    // Require mutual confirmation / opponent clip review before awarding ELO:
+    // Transition IN_PROGRESS -> PENDING_CONFIRMATION so opponent can verify the clip and confirm or dispute.
+    const opponentAlreadyClipped = isPlayerA
+      ? Boolean(match.playerBVideoUrl)
+      : Boolean(match.playerAVideoUrl);
+
+    if (!opponentAlreadyClipped) {
+      const confirmDeadlineAt = new Date(
+        now.getTime() + policy.confirmTimeoutMinutes * 60_000,
+      );
+      const submitted = await this.store.submitResultAtomically({
+        matchId: match.id,
+        guildId: params.guildId,
+        submittedByDiscordId: params.submitterDiscordId,
+        pointsA,
+        pointsB,
+        winnerDiscordId,
+        requiresVideoAudit: policy.requireVideoOnEveryMatch,
+        submitterIsPlayerA: isPlayerA,
+        videoProof: validatedProof,
+        confirmDeadlineAt,
+        now,
+      });
+
+      if (!submitted.submitted) {
+        throw new ConflictError(
+          'this match was already submitted or finalized',
+          'ALREADY_FINALIZED',
+        );
+      }
+
+      await this.scheduler.schedule({
+        dedupeKey: buildConfirmTimeoutDedupeKey(match.id),
+        guildId: params.guildId,
+        jobType: 'MATCH_CONFIRM_TIMEOUT',
+        runAt: confirmDeadlineAt,
+        payload: {
+          guildId: params.guildId,
+          matchId: match.id,
+          matchCode: match.matchCode,
+        },
+      });
+
+      const [playerA, playerB, ranks] = await Promise.all([
+        this.getPlayerCardStats(params.guildId, match.playerADiscordId, now),
+        this.getPlayerCardStats(params.guildId, match.playerBDiscordId, now),
+        this.eloService.getRankDefinitions(params.guildId),
+      ]);
+
+      const eloPreview = calculateAaclMatchElo(
+        {
+          elo: playerA.profile.elo,
+          rankedMatchesPlayed: playerA.profile.rankedMatchesPlayed,
+        },
+        {
+          elo: playerB.profile.elo,
+          rankedMatchesPlayed: playerB.profile.rankedMatchesPlayed,
+        },
+        pointsA,
+        pointsB,
+        match.priorMatches24h,
+      );
+
+      const opponentDiscordId = isPlayerA
+        ? match.playerBDiscordId
+        : match.playerADiscordId;
+
+      return {
+        frozenUnderReview: false,
+        match: submitted.match,
+        pendingConfirmation: {
+          match: submitted.match,
+          playerA,
+          playerB,
+          previewDeltaA: eloPreview.deltaA,
+          previewDeltaB: eloPreview.deltaB,
+          previewEloAfterA: eloPreview.eloAfterA,
+          previewEloAfterB: eloPreview.eloAfterB,
+          previewRankAfterA: resolveRankForElo(eloPreview.eloAfterA, ranks),
+          previewRankAfterB: resolveRankForElo(eloPreview.eloAfterB, ranks),
+          opponentDiscordId,
+          confirmDeadlineAt,
+          frozenUnderReview: false,
+        },
+      };
+    }
+
+    // Both players provided clips -> finalize atomically
     const claimed = await this.store.finalizeFromRoundTrackerTx({
       matchId: match.id,
       guildId: params.guildId,

@@ -59,6 +59,10 @@ export function bindSilentMessageLogger(
   logger: Logger,
 ): void {
   const cache = new Map<string, CachedMessageRecord>();
+  // Batch/throttle embeds per guild so active chat bursts never hit Discord's 5 req/5s channel rate limit
+  const pendingEmbeds = new Map<string, EmbedBuilder[]>();
+  const flushTimers = new Map<string, NodeJS.Timeout>();
+  const MAX_PENDING_PER_GUILD = 50;
 
   const remember = (record: CachedMessageRecord): void => {
     if (cache.size >= MAX_CACHE_SIZE) {
@@ -68,11 +72,21 @@ export function bindSilentMessageLogger(
     cache.set(record.id, record);
   };
 
-  const sendSilentEmbed = async (
-    guildId: string,
-    embed: EmbedBuilder,
-  ): Promise<void> => {
-    const logChannelId = await resolveLogChannelId(guildId);
+  const flushGuildEmbeds = async (guildId: string): Promise<void> => {
+    flushTimers.delete(guildId);
+    const queue = pendingEmbeds.get(guildId);
+    if (!queue || queue.length === 0) return;
+
+    const batch = queue.splice(0, 10); // Discord allows up to 10 embeds per message
+    if (queue.length === 0) {
+      pendingEmbeds.delete(guildId);
+    } else if (!flushTimers.has(guildId)) {
+      const nextTimer = setTimeout(() => void flushGuildEmbeds(guildId), 2_000);
+      nextTimer.unref();
+      flushTimers.set(guildId, nextTimer);
+    }
+
+    const logChannelId = await resolveLogChannelId(guildId).catch(() => null);
     if (!logChannelId || !client.isReady()) return;
 
     try {
@@ -87,11 +101,36 @@ export function bindSilentMessageLogger(
           }) => Promise<unknown>;
         }
       ).send({
-        embeds: [embed],
+        embeds: batch,
         allowedMentions: { parse: [], users: [], roles: [] },
       });
     } catch (err) {
       logger.warn({ err, guildId, logChannelId }, 'Silent message log send failed');
+    }
+  };
+
+  const sendSilentEmbed = async (
+    guildId: string,
+    embed: EmbedBuilder,
+  ): Promise<void> => {
+    const queue = pendingEmbeds.get(guildId) ?? [];
+    if (queue.length >= MAX_PENDING_PER_GUILD) {
+      queue.shift();
+    }
+    queue.push(embed);
+    pendingEmbeds.set(guildId, queue);
+
+    if (queue.length >= 10) {
+      const existing = flushTimers.get(guildId);
+      if (existing) clearTimeout(existing);
+      await flushGuildEmbeds(guildId);
+      return;
+    }
+
+    if (!flushTimers.has(guildId)) {
+      const timer = setTimeout(() => void flushGuildEmbeds(guildId), 1_500);
+      timer.unref();
+      flushTimers.set(guildId, timer);
     }
   };
 
@@ -126,7 +165,7 @@ export function bindSilentMessageLogger(
       : '(no text / attachment or embed only)';
     const attachText =
       attachments.length > 0
-        ? `\n\n**Attachments:**\n${attachments.slice(0, 5).join('\n')}`
+        ? `\n\n**Attachments (Discord CDN links expire in ~24h):**\n${attachments.slice(0, 5).join('\n')}`
         : '';
 
     const embed = new EmbedBuilder()
@@ -170,7 +209,7 @@ export function bindSilentMessageLogger(
       : '(no text)';
     const attachText =
       attachments.length > 0
-        ? `\n\n**Deleted Attachments:**\n${attachments.slice(0, 5).join('\n')}`
+        ? `\n\n**Deleted Attachments (Discord CDN links expire in ~24h):**\n${attachments.slice(0, 5).join('\n')}`
         : '';
 
     const embed = new EmbedBuilder()

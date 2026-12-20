@@ -11,6 +11,10 @@ import type {
   Ticket,
 } from '@prisma/client';
 import {
+  AuthorizationError,
+  ConflictError,
+} from '../../shared/errors.js';
+import {
   canonicalPair,
   generateTenDigitMatchCode,
   generateTicketCode,
@@ -225,6 +229,11 @@ export interface MatchStore {
   finalizeFromRoundTrackerTx?(
     input: FinalizeRoundTrackerTxInput,
   ): Promise<{ claimed: true; match: Match } | { claimed: false }>;
+  expireStaleMatches?(params: {
+    openBefore: Date;
+    inProgressBefore: Date;
+    now: Date;
+  }): Promise<Match[]>;
 }
 
 export class PrismaMatchStore implements MatchStore {
@@ -799,40 +808,126 @@ export class PrismaMatchStore implements MatchStore {
   async createActiveMatchedPair(
     input: CreateActiveMatchedPairInput,
   ): Promise<Match> {
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const matchCode = generateTenDigitMatchCode();
-      try {
-        return await this.prisma.match.create({
-          data: {
-            matchCode,
+    const [low, high] = canonicalPair(
+      input.playerADiscordId,
+      input.playerBDiscordId,
+    );
+    return this.prisma.$transaction(async (tx) => {
+      // Re-verify inside DB transaction that neither player is banned, in an active match, or pair-locked
+      const [activeBan, activeMatch, activePairLock] = await Promise.all([
+        tx.queueBan.findFirst({
+          where: {
             guildId: input.guildId,
-            seasonNumber: input.seasonNumber,
-            status: 'IN_PROGRESS',
-            matchMode: input.matchMode,
-            abilityCode: input.abilityCode,
-            abilityName: input.abilityName,
-            opponentAbilityCode: input.opponentAbilityCode ?? null,
-            opponentAbilityName: input.opponentAbilityName ?? null,
-            matchmakingNote: input.matchmakingNote ?? null,
-            creatorDiscordId: input.playerADiscordId,
-            playerADiscordId: input.playerADiscordId,
-            playerBDiscordId: input.playerBDiscordId,
-            playerAEloBefore: input.playerAEloBefore,
-            playerBEloBefore: input.playerBEloBefore,
-            priorMatches24h: input.priorMatches24h,
-            sameOpponentMultiplier: input.sameOpponentMultiplier,
-            startedAt: input.now,
+            targetDiscordId: { in: [input.playerADiscordId, input.playerBDiscordId] },
+            revokedAt: null,
+            expiresAt: { gt: input.now },
           },
-        });
-      } catch (err) {
-        const code = (err as { code?: string }).code;
-        if (code === 'P2002' && attempt < 4) {
-          continue;
-        }
-        throw err;
+        }),
+        tx.match.findFirst({
+          where: {
+            guildId: input.guildId,
+            status: { in: ['OPEN', 'IN_PROGRESS', 'PENDING_CONFIRMATION'] },
+            OR: [
+              { playerADiscordId: { in: [input.playerADiscordId, input.playerBDiscordId] } },
+              { playerBDiscordId: { in: [input.playerADiscordId, input.playerBDiscordId] } },
+            ],
+          },
+        }),
+        tx.pairLock.findFirst({
+          where: {
+            guildId: input.guildId,
+            playerLowDiscordId: low,
+            playerHighDiscordId: high,
+            revokedAt: null,
+            expiresAt: { gt: input.now },
+          },
+        }),
+      ]);
+
+      if (activeBan) {
+        throw new AuthorizationError(
+          `cannot start match — <@${activeBan.targetDiscordId}> has an active queue ban`,
+          'QUEUE_BANNED',
+        );
       }
-    }
-    throw new Error('Failed to generate unique 10-digit match code');
+      if (activeMatch) {
+        throw new ConflictError(
+          `cannot start match — one of the players is already in active match \`${activeMatch.matchCode}\``,
+          'ALREADY_IN_MATCH',
+        );
+      }
+      if (activePairLock) {
+        throw new AuthorizationError(
+          'cannot start match — these players have an active pair lock',
+          'PAIR_LOCKED',
+        );
+      }
+
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const matchCode = generateTenDigitMatchCode();
+        try {
+          return await tx.match.create({
+            data: {
+              matchCode,
+              guildId: input.guildId,
+              seasonNumber: input.seasonNumber,
+              status: 'IN_PROGRESS',
+              matchMode: input.matchMode,
+              abilityCode: input.abilityCode,
+              abilityName: input.abilityName,
+              opponentAbilityCode: input.opponentAbilityCode ?? null,
+              opponentAbilityName: input.opponentAbilityName ?? null,
+              matchmakingNote: input.matchmakingNote ?? null,
+              creatorDiscordId: input.playerADiscordId,
+              playerADiscordId: input.playerADiscordId,
+              playerBDiscordId: input.playerBDiscordId,
+              playerAEloBefore: input.playerAEloBefore,
+              playerBEloBefore: input.playerBEloBefore,
+              priorMatches24h: input.priorMatches24h,
+              sameOpponentMultiplier: input.sameOpponentMultiplier,
+              startedAt: input.now,
+            },
+          });
+        } catch (err) {
+          const code = (err as { code?: string }).code;
+          if (code === 'P2002' && attempt < 4) {
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw new Error('Failed to generate unique 10-digit match code');
+    });
+  }
+
+  async expireStaleMatches(params: {
+    openBefore: Date;
+    inProgressBefore: Date;
+    now: Date;
+  }): Promise<Match[]> {
+    const stale = await this.prisma.match.findMany({
+      where: {
+        OR: [
+          { status: 'OPEN', createdAt: { lt: params.openBefore } },
+          {
+            status: 'IN_PROGRESS',
+            updatedAt: { lt: params.inProgressBefore },
+          },
+        ],
+      },
+      take: 50,
+    });
+    if (stale.length === 0) return [];
+
+    const ids = stale.map((m) => m.id);
+    await this.prisma.match.updateMany({
+      where: { id: { in: ids }, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+      data: {
+        status: 'CANCELLED',
+        completedAt: params.now,
+      },
+    });
+    return stale;
   }
 
   async attachRoundTrackerMessage(

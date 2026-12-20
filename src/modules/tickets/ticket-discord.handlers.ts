@@ -4,6 +4,7 @@ import {
   ButtonStyle,
   ChannelType,
   EmbedBuilder,
+  MessageFlags,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -209,19 +210,21 @@ export async function handleTicketButtonInteraction(params: {
     }
 
     if (id.startsWith(TICKET_CLAIM_BUTTON_PREFIX)) {
+      await interaction.deferReply();
       const ticketCode = id.slice(TICKET_CLAIM_BUTTON_PREFIX.length);
       await ticketService.claimTicket({
         guildId: interaction.guildId,
         ticketCode,
         actor: { discordId: interaction.user.id, roleIds },
       });
-      await interaction.reply({
+      await interaction.editReply({
         content: `<@${interaction.user.id}> claimed ticket \`${ticketCode}\``,
       });
       return true;
     }
 
     if (id.startsWith(TICKET_CLOSE_BUTTON_PREFIX)) {
+      await interaction.deferUpdate();
       const ticketCode = id.slice(TICKET_CLOSE_BUTTON_PREFIX.length);
       const closed = await ticketService.closeTicket({
         guildId: interaction.guildId,
@@ -229,7 +232,7 @@ export async function handleTicketButtonInteraction(params: {
         actor: { discordId: interaction.user.id, roleIds },
         reason: 'Closed via ticket button after mod review',
       });
-      await interaction.update({
+      await interaction.editReply({
         components: buildTicketButtons(ticketCode, true),
       });
       await interaction.followUp({
@@ -257,9 +260,9 @@ export async function handleTicketButtonInteraction(params: {
       logger.error({ err, id }, 'Unhandled ticket button error');
     }
     if (interaction.replied || interaction.deferred) {
-      await interaction.followUp({ content: msg, ephemeral: true });
+      await interaction.followUp({ content: msg, flags: MessageFlags.Ephemeral });
     } else {
-      await interaction.reply({ content: msg, ephemeral: true });
+      await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral });
     }
     return true;
   }
@@ -275,6 +278,8 @@ export async function handleTicketProofModalSubmit(params: {
     return false;
   }
   if (!interaction.guildId) return true;
+
+  await interaction.deferReply();
 
   const ticketCode = interaction.customId.slice(TICKET_PROOF_MODAL_PREFIX.length);
   const videoUrl = interaction.fields.getTextInputValue('video_url');
@@ -294,7 +299,7 @@ export async function handleTicketProofModalSubmit(params: {
       videoUrl,
     });
 
-    await interaction.reply({
+    await interaction.editReply({
       content: `clip logged for \`${saved.ticket.ticketCode}\` by <@${interaction.user.id}>: ${saved.videoUrl}`,
     });
   } catch (err) {
@@ -303,7 +308,8 @@ export async function handleTicketProofModalSubmit(params: {
     if (!(err instanceof DomainError)) {
       logger.error({ err, ticketCode }, 'Unhandled ticket proof modal error');
     }
-    await interaction.reply({ content: msg, ephemeral: true });
+    await interaction.deleteReply().catch(() => undefined);
+    await interaction.followUp({ content: msg, flags: MessageFlags.Ephemeral });
   }
 
   return true;

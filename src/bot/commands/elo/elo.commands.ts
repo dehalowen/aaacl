@@ -92,6 +92,8 @@ export async function handleLeaderboardButtonInteraction(
   }
   if (!interaction.guildId) return true;
 
+  await interaction.deferUpdate();
+
   const rawPage = interaction.customId.slice(
     LEADERBOARD_PAGE_BUTTON_PREFIX.length,
   );
@@ -101,7 +103,7 @@ export async function handleLeaderboardButtonInteraction(
     interaction.guildId,
     targetPage,
   );
-  await interaction.update(payload);
+  await interaction.editReply(payload);
   return true;
 }
 

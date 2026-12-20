@@ -80,6 +80,7 @@ import {
   handleSmartQueueButtonInteraction,
   handleSmartQueueModalSubmit,
   handleSmartQueueSelectInteraction,
+  notifyBlindOfferCancelled,
   refreshSearchPanelInGuild,
   sendBlindOfferAnnouncement,
 } from './modules/matches/smart-queue.discord.js';
@@ -198,6 +199,7 @@ async function bootstrap(): Promise<void> {
   let discordRoleSync: VerificationRoleSync = {
     grantVerifiedRole: async () => undefined,
     revokeVerifiedRole: async () => undefined,
+    revokeRankRoles: async () => undefined,
     notifySecurityAlert: async () => undefined,
   };
 
@@ -209,6 +211,7 @@ async function bootstrap(): Promise<void> {
       return {
         guildId,
         verifiedRoleId: config.verifiedRoleId,
+        lockedRoleId: config.lockedRoleId,
         minRobloxAccountAgeDays: config.minRobloxAccountAgeDays,
         blockUnderageRobloxAccounts: config.blockUnderageRobloxAccounts,
         relinkCooldownHours: config.relinkCooldownHours,
@@ -224,8 +227,12 @@ async function bootstrap(): Promise<void> {
     rbacService,
     auditService,
     {
-      grantVerifiedRole: (g, d, r) => discordRoleSync.grantVerifiedRole(g, d, r),
-      revokeVerifiedRole: (g, d, r) => discordRoleSync.revokeVerifiedRole(g, d, r),
+      grantVerifiedRole: (g, d, r, l) => discordRoleSync.grantVerifiedRole(g, d, r, l),
+      revokeVerifiedRole: (g, d, r, l) => discordRoleSync.revokeVerifiedRole(g, d, r, l),
+      revokeRankRoles: (g, d) =>
+        discordRoleSync.revokeRankRoles
+          ? discordRoleSync.revokeRankRoles(g, d)
+          : Promise.resolve(),
       notifySecurityAlert: (g, c, m) =>
         discordRoleSync.notifySecurityAlert
           ? discordRoleSync.notifySecurityAlert(g, c, m)
@@ -416,18 +423,17 @@ async function bootstrap(): Promise<void> {
     loadMatchGuildPolicy,
     logger,
     {
-      onConfirmTimeoutForfeited: async (view) => {
+      onConfirmTimeoutDisputed: async (view) => {
         if (!discordClient?.isReady()) return;
         const policy = await loadMatchGuildPolicy(view.match.guildId);
-        const channelId = policy.resultsChannelId ?? view.match.threadId;
+        const channelId = view.match.threadId ?? policy.resultsChannelId;
         if (!channelId) return;
-        const ch = await discordClient.channels.fetch(channelId);
+        const ch = await discordClient.channels.fetch(channelId).catch(() => null);
         if (!ch || !ch.isTextBased() || !('send' in ch)) return;
-        const banUnix = Math.floor(view.queueBan.expiresAt.getTime() / 1000);
         await (
           ch as TextBasedChannel & { send: (m: string) => Promise<unknown> }
         ).send(
-          `match \`${view.match.matchCode}\` timed out after 30m without confirmation. <@${view.offenderDiscordId}> got an auto 0-3 forfeit penalty and a queue ban until <t:${banUnix}:R>`,
+          `⚠️ Match \`${view.match.matchCode}\` was not confirmed within the timeout window and has been escalated to **DISPUTED** for staff review (Ticket \`${view.ticket.ticketCode}\`). No automatic Elo penalty was applied.`,
         );
       },
       onMatchArchiveRequested: async (_guildId, threadId) => {
@@ -449,6 +455,17 @@ async function bootstrap(): Promise<void> {
         client: discordClient,
         offer,
         smartQueue: smartQueueService,
+        logger,
+      });
+    },
+    onOfferCancelled: async ({ offer, declinerDiscordIds, requeuedDiscordIds, reason }) => {
+      if (!discordClient) return;
+      await notifyBlindOfferCancelled({
+        client: discordClient,
+        offer,
+        declinerDiscordIds,
+        requeuedDiscordIds,
+        reason,
         logger,
       });
     },
@@ -491,8 +508,10 @@ async function bootstrap(): Promise<void> {
     },
   };
 
-  const adminStore = new PrismaAdminStore(prisma, (guildId) =>
-    guildConfigService.ensureGuildConfig(guildId),
+  const adminStore = new PrismaAdminStore(
+    prisma,
+    (guildId) => guildConfigService.ensureGuildConfig(guildId),
+    (guildId) => guildConfigService.invalidateCache(guildId),
   );
   const adminService = new AdminService(
     adminStore,
@@ -582,7 +601,13 @@ async function bootstrap(): Promise<void> {
     ),
     createHelpCommand(),
     createStaffHealthCommand(healthProvider),
-    ...createVerificationCommands(verificationService),
+    ...createVerificationCommands(verificationService, {
+      getClient: () => discordClient,
+      getVerificationChannelId: async (guildId) => {
+        const cfg = await guildConfigService.findByGuildId(guildId);
+        return cfg?.verificationChannelId ?? null;
+      },
+    }),
     ...createEloCommands(eloService),
     ...createMatchCommands(matchmakingService, {
       onMatchJoined: async (joined, channelId) => {
@@ -640,6 +665,8 @@ async function bootstrap(): Promise<void> {
     registry,
     rbacService,
     logger,
+    defaultPrefix: env.DEFAULT_PREFIX,
+    getFastPrefix: (guildId) => guildConfigService.getCachedPrefix(guildId),
     loadGuildContext: async (guildId) => {
       const config = await guildConfigService.ensureGuildConfig(guildId);
       return {
@@ -770,7 +797,14 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  discordRoleSync = createDiscordVerificationRoleSync(discordClient, logger);
+  discordRoleSync = createDiscordVerificationRoleSync(discordClient, logger, {
+    getRankRoleIds: async (guildId) => {
+      const ranks = await eloStore.getRankDefinitions(guildId);
+      return ranks
+        .map((r) => r.discordRoleId)
+        .filter((id): id is string => Boolean(id));
+    },
+  });
   discordRoleAdapter = createDiscordMemberRoleAdapter(discordClient);
   discordStreakPublisher = createDiscordStreakPublisher(discordClient);
   discordStaffAlertPublisher = createDiscordStaffAlertPublisher(discordClient);
@@ -786,6 +820,7 @@ async function bootstrap(): Promise<void> {
         welcomeChannelId: config.welcomeChannelId,
         verificationChannelId: config.verificationChannelId,
         rulesChannelId: config.rulesChannelId,
+        lockedRoleId: config.lockedRoleId,
       };
     },
     logger,
@@ -863,13 +898,70 @@ async function bootstrap(): Promise<void> {
     logger,
   );
 
-  const antiNukeNotifier = createDiscordAntiNukeNotifier(discordClient, logger);
+  const antiNukeNotifier = createDiscordAntiNukeNotifier(
+    discordClient,
+    logger,
+    async (guildId, reason) => {
+      const policy = await loadAntiRaidGuildPolicy(guildId);
+      await discordAntiRaidActions.setPublicChannelsLockdown({
+        guildId,
+        channelIds: policy.publicChannelIds,
+        verifiedRoleId: policy.verifiedRoleId,
+        locked: true,
+        reason,
+      });
+      await adminStore.updateGuildConfig(guildId, { lockdownActive: true });
+    },
+  );
   const antiNukeWatchdog = new AntiNukeWatchdogService(
     securityAlertStore,
     antiNukeNotifier,
     logger,
     env.DISCORD_CLIENT_ID || undefined,
   );
+
+  // Register housekeeping & legacy ScheduledJobType handlers so no job ever gets stuck unhandled
+  scheduler.registerHandler('TTL_CLEANUP', async () => {
+    const now = new Date();
+    const verificationPruned = await verificationStore.pruneExpiredVerificationRecords(now);
+    const jobsPruned = await jobStore.pruneFinishedJobs(
+      new Date(now.getTime() - 7 * 86_400_000),
+    );
+    antiRaidService.pruneExpired(now.getTime());
+    antiNukeWatchdog.pruneWindows(now.getTime());
+    logger.info(
+      { ...verificationPruned, jobsPruned },
+      'Completed scheduled TTL cleanup',
+    );
+    // Reschedule next TTL cleanup in 6 hours
+    await scheduler.schedule({
+      guildId: 'system',
+      jobType: 'TTL_CLEANUP',
+      dedupeKey: 'system:ttl-cleanup',
+      runAt: new Date(now.getTime() + 6 * 60 * 60_000),
+      payload: {},
+    });
+  });
+
+  scheduler.registerHandler('QUEUE_BAN_EXPIRE', async (job) => {
+    logger.debug({ jobId: job.id }, 'QUEUE_BAN_EXPIRE evaluated (bans auto-expire by expiresAt)');
+  });
+  scheduler.registerHandler('PAIR_LOCK_EXPIRE', async (job) => {
+    logger.debug({ jobId: job.id }, 'PAIR_LOCK_EXPIRE evaluated (locks auto-expire by expiresAt)');
+  });
+  scheduler.registerHandler('ANTI_NUKE_UNLOCK', async (job) => {
+    if (!job.guildId) return;
+    const policy = await loadAntiRaidGuildPolicy(job.guildId);
+    if (!policy.lockdownActive) return;
+    await discordAntiRaidActions.setPublicChannelsLockdown({
+      guildId: job.guildId,
+      channelIds: policy.publicChannelIds,
+      verifiedRoleId: policy.verifiedRoleId,
+      locked: false,
+      reason: 'Scheduled anti-nuke unlock',
+    });
+    await adminStore.updateGuildConfig(job.guildId, { lockdownActive: false });
+  });
 
   bindAntiNukeListeners(
     discordClient,
@@ -920,6 +1012,21 @@ async function bootstrap(): Promise<void> {
   // Start persistent scheduler (if DB reachable)
   try {
     await scheduler.start();
+    const bootNow = Date.now();
+    await scheduler.schedule({
+      guildId: 'system',
+      jobType: 'STALE_MATCH_SWEEP',
+      dedupeKey: 'system:stale-match-sweep',
+      runAt: new Date(bootNow + 5 * 60_000),
+      payload: {},
+    });
+    await scheduler.schedule({
+      guildId: 'system',
+      jobType: 'TTL_CLEANUP',
+      dedupeKey: 'system:ttl-cleanup',
+      runAt: new Date(bootNow + 10 * 60_000),
+      payload: {},
+    });
     logger.info('Persistent JobScheduler started');
   } catch (err) {
     logger.warn(

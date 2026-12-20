@@ -36,6 +36,8 @@ export interface HybridRouterDependencies {
   rbacService: RbacService;
   logger: Logger;
   loadGuildContext: (guildId: string) => Promise<RouterGuildContext>;
+  getFastPrefix?: (guildId: string) => string | undefined;
+  defaultPrefix?: string;
   isPlayerVerified?: (guildId: string, discordId: string) => Promise<boolean>;
 }
 
@@ -369,6 +371,13 @@ export class HybridCommandRouter {
   async handlePrefixMessage(message: Message): Promise<RoutedExecutionResult> {
     if (message.author.bot || !message.guildId) {
       return { executed: false, blockedReason: 'IGNORED_MESSAGE' };
+    }
+
+    // Fast-path: check cached or default prefix BEFORE hitting the DB so ordinary chat triggers zero DB queries
+    const fastPrefix =
+      this.deps.getFastPrefix?.(message.guildId) ?? this.deps.defaultPrefix;
+    if (fastPrefix && !message.content.startsWith(fastPrefix)) {
+      return { executed: false, blockedReason: 'NO_PREFIX' };
     }
 
     const guildCtx = await this.deps.loadGuildContext(message.guildId);

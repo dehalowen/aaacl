@@ -4,7 +4,6 @@ import type { GuildConfig } from '@prisma/client';
 import {
   DEFAULT_AACL_RANKS,
   DEFAULT_ABILITY_POOL,
-  DEFAULT_VERIFIED_ROLE_ID,
 } from '../../src/modules/guild/guild-config.service.js';
 import {
   formatRankDisplay,
@@ -35,32 +34,30 @@ import { ApplicationCommandOptionType } from 'discord.js';
 const silentLogger = pino({ enabled: false });
 
 describe('Live Fixes: r1-r10 Ranks, ... Ability Pool, [New Code] Button & Typed /guild-config', () => {
-  it('defines r1..r10 with exact Discord role IDs and Verified role ID', () => {
-    expect(DEFAULT_VERIFIED_ROLE_ID).toBe('1579634447362293880');
-
-    const expected: Array<[number, string, number, number | null, string]> = [
-      [1, 'r1', 0, 799, '1579448108126048326'],
-      [2, 'r2', 800, 899, '1579448099351302144'],
-      [3, 'r3', 900, 999, '1579448086848077844'],
-      [4, 'r4', 1000, 1099, '1579448056057696347'],
-      [5, 'r5', 1100, 1199, '1579448112844509185'],
-      [6, 'r6', 1200, 1299, '1579448049468702772'],
-      [7, 'r7', 1300, 1399, '1579448104363630602'],
-      [8, 'r8', 1400, 1499, '1579448092485488711'],
-      [9, 'r9', 1500, 1599, '1579448061090988133'],
-      [10, 'r10', 1600, null, '1579447216869740565'],
+  it('defines r1..r10 with exact Elo ranges and unhardcoded null default role IDs', () => {
+    const expected: Array<[number, string, number, number | null]> = [
+      [1, 'r1', 0, 799],
+      [2, 'r2', 800, 899],
+      [3, 'r3', 900, 999],
+      [4, 'r4', 1000, 1099],
+      [5, 'r5', 1100, 1199],
+      [6, 'r6', 1200, 1299],
+      [7, 'r7', 1300, 1399],
+      [8, 'r8', 1400, 1499],
+      [9, 'r9', 1500, 1599],
+      [10, 'r10', 1600, null],
     ];
 
     expect(DEFAULT_AACL_RANKS).toHaveLength(10);
     const defs = getDefaultRankDefinitions();
     for (let i = 0; i < expected.length; i += 1) {
-      const [num, name, minElo, maxElo, roleId] = expected[i]!;
+      const [num, name, minElo, maxElo] = expected[i]!;
       expect(defs[i]).toMatchObject({
         rankNumber: num,
         name,
         minElo,
         maxElo,
-        discordRoleId: roleId,
+        discordRoleId: null,
       });
       expect(formatRankDisplay(defs[i]!)).toBe(name);
     }
@@ -158,7 +155,7 @@ describe('Live Fixes: r1-r10 Ranks, ... Ability Pool, [New Code] Button & Typed 
       mockRobloxClient,
       async (guildId) => ({
         guildId,
-        verifiedRoleId: DEFAULT_VERIFIED_ROLE_ID,
+        verifiedRoleId: '1579634447362293880',
         minRobloxAccountAgeDays: 30,
         blockUnderageRobloxAccounts: true,
         relinkCooldownHours: 24,
@@ -239,7 +236,8 @@ describe('Live Fixes: r1-r10 Ranks, ... Ability Pool, [New Code] Button & Typed 
       commandPrefix: '?',
       founderIds: ['founder_1'],
       moderatorRoleIds: ['111111111111111111'],
-      verifiedRoleId: DEFAULT_VERIFIED_ROLE_ID,
+      verifiedRoleId: '1579634447362293880',
+      lockedRoleId: null,
       quarantineRoleId: null,
       welcomeChannelId: null,
       verificationChannelId: null,
@@ -345,7 +343,14 @@ describe('Live Fixes: r1-r10 Ranks, ... Ability Pool, [New Code] Button & Typed 
     const guildConfigJson = payloads.find((p) => p.name === 'guild-config')!;
 
     const subNames = (guildConfigJson.options ?? []).map((o) => o.name);
-    expect(subNames).toEqual(['view', 'channels', 'roles', 'rules', 'antiraid']);
+    expect(subNames).toEqual([
+      'view',
+      'channels',
+      'roles',
+      'mod-remove',
+      'rules',
+      'antiraid',
+    ]);
     expect(subNames).not.toContain('set');
 
     const channelsSub = guildConfigJson.options!.find((o) => o.name === 'channels') as {

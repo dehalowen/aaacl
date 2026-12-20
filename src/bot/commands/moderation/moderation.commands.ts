@@ -238,6 +238,7 @@ export function createPhase5Commands(params: {
         choices: [
           { name: 'Enforce Score', value: 'enforce_score' },
           { name: 'Void Match (0 Elo)', value: 'void' },
+          { name: 'Void Completed Match (Reverse Elo)', value: 'void_completed' },
           { name: 'Forfeit Player A', value: 'forfeit_a' },
           { name: 'Forfeit Player B', value: 'forfeit_b' },
         ],
@@ -312,9 +313,11 @@ export function createPhase5Commands(params: {
       const details =
         res.action === 'void'
           ? 'voided (0 elo)'
-          : res.eloOutcome
-            ? `p1 ${formatSignedElo(res.eloOutcome.deltaA)} / p2 ${formatSignedElo(res.eloOutcome.deltaB)}`
-            : 'resolved';
+          : res.action === 'void_completed' && res.reversal
+            ? `voided & reversed (p1 ${formatSignedElo(res.reversal.revertedDeltaA)} -> ${res.reversal.eloAfterA} / p2 ${formatSignedElo(res.reversal.revertedDeltaB)} -> ${res.reversal.eloAfterB})`
+            : res.eloOutcome
+              ? `p1 ${formatSignedElo(res.eloOutcome.deltaA)} / p2 ${formatSignedElo(res.eloOutcome.deltaB)}`
+              : 'resolved';
 
       const banNote = res.queueBan
         ? ` | offender queue banned until <t:${Math.floor(res.queueBan.expiresAt.getTime() / 1000)}:R>`

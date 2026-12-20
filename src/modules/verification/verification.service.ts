@@ -1,7 +1,8 @@
 import { randomInt, timingSafeEqual } from 'node:crypto';
-import type { PlayerProfile } from '@prisma/client';
+import type { BannedRobloxAccount, PlayerProfile } from '@prisma/client';
 import type { Logger } from 'pino';
 import {
+  AuthorizationError,
   ConflictError,
   DomainError,
   NotFoundError,
@@ -22,12 +23,14 @@ import {
 import type { RobloxOAuthClient } from './roblox-oidc.client.js';
 import type {
   BioVerificationSessionRecord,
+  GameChallengeRecord,
   VerificationStore,
 } from './verification.store.js';
 
 export interface VerificationGuildPolicy {
   guildId: string;
   verifiedRoleId: string | null;
+  lockedRoleId?: string | null;
   minRobloxAccountAgeDays: number;
   blockUnderageRobloxAccounts: boolean;
   relinkCooldownHours: number;
@@ -35,17 +38,26 @@ export interface VerificationGuildPolicy {
   rbacPolicy: RbacGuildPolicy;
 }
 
+export interface VerificationRoleSyncResult {
+  verifiedRoleApplied?: boolean;
+  lockedRoleUpdated?: boolean;
+  warning?: string;
+}
+
 export interface VerificationRoleSync {
   grantVerifiedRole(
     guildId: string,
     discordId: string,
     verifiedRoleId: string | null,
-  ): Promise<void>;
+    lockedRoleId?: string | null,
+  ): Promise<VerificationRoleSyncResult | void>;
   revokeVerifiedRole(
     guildId: string,
     discordId: string,
     verifiedRoleId: string | null,
+    lockedRoleId?: string | null,
   ): Promise<void>;
+  revokeRankRoles?(guildId: string, discordId: string): Promise<void>;
   notifySecurityAlert?(
     guildId: string,
     channelId: string | null,
@@ -65,10 +77,12 @@ export interface VerificationCompletedResult {
   robloxUserId: string;
   robloxUsername: string;
   robloxDisplayName: string;
+  robloxAvatarUrl?: string | null;
   robloxAccountCreatedAt: Date;
   accountAgeDays: number;
   profileUrl: string;
   underageFlagged: boolean;
+  roleSyncWarning?: string;
 }
 
 export interface VerificationStatusView {
@@ -231,18 +245,26 @@ export class RobloxVerificationService {
       );
     }
 
-    const code = generateGameVerifyCode();
     const expiresAt = new Date(now.getTime() + this.sessionTtlMs);
-    await this.saveBioSession({
-      guildId,
-      discordId,
-      robloxUserId: '',
-      robloxUsername: '',
-      robloxDisplayName: '',
-      code,
-      lastRegeneratedAt: now,
-      expiresAt,
-    });
+    let code = generateGameVerifyCode();
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        await this.saveGameChallenge({
+          guildId,
+          discordId,
+          code,
+          lastRegeneratedAt: now,
+          expiresAt,
+        });
+        break;
+      } catch (err) {
+        if ((err as { code?: string }).code === 'P2002' && attempt < 5) {
+          code = generateGameVerifyCode();
+          continue;
+        }
+        throw err;
+      }
+    }
 
     return {
       code,
@@ -256,7 +278,7 @@ export class RobloxVerificationService {
     discordId: string,
     now = new Date(),
   ): Promise<GameVerificationChallenge> {
-    const pending = await this.loadBioSession(guildId, discordId);
+    const pending = await this.loadGameChallenge(guildId, discordId);
     if (!pending) {
       return this.startGameVerification(guildId, discordId, now);
     }
@@ -280,16 +302,24 @@ export class RobloxVerificationService {
     }
 
     const expiresAt = new Date(now.getTime() + this.sessionTtlMs);
-    await this.saveBioSession({
-      guildId,
-      discordId,
-      robloxUserId: '',
-      robloxUsername: '',
-      robloxDisplayName: '',
-      code: nextCode,
-      lastRegeneratedAt: now,
-      expiresAt,
-    });
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        await this.saveGameChallenge({
+          guildId,
+          discordId,
+          code: nextCode,
+          lastRegeneratedAt: now,
+          expiresAt,
+        });
+        break;
+      } catch (err) {
+        if ((err as { code?: string }).code === 'P2002' && attempt < 5) {
+          nextCode = generateGameVerifyCode();
+          continue;
+        }
+        throw err;
+      }
+    }
 
     return {
       code: nextCode,
@@ -298,20 +328,74 @@ export class RobloxVerificationService {
     };
   }
 
+  private async saveGameChallenge(record: GameChallengeRecord): Promise<void> {
+    if (this.store.upsertGameChallenge) {
+      await this.store.upsertGameChallenge(record);
+      return;
+    }
+    await this.saveBioSession({
+      guildId: record.guildId,
+      discordId: record.discordId,
+      robloxUserId: '',
+      robloxUsername: '',
+      robloxDisplayName: '',
+      code: record.code,
+      lastRegeneratedAt: record.lastRegeneratedAt,
+      expiresAt: record.expiresAt,
+    });
+  }
+
+  private async loadGameChallenge(
+    guildId: string,
+    discordId: string,
+  ): Promise<GameChallengeRecord | null> {
+    if (this.store.findGameChallenge) {
+      return this.store.findGameChallenge(guildId, discordId);
+    }
+    const bio = await this.loadBioSession(guildId, discordId);
+    if (!bio) return null;
+    return {
+      guildId: bio.guildId,
+      discordId: bio.discordId,
+      code: bio.code,
+      lastRegeneratedAt: bio.lastRegeneratedAt,
+      expiresAt: bio.expiresAt,
+    };
+  }
+
   private async consumeSessionByCode(
     code: string,
     now: Date,
+    guildId?: string,
   ): Promise<
-    | { status: 'CONSUMED'; session: BioVerificationSessionRecord }
+    | { status: 'CONSUMED'; session: GameChallengeRecord }
     | { status: 'EXPIRED' }
     | { status: 'NOT_FOUND' }
   > {
     const normalized = code.trim().toUpperCase();
+    if (this.store.consumeGameChallengeByCode) {
+      return this.store.consumeGameChallengeByCode(normalized, now, guildId);
+    }
     if (this.store.consumeBioSessionByCode) {
-      return this.store.consumeBioSessionByCode(normalized, now);
+      const res = await this.store.consumeBioSessionByCode(normalized, now);
+      if (res.status !== 'CONSUMED') return res;
+      if (guildId && res.session.guildId !== guildId) {
+        return { status: 'NOT_FOUND' };
+      }
+      return {
+        status: 'CONSUMED',
+        session: {
+          guildId: res.session.guildId,
+          discordId: res.session.discordId,
+          code: res.session.code,
+          lastRegeneratedAt: res.session.lastRegeneratedAt,
+          expiresAt: res.session.expiresAt,
+        },
+      };
     }
     for (const [key, val] of this.pendingBioChallenges.entries()) {
       if (val.code.toUpperCase() === normalized) {
+        if (guildId && val.guildId !== guildId) continue;
         this.pendingBioChallenges.delete(key);
         if (val.expiresAt <= now) {
           return { status: 'EXPIRED' };
@@ -321,9 +405,6 @@ export class RobloxVerificationService {
           session: {
             guildId: val.guildId,
             discordId: val.discordId,
-            robloxUserId: val.robloxUserId,
-            robloxUsername: val.robloxUsername,
-            robloxDisplayName: val.robloxDisplayName,
             code: val.code,
             lastRegeneratedAt: val.lastRegeneratedAt,
             expiresAt: val.expiresAt,
@@ -821,6 +902,7 @@ export class RobloxVerificationService {
     robloxUserId: string;
     robloxUsername: string;
     robloxDisplayName: string;
+    robloxAvatarUrl?: string | null;
     robloxAccountCreatedAt: Date;
     now: Date;
   }): Promise<VerificationCompletedResult> {
@@ -830,6 +912,7 @@ export class RobloxVerificationService {
       robloxUserId,
       robloxUsername,
       robloxDisplayName,
+      robloxAvatarUrl,
       robloxAccountCreatedAt,
       now,
     } = params;
@@ -837,6 +920,47 @@ export class RobloxVerificationService {
     const accountAgeDays = calculateAccountAgeDays(robloxAccountCreatedAt, now);
 
     const policy = await this.loadGuildPolicy(guildId);
+
+    // Check BannedRobloxAccount blacklist (anti-alt / ban evasion protection)
+    if (this.store.findActiveRobloxBan) {
+      const robloxBan = await this.store.findActiveRobloxBan(
+        guildId,
+        robloxUserId,
+        now,
+      );
+      if (robloxBan) {
+        await this.auditService.record({
+          guildId,
+          actorDiscordId: discordId,
+          actorRoleLevel: null,
+          action: 'ROBLOX_BLACKLIST_BLOCKED',
+          targetEntityId: robloxUserId,
+          reason: `Blocked verification for blacklisted Roblox ID ${robloxUserId}: ${robloxBan.reason}`,
+          allowed: false,
+          metadata: {
+            robloxUserId,
+            robloxUsername,
+            banId: robloxBan.id,
+            expiresAt: robloxBan.expiresAt?.toISOString() ?? null,
+          },
+        });
+        if (this.roleSync.notifySecurityAlert) {
+          await this.roleSync
+            .notifySecurityAlert(
+              guildId,
+              policy.staffSecurityAlertsChannelId,
+              `🚫 **ROBLOX_BLACKLIST_BLOCKED**: <@${discordId}> attempted to verify with league-banned Roblox account **@${robloxUsername}** (\`${robloxUserId}\`). Ban reason: ${robloxBan.reason}`,
+            )
+            .catch(() => undefined);
+        }
+        throw new DomainError(
+          'ROBLOX_ACCOUNT_BLACKLISTED',
+          `This Roblox account (@${robloxUsername}) is banned from the league (${robloxBan.reason}).`,
+          403,
+        );
+      }
+    }
+
     const existingProfile = await this.store.findPlayerProfile(
       guildId,
       discordId,
@@ -863,6 +987,7 @@ export class RobloxVerificationService {
       robloxUserId,
       robloxUsername,
       robloxDisplayName,
+      robloxAvatarUrl: robloxAvatarUrl ?? null,
       robloxAccountCreatedAt,
       markUnderageBlocked: shouldBlockUnderage,
       now,
@@ -952,6 +1077,7 @@ export class RobloxVerificationService {
             guildId,
             discordId,
             policy.verifiedRoleId,
+            policy.lockedRoleId,
           )
           .catch(() => undefined);
 
@@ -967,19 +1093,35 @@ export class RobloxVerificationService {
       }
     }
 
-    // 7. Assign Verified role in Discord
-    await this.roleSync
-      .grantVerifiedRole(
+    // 7. Assign Verified role & remove Locked role in Discord
+    let roleSyncWarning: string | undefined;
+    try {
+      const syncRes = await this.roleSync.grantVerifiedRole(
         guildId,
         discordId,
         policy.verifiedRoleId,
-      )
-      .catch((err) => {
-        this.logger.error(
-          { err, guildId, discordId },
-          'Failed to assign Discord Verified role after verification',
-        );
-      });
+        policy.lockedRoleId,
+      );
+      if (syncRes && syncRes.warning) {
+        roleSyncWarning = syncRes.warning;
+      }
+    } catch (err) {
+      this.logger.error(
+        { err, guildId, discordId },
+        'Failed to assign Discord Verified role after verification',
+      );
+      roleSyncWarning =
+        'Your Roblox account was linked, but the bot could not assign your Verified role in Discord (check bot role hierarchy/permissions). Contact staff to sync your role.';
+      if (this.roleSync.notifySecurityAlert) {
+        await this.roleSync
+          .notifySecurityAlert(
+            guildId,
+            policy.staffSecurityAlertsChannelId,
+            `⚠️ **ROLE_SYNC_FAILED**: <@${discordId}> linked **@${robloxUsername}** (\`${robloxUserId}\`), but assigning the Verified role failed. Check bot role hierarchy & ManageRoles permission.`,
+          )
+          .catch(() => undefined);
+      }
+    }
 
     return {
       guildId,
@@ -987,10 +1129,12 @@ export class RobloxVerificationService {
       robloxUserId,
       robloxUsername,
       robloxDisplayName,
+      robloxAvatarUrl: robloxAvatarUrl ?? null,
       robloxAccountCreatedAt,
       accountAgeDays,
       profileUrl: buildRobloxProfileUrl(robloxUserId),
       underageFlagged: false,
+      ...(roleSyncWarning ? { roleSyncWarning } : {}),
     };
   }
 
@@ -1010,6 +1154,26 @@ export class RobloxVerificationService {
       );
     }
 
+    // Anti ban-evasion & match integrity: block /unlink during active QueueBan or active Match
+    if (this.store.hasActiveQueueBan) {
+      const banned = await this.store.hasActiveQueueBan(guildId, discordId, now);
+      if (banned) {
+        throw new AuthorizationError(
+          'You cannot unlink your Roblox account while you have an active queue ban.',
+          'UNLINK_BLOCKED_ACTIVE_BAN',
+        );
+      }
+    }
+    if (this.store.hasActiveMatch) {
+      const inMatch = await this.store.hasActiveMatch(guildId, discordId);
+      if (inMatch) {
+        throw new ConflictError(
+          'You cannot unlink your Roblox account while you have an active or disputed match. Finish or resolve it first.',
+          'UNLINK_BLOCKED_ACTIVE_MATCH',
+        );
+      }
+    }
+
     const policy = await this.loadGuildPolicy(guildId);
     const relinkCooldownUntil = new Date(
       now.getTime() + policy.relinkCooldownHours * 60 * 60 * 1000,
@@ -1024,7 +1188,12 @@ export class RobloxVerificationService {
     );
 
     await this.roleSync
-      .revokeVerifiedRole(guildId, discordId, policy.verifiedRoleId)
+      .revokeVerifiedRole(
+        guildId,
+        discordId,
+        policy.verifiedRoleId,
+        policy.lockedRoleId,
+      )
       .catch((err) => {
         this.logger.warn(
           { err, guildId, discordId },
@@ -1032,11 +1201,151 @@ export class RobloxVerificationService {
         );
       });
 
+    if (this.roleSync.revokeRankRoles) {
+      await this.roleSync.revokeRankRoles(guildId, discordId).catch((err) => {
+        this.logger.warn(
+          { err, guildId, discordId },
+          'Failed to remove Elo rank roles during unlink',
+        );
+      });
+    }
+
     return {
       previousRobloxUsername,
       relinkCooldownUntil,
       cooldownHours: policy.relinkCooldownHours,
     };
+  }
+
+  async banRobloxAccount(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    robloxUserId: string;
+    reason: string;
+    days?: number | null;
+    now?: Date;
+  }): Promise<BannedRobloxAccount> {
+    if (!this.store.banRobloxAccount) {
+      throw new DomainError(
+        'ROBLOX_BAN_UNSUPPORTED',
+        'Roblox blacklist store is not configured.',
+        501,
+      );
+    }
+    const now = params.now ?? new Date();
+    const cleanedId = params.robloxUserId.trim();
+    if (!/^\d{1,20}$/.test(cleanedId) || Number(cleanedId) <= 0) {
+      throw new ValidationError('Provide a valid numeric Roblox User ID.');
+    }
+    if (
+      params.days !== undefined &&
+      params.days !== null &&
+      (!Number.isInteger(params.days) || params.days < 1 || params.days > 3650)
+    ) {
+      throw new ValidationError('days must be a whole number between 1 and 3650.');
+    }
+
+    const policy = await this.loadGuildPolicy(params.guildId);
+    const level = await this.rbacService.assertAccessLevel(
+      policy.rbacPolicy,
+      params.actor,
+      'MODERATOR',
+      'roblox-ban:add',
+    );
+    const sanitizedReason = this.rbacService.assertMandatoryReason(params.reason);
+
+    const expiresAt =
+      params.days && params.days > 0
+        ? new Date(now.getTime() + params.days * MS_PER_DAY)
+        : null;
+
+    const record = await this.store.banRobloxAccount({
+      guildId: params.guildId,
+      robloxUserId: cleanedId,
+      reason: sanitizedReason,
+      bannedByDiscordId: params.actor.discordId,
+      expiresAt,
+    });
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: this.rbacService.toStaffRoleLevel(level),
+      action: 'roblox-ban:add',
+      isPenaltyAction: true,
+      targetEntityId: cleanedId,
+      reason: sanitizedReason,
+      allowed: true,
+      metadata: {
+        robloxUserId: cleanedId,
+        days: params.days ?? null,
+        expiresAt: expiresAt?.toISOString() ?? null,
+      },
+    });
+
+    return record;
+  }
+
+  async unbanRobloxAccount(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    robloxUserId: string;
+    reason: string;
+  }): Promise<boolean> {
+    if (!this.store.unbanRobloxAccount) {
+      throw new DomainError(
+        'ROBLOX_BAN_UNSUPPORTED',
+        'Roblox blacklist store is not configured.',
+        501,
+      );
+    }
+    const cleanedId = params.robloxUserId.trim();
+    if (!/^\d{1,20}$/.test(cleanedId)) {
+      throw new ValidationError('Provide a valid numeric Roblox User ID.');
+    }
+
+    const policy = await this.loadGuildPolicy(params.guildId);
+    const level = await this.rbacService.assertAccessLevel(
+      policy.rbacPolicy,
+      params.actor,
+      'MODERATOR',
+      'roblox-ban:remove',
+    );
+    const sanitizedReason = this.rbacService.assertMandatoryReason(params.reason);
+
+    const removed = await this.store.unbanRobloxAccount(params.guildId, cleanedId);
+
+    await this.auditService.record({
+      guildId: params.guildId,
+      actorDiscordId: params.actor.discordId,
+      actorRoleLevel: this.rbacService.toStaffRoleLevel(level),
+      action: 'roblox-ban:remove',
+      targetEntityId: cleanedId,
+      reason: sanitizedReason,
+      allowed: true,
+      metadata: { robloxUserId: cleanedId, removed },
+    });
+
+    return removed;
+  }
+
+  async listBannedRobloxAccounts(params: {
+    guildId: string;
+    actor: ActorIdentity;
+    now?: Date;
+  }): Promise<BannedRobloxAccount[]> {
+    if (!this.store.listBannedRobloxAccounts) {
+      return [];
+    }
+    const now = params.now ?? new Date();
+    const policy = await this.loadGuildPolicy(params.guildId);
+    await this.rbacService.assertAccessLevel(
+      policy.rbacPolicy,
+      params.actor,
+      'MODERATOR',
+      'roblox-ban:list',
+    );
+    return this.store.listBannedRobloxAccounts(params.guildId, now);
   }
 
   async getVerificationStatus(
@@ -1129,6 +1438,7 @@ export class RobloxVerificationService {
           params.guildId,
           params.targetDiscordId,
           policy.verifiedRoleId,
+          policy.lockedRoleId,
         )
         .catch(() => undefined);
     } else if (params.action === 'force_unlink') {
@@ -1143,8 +1453,14 @@ export class RobloxVerificationService {
           params.guildId,
           params.targetDiscordId,
           policy.verifiedRoleId,
+          policy.lockedRoleId,
         )
         .catch(() => undefined);
+      if (this.roleSync.revokeRankRoles) {
+        await this.roleSync
+          .revokeRankRoles(params.guildId, params.targetDiscordId)
+          .catch(() => undefined);
+      }
     } else {
       updated = await this.store.clearRelinkCooldown(
         params.guildId,

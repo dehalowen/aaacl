@@ -7,6 +7,7 @@ import type {
   Ticket,
 } from '@prisma/client';
 import {
+  AuthorizationError,
   ConflictError,
   NotFoundError,
   ValidationError,
@@ -45,6 +46,7 @@ export type TargetRoleResolver = (
 export type MatchResolveAction =
   | 'enforce_score'
   | 'void'
+  | 'void_completed'
   | 'forfeit_a'
   | 'forfeit_b';
 
@@ -52,6 +54,12 @@ export interface MatchResolvedResult {
   match: Match;
   action: MatchResolveAction;
   eloOutcome?: ApplyRankedMatchOutcomeResult;
+  reversal?: {
+    revertedDeltaA: number;
+    revertedDeltaB: number;
+    eloAfterA: number;
+    eloAfterB: number;
+  };
   queueBan?: QueueBan;
   ticketsClosed: number;
 }
@@ -122,26 +130,110 @@ export class ModerationService {
       params.guildId,
       params.matchCode,
     );
-    if (!match || !match.playerBDiscordId) {
+    if (!match) {
       throw new NotFoundError('couldnt find that match id', 'MATCH_NOT_FOUND');
     }
 
-    if (
-      match.status !== 'DISPUTED' &&
-      match.status !== 'UNDER_REVIEW' &&
-      match.status !== 'PENDING_CONFIRMATION'
-    ) {
-      throw new ConflictError(
-        `cant resolve a match with status ${match.status.toLowerCase()}`,
-        'INVALID_MATCH_STATE',
+    // Conflict-of-interest protection: non-Founder moderators cannot resolve their own matches
+    const actorIsParticipant =
+      params.actor.discordId === match.playerADiscordId ||
+      (match.playerBDiscordId !== null &&
+        params.actor.discordId === match.playerBDiscordId);
+    if (actorIsParticipant && actorLevel !== 'FOUNDER') {
+      await this.auditService.record({
+        guildId: params.guildId,
+        actorDiscordId: params.actor.discordId,
+        actorRoleLevel: this.rbacService.toStaffRoleLevel(actorLevel),
+        action: `match-resolve:${params.action}`,
+        targetEntityId: match.matchCode,
+        reason: `Blocked conflict of interest: moderator is a participant (${sanitizedReason})`,
+        allowed: false,
+        metadata: { matchId: match.id },
+      });
+      throw new AuthorizationError(
+        'you cannot resolve a match you are playing in — ask another moderator or Founder to review it.',
+        'MODERATOR_CONFLICT_OF_INTEREST',
       );
     }
 
     await this.scheduler.cancel(buildConfirmTimeoutDedupeKey(match.id));
 
+    // Void & reverse an already-completed/forfeited match (restores Elo, stats, streak, PairMatchHistory)
+    if (
+      params.action === 'void_completed' ||
+      (params.action === 'void' &&
+        (match.status === 'COMPLETED' || match.status === 'FORFEITED'))
+    ) {
+      if (match.status !== 'COMPLETED' && match.status !== 'FORFEITED') {
+        throw new ConflictError(
+          `void_completed only applies to completed or forfeited matches (status: ${match.status.toLowerCase()})`,
+          'INVALID_MATCH_STATE',
+        );
+      }
+
+      const reversed = await this.eloService.reverseCompletedMatch({
+        guildId: params.guildId,
+        matchId: match.id,
+        matchCode: match.matchCode,
+        actorDiscordId: params.actor.discordId,
+        reason: sanitizedReason,
+        now,
+      });
+
+      const ticketsClosed = await this.store.resolveOpenTicketsForMatch(
+        match.id,
+        params.actor.discordId,
+        `Completed match voided & reversed: ${sanitizedReason}`,
+        now,
+      );
+
+      await this.auditService.record({
+        guildId: params.guildId,
+        actorDiscordId: params.actor.discordId,
+        actorRoleLevel: this.rbacService.toStaffRoleLevel(actorLevel),
+        action: 'match-resolve:void_completed',
+        targetEntityId: match.matchCode,
+        reason: sanitizedReason,
+        allowed: true,
+        metadata: {
+          matchId: match.id,
+          revertedDeltaA: reversed.deltaA,
+          revertedDeltaB: reversed.deltaB,
+          ticketsClosed,
+        },
+      });
+
+      return {
+        match: reversed.match,
+        action: 'void_completed',
+        reversal: {
+          revertedDeltaA: reversed.deltaA,
+          revertedDeltaB: reversed.deltaB,
+          eloAfterA: reversed.eloAfterA,
+          eloAfterB: reversed.eloAfterB,
+        },
+        ticketsClosed,
+      };
+    }
+
     if (params.action === 'void') {
+      const voidableStatuses = [
+        'OPEN',
+        'IN_PROGRESS',
+        'PENDING_CONFIRMATION',
+        'DISPUTED',
+        'UNDER_REVIEW',
+      ] as const;
+      if (!voidableStatuses.includes(match.status as (typeof voidableStatuses)[number])) {
+        throw new ConflictError(
+          `cant void a match with status ${match.status.toLowerCase()}`,
+          'INVALID_MATCH_STATE',
+        );
+      }
+
       const updated = await this.store.updateMatchResolved({
         matchId: match.id,
+        expectedStatuses: [...voidableStatuses],
         status: 'CANCELLED',
         now,
       });
@@ -165,6 +257,30 @@ export class ModerationService {
       });
 
       return { match: updated, action: 'void', ticketsClosed };
+    }
+
+    if (!match.playerBDiscordId) {
+      throw new ConflictError(
+        'match has no opponent yet — use void instead',
+        'INVALID_MATCH_STATE',
+      );
+    }
+
+    const resolvableStatuses = [
+      'IN_PROGRESS',
+      'PENDING_CONFIRMATION',
+      'DISPUTED',
+      'UNDER_REVIEW',
+    ] as const;
+    if (
+      !resolvableStatuses.includes(
+        match.status as (typeof resolvableStatuses)[number],
+      )
+    ) {
+      throw new ConflictError(
+        `cant resolve a match with status ${match.status.toLowerCase()}`,
+        'INVALID_MATCH_STATE',
+      );
     }
 
     if (params.action === 'enforce_score') {
@@ -200,32 +316,72 @@ export class ModerationService {
         pointsB = winnerDiscordId === match.playerADiscordId ? low : high;
       }
 
-      const eloOutcome = await this.eloService.applyRankedMatchOutcome({
-        guildId: params.guildId,
-        matchId: match.id,
-        matchCode: match.matchCode,
-        playerADiscordId: match.playerADiscordId,
-        playerBDiscordId: match.playerBDiscordId,
-        pointsA,
-        pointsB,
-        priorMatches24h: match.priorMatches24h,
-        actorDiscordId: params.actor.discordId,
-        note: `Referee resolved (${pointsA}-${pointsB}): ${sanitizedReason}`,
-        now,
-      });
+      let eloOutcome: ApplyRankedMatchOutcomeResult;
+      let updated: Match;
 
-      const updated = await this.store.updateMatchResolved({
-        matchId: match.id,
-        status: 'COMPLETED',
-        pointsA,
-        pointsB,
-        winnerDiscordId,
-        playerAEloAfter: eloOutcome.eloAfterA,
-        playerBEloAfter: eloOutcome.eloAfterB,
-        playerAEloDelta: eloOutcome.deltaA,
-        playerBEloDelta: eloOutcome.deltaB,
-        now,
-      });
+      if (this.eloService.supportsAtomicMatchClaim()) {
+        const atomic = await this.eloService.applyMatchOutcomeWithAtomicClaim({
+          input: {
+            guildId: params.guildId,
+            matchId: match.id,
+            matchCode: match.matchCode,
+            playerADiscordId: match.playerADiscordId,
+            playerBDiscordId: match.playerBDiscordId,
+            pointsA,
+            pointsB,
+            priorMatches24h: match.priorMatches24h,
+            actorDiscordId: params.actor.discordId,
+            note: `Referee resolved (${pointsA}-${pointsB}): ${sanitizedReason}`,
+            now,
+          },
+          expectedStatuses: [...resolvableStatuses],
+          nextStatus: 'COMPLETED',
+          matchUpdate: {
+            pointsA,
+            pointsB,
+            winnerDiscordId,
+            resultSource: 'REFEREE_RESOLVED',
+            confirmTimerPaused: false,
+            completedAt: now,
+          },
+        });
+        if (!atomic.claimed) {
+          throw new ConflictError(
+            'this match was already resolved or changed state',
+            'MATCH_ALREADY_RESOLVED',
+          );
+        }
+        eloOutcome = atomic.eloOutcome;
+        updated = atomic.match;
+      } else {
+        eloOutcome = await this.eloService.applyRankedMatchOutcome({
+          guildId: params.guildId,
+          matchId: match.id,
+          matchCode: match.matchCode,
+          playerADiscordId: match.playerADiscordId,
+          playerBDiscordId: match.playerBDiscordId,
+          pointsA,
+          pointsB,
+          priorMatches24h: match.priorMatches24h,
+          actorDiscordId: params.actor.discordId,
+          note: `Referee resolved (${pointsA}-${pointsB}): ${sanitizedReason}`,
+          now,
+        });
+
+        updated = await this.store.updateMatchResolved({
+          matchId: match.id,
+          expectedStatuses: [...resolvableStatuses],
+          status: 'COMPLETED',
+          pointsA,
+          pointsB,
+          winnerDiscordId,
+          playerAEloAfter: eloOutcome.eloAfterA,
+          playerBEloAfter: eloOutcome.eloAfterB,
+          playerAEloDelta: eloOutcome.deltaA,
+          playerBEloDelta: eloOutcome.deltaB,
+          now,
+        });
+      }
 
       const ticketsClosed = await this.store.resolveOpenTicketsForMatch(
         match.id,
@@ -289,20 +445,74 @@ export class ModerationService {
     const pointsA = offenderIsA ? 0 : 3;
     const pointsB = offenderIsA ? 3 : 0;
 
-    const eloOutcome = await this.eloService.applyRankedMatchOutcome({
-      guildId: params.guildId,
-      matchId: match.id,
-      matchCode: match.matchCode,
-      playerADiscordId: match.playerADiscordId,
-      playerBDiscordId: match.playerBDiscordId,
-      pointsA,
-      pointsB,
-      priorMatches24h: match.priorMatches24h,
-      forfeitOffenderDiscordId: offenderDiscordId,
-      actorDiscordId: params.actor.discordId,
-      note: `Referee forfeit (${params.action}): ${sanitizedReason}`,
-      now,
-    });
+    let eloOutcome: ApplyRankedMatchOutcomeResult;
+    let updated: Match;
+
+    if (this.eloService.supportsAtomicMatchClaim()) {
+      const atomic = await this.eloService.applyMatchOutcomeWithAtomicClaim({
+        input: {
+          guildId: params.guildId,
+          matchId: match.id,
+          matchCode: match.matchCode,
+          playerADiscordId: match.playerADiscordId,
+          playerBDiscordId: match.playerBDiscordId,
+          pointsA,
+          pointsB,
+          priorMatches24h: match.priorMatches24h,
+          forfeitOffenderDiscordId: offenderDiscordId,
+          actorDiscordId: params.actor.discordId,
+          note: `Referee forfeit (${params.action}): ${sanitizedReason}`,
+          now,
+        },
+        expectedStatuses: [...resolvableStatuses],
+        nextStatus: 'FORFEITED',
+        matchUpdate: {
+          pointsA,
+          pointsB,
+          winnerDiscordId,
+          resultSource: 'REFEREE_RESOLVED',
+          confirmTimerPaused: false,
+          completedAt: now,
+        },
+      });
+      if (!atomic.claimed) {
+        throw new ConflictError(
+          'this match was already resolved or changed state',
+          'MATCH_ALREADY_RESOLVED',
+        );
+      }
+      eloOutcome = atomic.eloOutcome;
+      updated = atomic.match;
+    } else {
+      eloOutcome = await this.eloService.applyRankedMatchOutcome({
+        guildId: params.guildId,
+        matchId: match.id,
+        matchCode: match.matchCode,
+        playerADiscordId: match.playerADiscordId,
+        playerBDiscordId: match.playerBDiscordId,
+        pointsA,
+        pointsB,
+        priorMatches24h: match.priorMatches24h,
+        forfeitOffenderDiscordId: offenderDiscordId,
+        actorDiscordId: params.actor.discordId,
+        note: `Referee forfeit (${params.action}): ${sanitizedReason}`,
+        now,
+      });
+
+      updated = await this.store.updateMatchResolved({
+        matchId: match.id,
+        expectedStatuses: [...resolvableStatuses],
+        status: 'FORFEITED',
+        pointsA,
+        pointsB,
+        winnerDiscordId,
+        playerAEloAfter: eloOutcome.eloAfterA,
+        playerBEloAfter: eloOutcome.eloAfterB,
+        playerAEloDelta: eloOutcome.deltaA,
+        playerBEloDelta: eloOutcome.deltaB,
+        now,
+      });
+    }
 
     const banMinutes =
       params.queueBanHours && params.queueBanHours > 0
@@ -316,19 +526,6 @@ export class ModerationService {
       reason: `Match ${match.matchCode} forfeit: ${sanitizedReason}`,
       matchId: match.id,
       expiresAt: new Date(now.getTime() + banMinutes * 60_000),
-    });
-
-    const updated = await this.store.updateMatchResolved({
-      matchId: match.id,
-      status: 'FORFEITED',
-      pointsA,
-      pointsB,
-      winnerDiscordId,
-      playerAEloAfter: eloOutcome.eloAfterA,
-      playerBEloAfter: eloOutcome.eloAfterB,
-      playerAEloDelta: eloOutcome.deltaA,
-      playerBEloDelta: eloOutcome.deltaB,
-      now,
     });
 
     const ticketsClosed = await this.store.resolveOpenTicketsForMatch(

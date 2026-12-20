@@ -455,6 +455,29 @@ export class IntegrityService {
               oneSidedBoostFlag,
             );
           }
+        } else {
+          // Dedicated feeder/alt-account detector: 5+ consecutive wins vs ONLY this opponent (<5 matches vs anyone else)
+          oneSidedBoostFlag = await this.store.createFlag({
+            guildId,
+            matchId: match.id,
+            flagType: 'ONE_SIDED_BOOST_SUSPECT',
+            severity: 'HIGH',
+            primaryDiscordId: winnerId,
+            secondaryDiscordId: loserId,
+            summary: `isolated win-trading suspect: <@${winnerId}> beat <@${loserId}> **5+ times in a row** with only **${vsOthers.length}** match(es) against any other opponent`,
+            metadata: {
+              winnerId,
+              loserId,
+              consecutiveWinsVsLoser: recentPairMatches.length,
+              totalMatchesVsOthers: vsOthers.length,
+              isolatedPairBoost: true,
+            },
+          });
+          await this.dispatchStaffAlert(
+            guildId,
+            policy.staffAlertsChannelId,
+            oneSidedBoostFlag,
+          );
         }
       }
     }

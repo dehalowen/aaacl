@@ -120,6 +120,7 @@ export function createPhase6Commands(
                 name: 'Roles',
                 value: [
                   `verified: ${role(c.verifiedRoleId)}`,
+                  `locked: ${role(c.lockedRoleId)}`,
                   `mod / ref: ${modRoles}`,
                   `quarantine: ${role(c.quarantineRoleId)}`,
                 ].join('\n'),
@@ -196,9 +197,10 @@ export function createPhase6Commands(
       },
       {
         name: 'roles',
-        description: 'pick verified, mod, or quarantine roles',
+        description: 'pick verified, locked, mod, or quarantine roles',
         options: [
           { name: 'verified', description: 'verified player role', type: 'role', required: false },
+          { name: 'locked', description: 'unverified/locked role removed on verify', type: 'role', required: false },
           { name: 'mod', description: 'moderator or referee role to add', type: 'role', required: false },
           { name: 'quarantine', description: 'quarantine anti-raid role', type: 'role', required: false },
         ],
@@ -211,12 +213,38 @@ export function createPhase6Commands(
             section: 'roles',
             updates: {
               verifiedRoleId: pick('verified'),
+              lockedRoleId: pick('locked'),
               modRoleId: pick('mod'),
               quarantineRoleId: pick('quarantine'),
             },
           });
           await ctx.reply({
             content: `updated roles:\n${res.changes.map((line) => `• ${line}`).join('\n')}`,
+            ephemeral: true,
+          });
+        },
+      },
+      {
+        name: 'mod-remove',
+        description: 'remove a moderator/referee role from staff permissions',
+        options: [
+          { name: 'role', description: 'moderator role to remove', type: 'role', required: true },
+          { name: 'reason', description: 'optional audit reason', type: 'string', required: false, rest: true },
+        ],
+        async execute(ctx) {
+          const roleId = String(ctx.args.role ?? '');
+          const reason =
+            typeof ctx.args.reason === 'string' ? ctx.args.reason : undefined;
+          const res = await adminService.removeModeratorRole({
+            guildId: ctx.guildId,
+            actor: { discordId: ctx.actorDiscordId, roleIds: ctx.actorRoleIds },
+            roleId,
+            reason,
+          });
+          await ctx.reply({
+            content: res.removed
+              ? `removed <@&${roleId.replace(/^<@&(\d+)>$/, '$1')}> from moderator roles (${res.remainingRoleIds.length} remaining)`
+              : `that role was not in moderatorRoleIds`,
             ephemeral: true,
           });
         },
@@ -784,7 +812,8 @@ export function createPhase6Commands(
           {
             name: 'penalties & anti-farming',
             value: [
-              `• leaving mid-match or not confirming within ${c.confirmTimeoutMinutes}m = 0-3 loss, at least -${c.leaverPenaltyTotalElo} elo (extra is burned), and a ${banHours} queue ban`,
+              `• leaving mid-match = 0-3 loss, at least -${c.leaverPenaltyTotalElo} elo (extra is burned), and a ${banHours} queue ban`,
+              `• unconfirmed scores after ${c.confirmTimeoutMinutes}m are auto-escalated to staff dispute review (no blind auto-forfeit)`,
               '• vs the same opponent in 24h: first 2 games = 100%, 3rd = 50%, 4th = 25%, 5th+ blocked',
               `• farming the same person every day triggers an automatic ${c.pairLockDurationDays}d pair lock in populated ranks (small top-rank pools under ${c.smallPoolActiveThreshold} active players arent locked out)`,
             ].join('\n'),

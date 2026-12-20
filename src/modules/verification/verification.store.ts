@@ -1,4 +1,5 @@
 import type {
+  BannedRobloxAccount,
   IntegrityFlagType,
   IntegritySeverity,
   OAuthVerificationState,
@@ -37,9 +38,19 @@ export interface BindVerifiedPlayerInput {
   robloxUserId: string;
   robloxUsername: string;
   robloxDisplayName: string;
+  robloxAvatarUrl?: string | null;
   robloxAccountCreatedAt: Date;
   markUnderageBlocked: boolean;
   now: Date;
+}
+
+export interface GameChallengeRecord {
+  id?: string;
+  guildId: string;
+  discordId: string;
+  code: string;
+  lastRegeneratedAt: Date;
+  expiresAt: Date;
 }
 
 export interface RecordSecurityFlagInput {
@@ -88,6 +99,51 @@ export interface VerificationStore {
     | { status: 'NOT_FOUND' }
   >;
   deleteBioSession?(guildId: string, discordId: string): Promise<void>;
+  upsertGameChallenge?(input: GameChallengeRecord): Promise<GameChallengeRecord>;
+  findGameChallenge?(
+    guildId: string,
+    discordId: string,
+  ): Promise<GameChallengeRecord | null>;
+  findGameChallengeByCode?(
+    code: string,
+    guildId?: string,
+  ): Promise<GameChallengeRecord | null>;
+  deleteGameChallengeById?(id: string): Promise<boolean>;
+  consumeGameChallengeByCode?(
+    code: string,
+    now: Date,
+    guildId?: string,
+  ): Promise<
+    | { status: 'CONSUMED'; session: GameChallengeRecord }
+    | { status: 'EXPIRED' }
+    | { status: 'NOT_FOUND' }
+  >;
+  findActiveRobloxBan?(
+    guildId: string,
+    robloxUserId: string,
+    now: Date,
+  ): Promise<BannedRobloxAccount | null>;
+  banRobloxAccount?(input: {
+    guildId: string;
+    robloxUserId: string;
+    reason: string;
+    bannedByDiscordId: string;
+    expiresAt: Date | null;
+  }): Promise<BannedRobloxAccount>;
+  unbanRobloxAccount?(guildId: string, robloxUserId: string): Promise<boolean>;
+  listBannedRobloxAccounts?(
+    guildId: string,
+    now: Date,
+  ): Promise<BannedRobloxAccount[]>;
+  hasActiveQueueBan?(
+    guildId: string,
+    discordId: string,
+    now: Date,
+  ): Promise<boolean>;
+  hasActiveMatch?(guildId: string, discordId: string): Promise<boolean>;
+  pruneExpiredVerificationRecords?(
+    now: Date,
+  ): Promise<{ oauthDeleted: number; bioDeleted: number; gameDeleted: number }>;
   findPlayerProfile(
     guildId: string,
     discordId: string,
@@ -258,6 +314,7 @@ export class PrismaVerificationStore implements VerificationStore {
           robloxUserId: input.robloxUserId,
           robloxUsername: input.robloxUsername,
           robloxDisplayName: input.robloxDisplayName,
+          robloxAvatarUrl: input.robloxAvatarUrl ?? null,
           robloxAccountCreatedAt: input.robloxAccountCreatedAt,
           isVerified: !input.markUnderageBlocked,
           verifiedAt: input.markUnderageBlocked ? null : input.now,
@@ -268,6 +325,9 @@ export class PrismaVerificationStore implements VerificationStore {
           robloxUserId: input.robloxUserId,
           robloxUsername: input.robloxUsername,
           robloxDisplayName: input.robloxDisplayName,
+          ...(input.robloxAvatarUrl !== undefined
+            ? { robloxAvatarUrl: input.robloxAvatarUrl }
+            : {}),
           robloxAccountCreatedAt: input.robloxAccountCreatedAt,
           isVerified: !input.markUnderageBlocked,
           verifiedAt: input.markUnderageBlocked ? null : input.now,
@@ -292,6 +352,7 @@ export class PrismaVerificationStore implements VerificationStore {
         robloxUserId: null,
         robloxUsername: null,
         robloxDisplayName: null,
+        robloxAvatarUrl: null,
         robloxAccountCreatedAt: null,
         isVerified: false,
         verifiedAt: null,
@@ -460,5 +521,259 @@ export class PrismaVerificationStore implements VerificationStore {
         where: { guildId_discordId: { guildId, discordId } },
       })
       .catch(() => undefined);
+  }
+
+  async upsertGameChallenge(
+    input: GameChallengeRecord,
+  ): Promise<GameChallengeRecord> {
+    const row = await this.prisma.gameVerificationChallenge.upsert({
+      where: {
+        guildId_discordId: {
+          guildId: input.guildId,
+          discordId: input.discordId,
+        },
+      },
+      create: {
+        guildId: input.guildId,
+        discordId: input.discordId,
+        code: input.code.trim().toUpperCase(),
+        lastRegeneratedAt: input.lastRegeneratedAt,
+        expiresAt: input.expiresAt,
+      },
+      update: {
+        code: input.code.trim().toUpperCase(),
+        lastRegeneratedAt: input.lastRegeneratedAt,
+        expiresAt: input.expiresAt,
+      },
+    });
+    return {
+      id: row.id,
+      guildId: row.guildId,
+      discordId: row.discordId,
+      code: row.code,
+      lastRegeneratedAt: row.lastRegeneratedAt,
+      expiresAt: row.expiresAt,
+    };
+  }
+
+  async findGameChallenge(
+    guildId: string,
+    discordId: string,
+  ): Promise<GameChallengeRecord | null> {
+    const row = await this.prisma.gameVerificationChallenge.findUnique({
+      where: { guildId_discordId: { guildId, discordId } },
+    });
+    if (!row) return null;
+    return {
+      id: row.id,
+      guildId: row.guildId,
+      discordId: row.discordId,
+      code: row.code,
+      lastRegeneratedAt: row.lastRegeneratedAt,
+      expiresAt: row.expiresAt,
+    };
+  }
+
+  async findGameChallengeByCode(
+    code: string,
+    guildId?: string,
+  ): Promise<GameChallengeRecord | null> {
+    const normalized = code.trim().toUpperCase();
+    const row = await this.prisma.gameVerificationChallenge.findFirst({
+      where: {
+        code: normalized,
+        ...(guildId ? { guildId } : {}),
+      },
+    });
+    if (!row) return null;
+    return {
+      id: row.id,
+      guildId: row.guildId,
+      discordId: row.discordId,
+      code: row.code,
+      lastRegeneratedAt: row.lastRegeneratedAt,
+      expiresAt: row.expiresAt,
+    };
+  }
+
+  async deleteGameChallengeById(id: string): Promise<boolean> {
+    const res = await this.prisma.gameVerificationChallenge.deleteMany({
+      where: { id },
+    });
+    return res.count === 1;
+  }
+
+  async consumeGameChallengeByCode(
+    code: string,
+    now: Date,
+    guildId?: string,
+  ): Promise<
+    | { status: 'CONSUMED'; session: GameChallengeRecord }
+    | { status: 'EXPIRED' }
+    | { status: 'NOT_FOUND' }
+  > {
+    const normalized = code.trim().toUpperCase();
+    return this.prisma.$transaction(async (tx) => {
+      const found = await tx.gameVerificationChallenge.findFirst({
+        where: {
+          code: normalized,
+          ...(guildId ? { guildId } : {}),
+        },
+      });
+      if (!found) {
+        return { status: 'NOT_FOUND' as const };
+      }
+
+      const deleted = await tx.gameVerificationChallenge.deleteMany({
+        where: { id: found.id, code: normalized },
+      });
+      if (deleted.count !== 1) {
+        return { status: 'NOT_FOUND' as const };
+      }
+
+      if (found.expiresAt <= now) {
+        return { status: 'EXPIRED' as const };
+      }
+
+      return {
+        status: 'CONSUMED' as const,
+        session: {
+          id: found.id,
+          guildId: found.guildId,
+          discordId: found.discordId,
+          code: found.code,
+          lastRegeneratedAt: found.lastRegeneratedAt,
+          expiresAt: found.expiresAt,
+        },
+      };
+    });
+  }
+
+  async findActiveRobloxBan(
+    guildId: string,
+    robloxUserId: string,
+    now: Date,
+  ): Promise<BannedRobloxAccount | null> {
+    return this.prisma.bannedRobloxAccount.findFirst({
+      where: {
+        guildId,
+        robloxUserId,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+    });
+  }
+
+  async banRobloxAccount(input: {
+    guildId: string;
+    robloxUserId: string;
+    reason: string;
+    bannedByDiscordId: string;
+    expiresAt: Date | null;
+  }): Promise<BannedRobloxAccount> {
+    return this.prisma.bannedRobloxAccount.upsert({
+      where: {
+        guildId_robloxUserId: {
+          guildId: input.guildId,
+          robloxUserId: input.robloxUserId,
+        },
+      },
+      create: {
+        guildId: input.guildId,
+        robloxUserId: input.robloxUserId,
+        reason: input.reason,
+        bannedByDiscordId: input.bannedByDiscordId,
+        expiresAt: input.expiresAt,
+      },
+      update: {
+        reason: input.reason,
+        bannedByDiscordId: input.bannedByDiscordId,
+        expiresAt: input.expiresAt,
+      },
+    });
+  }
+
+  async unbanRobloxAccount(
+    guildId: string,
+    robloxUserId: string,
+  ): Promise<boolean> {
+    const res = await this.prisma.bannedRobloxAccount.deleteMany({
+      where: { guildId, robloxUserId },
+    });
+    return res.count > 0;
+  }
+
+  async listBannedRobloxAccounts(
+    guildId: string,
+    now: Date,
+  ): Promise<BannedRobloxAccount[]> {
+    return this.prisma.bannedRobloxAccount.findMany({
+      where: {
+        guildId,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+  }
+
+  async hasActiveQueueBan(
+    guildId: string,
+    discordId: string,
+    now: Date,
+  ): Promise<boolean> {
+    const found = await this.prisma.queueBan.findFirst({
+      where: {
+        guildId,
+        targetDiscordId: discordId,
+        revokedAt: null,
+        expiresAt: { gt: now },
+      },
+      select: { id: true },
+    });
+    return found !== null;
+  }
+
+  async hasActiveMatch(guildId: string, discordId: string): Promise<boolean> {
+    const found = await this.prisma.match.findFirst({
+      where: {
+        guildId,
+        status: {
+          in: ['OPEN', 'IN_PROGRESS', 'PENDING_CONFIRMATION', 'DISPUTED'],
+        },
+        OR: [
+          { playerADiscordId: discordId },
+          { playerBDiscordId: discordId },
+        ],
+      },
+      select: { id: true },
+    });
+    return found !== null;
+  }
+
+  async pruneExpiredVerificationRecords(
+    now: Date,
+  ): Promise<{ oauthDeleted: number; bioDeleted: number; gameDeleted: number }> {
+    const oauthCutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const [oauthRes, bioRes, gameRes] = await Promise.all([
+      this.prisma.oAuthVerificationState.deleteMany({
+        where: {
+          OR: [
+            { expiresAt: { lt: now } },
+            { status: { in: ['CONSUMED', 'EXPIRED'] }, createdAt: { lt: oauthCutoff } },
+          ],
+        },
+      }),
+      this.prisma.bioVerificationSession.deleteMany({
+        where: { expiresAt: { lt: now } },
+      }),
+      this.prisma.gameVerificationChallenge.deleteMany({
+        where: { expiresAt: { lt: now } },
+      }),
+    ]);
+    return {
+      oauthDeleted: oauthRes.count,
+      bioDeleted: bioRes.count,
+      gameDeleted: gameRes.count,
+    };
   }
 }

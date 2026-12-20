@@ -87,6 +87,7 @@ class InMemoryEloStore implements EloStore {
       robloxUserId: overrides.robloxUserId ?? `${100000 + this.seq}`,
       robloxUsername: overrides.robloxUsername ?? `Player_${discordId}`,
       robloxDisplayName: overrides.robloxDisplayName ?? `Player_${discordId}`,
+      robloxAvatarUrl: overrides.robloxAvatarUrl ?? null,
       robloxAccountCreatedAt: new Date('2023-01-01T00:00:00Z'),
       isVerified: overrides.isVerified ?? true,
       verifiedAt: now,

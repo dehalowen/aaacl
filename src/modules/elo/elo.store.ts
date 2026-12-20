@@ -1,15 +1,20 @@
 import type {
   EloLedger,
   EloLedgerReason,
+  Match,
+  MatchResultSource,
+  MatchStatus,
   PlayerProfile,
   PrismaClient,
 } from '@prisma/client';
+import { canonicalPair } from '../matches/match-utils.js';
 import {
   DEFAULT_AACL_RANKS,
   type DefaultRankSeed,
 } from '../guild/guild-config.service.js';
 import {
   getDefaultRankDefinitions,
+  resolveRankForElo,
   type RankTierDefinition,
 } from './rank-sync.service.js';
 
@@ -74,6 +79,92 @@ export interface EloStore {
     peakRankCode: string;
     ledger: LedgerEntryWrite;
   }): Promise<{ profile: PlayerProfile; ledger: EloLedger }>;
+  applyAtomicDeltaAdjustmentTx?(params: {
+    guildId: string;
+    discordId: string;
+    delta: number;
+    minEloFloor: number;
+    ranks: readonly RankTierDefinition[];
+    seasonNumber: number;
+    idempotencyKey: string;
+    reason: EloLedgerReason;
+    actorDiscordId: string;
+    note: string;
+    isPenaltyBurn?: boolean;
+  }): Promise<{ profile: PlayerProfile; ledger: EloLedger; eloBefore: number; eloAfter: number }>;
+  finalizeMatchAndEloAtomicTx?(params: {
+    guildId: string;
+    matchId: string;
+    expectedStatuses: readonly MatchStatus[];
+    nextStatus: 'COMPLETED' | 'FORFEITED';
+    matchUpdate: {
+      confirmedByDiscordId?: string | null;
+      submittedByDiscordId?: string | null;
+      pointsA: number;
+      pointsB: number;
+      winnerDiscordId: string | null;
+      resultSource: MatchResultSource;
+      confirmTimerPaused?: boolean;
+      completedAt: Date;
+    };
+    playerADiscordId: string;
+    playerBDiscordId: string;
+    compute: (
+      profileA: PlayerProfile,
+      profileB: PlayerProfile,
+    ) => {
+      playerAMutation: PlayerEloUpdateMutation;
+      playerBMutation: PlayerEloUpdateMutation;
+      ledgerA: LedgerEntryWrite;
+      ledgerB: LedgerEntryWrite;
+      deltaA: number;
+      deltaB: number;
+      eloAfterA: number;
+      eloAfterB: number;
+      burnedPenaltyA: number;
+      burnedPenaltyB: number;
+      outcome: 'A_WIN' | 'B_WIN' | 'DRAW';
+    };
+  }): Promise<
+    | { claimed: false }
+    | {
+        claimed: true;
+        alreadyApplied: boolean;
+        match: Match;
+        profileA: PlayerProfile;
+        profileB: PlayerProfile;
+        eloBeforeA: number;
+        eloBeforeB: number;
+        eloAfterA: number;
+        eloAfterB: number;
+        deltaA: number;
+        deltaB: number;
+        burnedPenaltyA: number;
+        burnedPenaltyB: number;
+        outcome: 'A_WIN' | 'B_WIN' | 'DRAW';
+        ledgerA?: EloLedger;
+        ledgerB?: EloLedger;
+      }
+  >;
+  reverseCompletedMatchTx?(params: {
+    guildId: string;
+    matchId: string;
+    matchCode: string;
+    actorDiscordId: string;
+    reason: string;
+    ranks: readonly RankTierDefinition[];
+    now: Date;
+  }): Promise<
+    | { reversed: false; error: string }
+    | {
+        reversed: true;
+        match: Match;
+        deltaA: number;
+        deltaB: number;
+        eloAfterA: number;
+        eloAfterB: number;
+      }
+  >;
   sumLedgerDeltaSince(
     guildId: string,
     discordId: string,
@@ -363,6 +454,546 @@ export class PrismaEloStore implements EloStore {
 
       const ledger = await tx.eloLedger.create({ data: params.ledger });
       return { profile, ledger };
+    });
+  }
+
+  async applyAtomicDeltaAdjustmentTx(params: {
+    guildId: string;
+    discordId: string;
+    delta: number;
+    minEloFloor: number;
+    ranks: readonly RankTierDefinition[];
+    seasonNumber: number;
+    idempotencyKey: string;
+    reason: EloLedgerReason;
+    actorDiscordId: string;
+    note: string;
+    isPenaltyBurn?: boolean;
+  }): Promise<{
+    profile: PlayerProfile;
+    ledger: EloLedger;
+    eloBefore: number;
+    eloAfter: number;
+  }> {
+    return this.prisma.$transaction(async (tx) => {
+      // Ensure row exists, then lock it with SELECT ... FOR UPDATE to prevent lost updates
+      await tx.playerProfile.upsert({
+        where: {
+          guildId_discordId: {
+            guildId: params.guildId,
+            discordId: params.discordId,
+          },
+        },
+        create: { guildId: params.guildId, discordId: params.discordId },
+        update: {},
+      });
+
+      const lockedRows = await tx.$queryRaw<
+        Array<{ elo: number; peakElo: number }>
+      >`SELECT "elo", "peakElo" FROM "PlayerProfile" WHERE "guildId" = ${params.guildId} AND "discordId" = ${params.discordId} FOR UPDATE`;
+
+      const eloBefore = lockedRows[0]?.elo ?? 1000;
+      const prevPeakElo = lockedRows[0]?.peakElo ?? eloBefore;
+      const eloAfter = Math.max(params.minEloFloor, eloBefore + params.delta);
+      const actualDelta = eloAfter - eloBefore;
+      const rankBefore = resolveRankForElo(eloBefore, params.ranks);
+      const rankAfter = resolveRankForElo(eloAfter, params.ranks);
+      const peakElo = Math.max(prevPeakElo, eloAfter);
+      const peakRank = resolveRankForElo(peakElo, params.ranks);
+
+      const profile = await tx.playerProfile.update({
+        where: {
+          guildId_discordId: {
+            guildId: params.guildId,
+            discordId: params.discordId,
+          },
+        },
+        data: {
+          elo: eloAfter,
+          peakElo,
+          currentRankCode: rankAfter.code,
+          peakRankCode: peakRank.code,
+        },
+      });
+
+      const ledger = await tx.eloLedger.create({
+        data: {
+          idempotencyKey: params.idempotencyKey,
+          guildId: params.guildId,
+          seasonNumber: params.seasonNumber,
+          discordId: params.discordId,
+          matchId: null,
+          reason: params.reason,
+          eloBefore,
+          delta: actualDelta,
+          eloAfter,
+          burnedPenaltyDelta:
+            params.isPenaltyBurn && actualDelta < 0 ? Math.abs(actualDelta) : 0,
+          rankBefore: rankBefore.code,
+          rankAfter: rankAfter.code,
+          actorDiscordId: params.actorDiscordId,
+          note: params.note,
+        },
+      });
+
+      return { profile, ledger, eloBefore, eloAfter };
+    });
+  }
+
+  async finalizeMatchAndEloAtomicTx(params: {
+    guildId: string;
+    matchId: string;
+    expectedStatuses: readonly MatchStatus[];
+    nextStatus: 'COMPLETED' | 'FORFEITED';
+    matchUpdate: {
+      confirmedByDiscordId?: string | null;
+      submittedByDiscordId?: string | null;
+      pointsA: number;
+      pointsB: number;
+      winnerDiscordId: string | null;
+      resultSource: MatchResultSource;
+      confirmTimerPaused?: boolean;
+      completedAt: Date;
+    };
+    playerADiscordId: string;
+    playerBDiscordId: string;
+    compute: (
+      profileA: PlayerProfile,
+      profileB: PlayerProfile,
+    ) => {
+      playerAMutation: PlayerEloUpdateMutation;
+      playerBMutation: PlayerEloUpdateMutation;
+      ledgerA: LedgerEntryWrite;
+      ledgerB: LedgerEntryWrite;
+      deltaA: number;
+      deltaB: number;
+      eloAfterA: number;
+      eloAfterB: number;
+      burnedPenaltyA: number;
+      burnedPenaltyB: number;
+      outcome: 'A_WIN' | 'B_WIN' | 'DRAW';
+    };
+  }): Promise<
+    | { claimed: false }
+    | {
+        claimed: true;
+        alreadyApplied: boolean;
+        match: Match;
+        profileA: PlayerProfile;
+        profileB: PlayerProfile;
+        eloBeforeA: number;
+        eloBeforeB: number;
+        eloAfterA: number;
+        eloAfterB: number;
+        deltaA: number;
+        deltaB: number;
+        burnedPenaltyA: number;
+        burnedPenaltyB: number;
+        outcome: 'A_WIN' | 'B_WIN' | 'DRAW';
+        ledgerA?: EloLedger;
+        ledgerB?: EloLedger;
+      }
+  > {
+    return this.prisma.$transaction(async (tx) => {
+      // 1. Atomic conditional claim on Match status
+      const claimedMatch = await tx.match.updateMany({
+        where: {
+          id: params.matchId,
+          status: { in: [...params.expectedStatuses] },
+        },
+        data: {
+          status: params.nextStatus,
+          ...(params.matchUpdate.confirmedByDiscordId !== undefined
+            ? { confirmedByDiscordId: params.matchUpdate.confirmedByDiscordId }
+            : {}),
+          ...(params.matchUpdate.submittedByDiscordId !== undefined
+            ? { submittedByDiscordId: params.matchUpdate.submittedByDiscordId }
+            : {}),
+          pointsA: params.matchUpdate.pointsA,
+          pointsB: params.matchUpdate.pointsB,
+          winnerDiscordId: params.matchUpdate.winnerDiscordId,
+          resultSource: params.matchUpdate.resultSource,
+          confirmTimerPaused: params.matchUpdate.confirmTimerPaused ?? false,
+          completedAt: params.matchUpdate.completedAt,
+        },
+      });
+
+      if (claimedMatch.count !== 1) {
+        return { claimed: false as const };
+      }
+
+      // 2. Ensure both profiles exist, then lock rows in canonical order (prevents deadlocks & lost updates)
+      const [firstId, secondId] = canonicalPair(
+        params.playerADiscordId,
+        params.playerBDiscordId,
+      );
+      await tx.playerProfile.upsert({
+        where: { guildId_discordId: { guildId: params.guildId, discordId: firstId } },
+        create: { guildId: params.guildId, discordId: firstId },
+        update: {},
+      });
+      if (secondId !== firstId) {
+        await tx.playerProfile.upsert({
+          where: { guildId_discordId: { guildId: params.guildId, discordId: secondId } },
+          create: { guildId: params.guildId, discordId: secondId },
+          update: {},
+        });
+      }
+
+      await tx.$queryRaw`SELECT "id" FROM "PlayerProfile" WHERE "guildId" = ${params.guildId} AND "discordId" IN (${firstId}, ${secondId}) ORDER BY "discordId" ASC FOR UPDATE`;
+
+      const [lockedA, lockedB] = await Promise.all([
+        tx.playerProfile.findUniqueOrThrow({
+          where: {
+            guildId_discordId: {
+              guildId: params.guildId,
+              discordId: params.playerADiscordId,
+            },
+          },
+        }),
+        tx.playerProfile.findUniqueOrThrow({
+          where: {
+            guildId_discordId: {
+              guildId: params.guildId,
+              discordId: params.playerBDiscordId,
+            },
+          },
+        }),
+      ]);
+
+      const computed = params.compute(lockedA, lockedB);
+
+      const existingA = await tx.eloLedger.findUnique({
+        where: { idempotencyKey: computed.ledgerA.idempotencyKey },
+      });
+      const existingB = await tx.eloLedger.findUnique({
+        where: { idempotencyKey: computed.ledgerB.idempotencyKey },
+      });
+
+      if (existingA || existingB) {
+        const match = await tx.match.findUniqueOrThrow({
+          where: { id: params.matchId },
+        });
+        return {
+          claimed: true as const,
+          alreadyApplied: true,
+          match,
+          profileA: lockedA,
+          profileB: lockedB,
+          eloBeforeA: existingA?.eloBefore ?? lockedA.elo,
+          eloBeforeB: existingB?.eloBefore ?? lockedB.elo,
+          eloAfterA: existingA?.eloAfter ?? lockedA.elo,
+          eloAfterB: existingB?.eloAfter ?? lockedB.elo,
+          deltaA: existingA?.delta ?? 0,
+          deltaB: existingB?.delta ?? 0,
+          burnedPenaltyA: existingA?.burnedPenaltyDelta ?? 0,
+          burnedPenaltyB: existingB?.burnedPenaltyDelta ?? 0,
+          outcome: computed.outcome,
+          ledgerA: existingA ?? undefined,
+          ledgerB: existingB ?? undefined,
+        };
+      }
+
+      const [profileA, profileB] = await Promise.all([
+        tx.playerProfile.update({
+          where: {
+            guildId_discordId: {
+              guildId: params.guildId,
+              discordId: params.playerADiscordId,
+            },
+          },
+          data: {
+            elo: computed.playerAMutation.eloAfter,
+            peakElo: computed.playerAMutation.peakElo,
+            currentRankCode: computed.playerAMutation.currentRankCode,
+            peakRankCode: computed.playerAMutation.peakRankCode,
+            rankedMatchesPlayed: computed.playerAMutation.rankedMatchesPlayed,
+            wins: computed.playerAMutation.wins,
+            losses: computed.playerAMutation.losses,
+            draws: computed.playerAMutation.draws,
+            currentWinStreak: computed.playerAMutation.currentWinStreak,
+            bestWinStreak: computed.playerAMutation.bestWinStreak,
+            streakStartedAt: computed.playerAMutation.streakStartedAt,
+            lastStreakBrokenByDiscordId:
+              computed.playerAMutation.lastStreakBrokenByDiscordId,
+            lastMatchAt: computed.playerAMutation.lastMatchAt,
+          },
+        }),
+        tx.playerProfile.update({
+          where: {
+            guildId_discordId: {
+              guildId: params.guildId,
+              discordId: params.playerBDiscordId,
+            },
+          },
+          data: {
+            elo: computed.playerBMutation.eloAfter,
+            peakElo: computed.playerBMutation.peakElo,
+            currentRankCode: computed.playerBMutation.currentRankCode,
+            peakRankCode: computed.playerBMutation.peakRankCode,
+            rankedMatchesPlayed: computed.playerBMutation.rankedMatchesPlayed,
+            wins: computed.playerBMutation.wins,
+            losses: computed.playerBMutation.losses,
+            draws: computed.playerBMutation.draws,
+            currentWinStreak: computed.playerBMutation.currentWinStreak,
+            bestWinStreak: computed.playerBMutation.bestWinStreak,
+            streakStartedAt: computed.playerBMutation.streakStartedAt,
+            lastStreakBrokenByDiscordId:
+              computed.playerBMutation.lastStreakBrokenByDiscordId,
+            lastMatchAt: computed.playerBMutation.lastMatchAt,
+          },
+        }),
+      ]);
+
+      const [ledgerA, ledgerB, match] = await Promise.all([
+        tx.eloLedger.create({ data: computed.ledgerA }),
+        tx.eloLedger.create({ data: computed.ledgerB }),
+        tx.match.update({
+          where: { id: params.matchId },
+          data: {
+            playerAEloAfter: computed.eloAfterA,
+            playerBEloAfter: computed.eloAfterB,
+            playerAEloDelta: computed.deltaA,
+            playerBEloDelta: computed.deltaB,
+          },
+        }),
+      ]);
+
+      return {
+        claimed: true as const,
+        alreadyApplied: false,
+        match,
+        profileA,
+        profileB,
+        eloBeforeA: lockedA.elo,
+        eloBeforeB: lockedB.elo,
+        eloAfterA: computed.eloAfterA,
+        eloAfterB: computed.eloAfterB,
+        deltaA: computed.deltaA,
+        deltaB: computed.deltaB,
+        burnedPenaltyA: computed.burnedPenaltyA,
+        burnedPenaltyB: computed.burnedPenaltyB,
+        outcome: computed.outcome,
+        ledgerA,
+        ledgerB,
+      };
+    });
+  }
+
+  async reverseCompletedMatchTx(params: {
+    guildId: string;
+    matchId: string;
+    matchCode: string;
+    actorDiscordId: string;
+    reason: string;
+    ranks: readonly RankTierDefinition[];
+    now: Date;
+  }): Promise<
+    | { reversed: false; error: string }
+    | {
+        reversed: true;
+        match: Match;
+        deltaA: number;
+        deltaB: number;
+        eloAfterA: number;
+        eloAfterB: number;
+      }
+  > {
+    return this.prisma.$transaction(async (tx) => {
+      const match = await tx.match.findUnique({ where: { id: params.matchId } });
+      if (!match || !match.playerBDiscordId) {
+        return { reversed: false as const, error: 'Match not found.' };
+      }
+      if (match.status !== 'COMPLETED' && match.status !== 'FORFEITED') {
+        return {
+          reversed: false as const,
+          error: `Only COMPLETED or FORFEITED matches can be reversed (status: ${match.status}).`,
+        };
+      }
+
+      const claimed = await tx.match.updateMany({
+        where: {
+          id: params.matchId,
+          status: { in: ['COMPLETED', 'FORFEITED'] },
+        },
+        data: {
+          status: 'CANCELLED',
+          resultSource: null,
+          confirmTimerPaused: false,
+        },
+      });
+      if (claimed.count !== 1) {
+        return { reversed: false as const, error: 'Match was already reversed.' };
+      }
+
+      const [firstId, secondId] = canonicalPair(
+        match.playerADiscordId,
+        match.playerBDiscordId,
+      );
+      await tx.$queryRaw`SELECT "id" FROM "PlayerProfile" WHERE "guildId" = ${params.guildId} AND "discordId" IN (${firstId}, ${secondId}) ORDER BY "discordId" ASC FOR UPDATE`;
+
+      const origLedgers = await tx.eloLedger.findMany({
+        where: { matchId: match.id, reason: { in: ['MATCH_RESULT', 'LEAVER_PENALTY_BURN'] } },
+      });
+      const origA = origLedgers.find((l) => l.discordId === match.playerADiscordId);
+      const origB = origLedgers.find((l) => l.discordId === match.playerBDiscordId);
+
+      const reverseDeltaA = origA ? -origA.delta : -(match.playerAEloDelta ?? 0);
+      const reverseDeltaB = origB ? -origB.delta : -(match.playerBEloDelta ?? 0);
+
+      const [profA, profB] = await Promise.all([
+        tx.playerProfile.findUniqueOrThrow({
+          where: {
+            guildId_discordId: {
+              guildId: params.guildId,
+              discordId: match.playerADiscordId,
+            },
+          },
+        }),
+        tx.playerProfile.findUniqueOrThrow({
+          where: {
+            guildId_discordId: {
+              guildId: params.guildId,
+              discordId: match.playerBDiscordId,
+            },
+          },
+        }),
+      ]);
+
+      const aWon = match.winnerDiscordId === match.playerADiscordId;
+      const bWon = match.winnerDiscordId === match.playerBDiscordId;
+      const isDraw = match.winnerDiscordId === null;
+
+      const eloAfterA = Math.max(0, profA.elo + reverseDeltaA);
+      const eloAfterB = Math.max(0, profB.elo + reverseDeltaB);
+      const rankBeforeA = resolveRankForElo(profA.elo, params.ranks);
+      const rankAfterA = resolveRankForElo(eloAfterA, params.ranks);
+      const rankBeforeB = resolveRankForElo(profB.elo, params.ranks);
+      const rankAfterB = resolveRankForElo(eloAfterB, params.ranks);
+
+      await Promise.all([
+        tx.playerProfile.update({
+          where: {
+            guildId_discordId: {
+              guildId: params.guildId,
+              discordId: match.playerADiscordId,
+            },
+          },
+          data: {
+            elo: eloAfterA,
+            currentRankCode: rankAfterA.code,
+            rankedMatchesPlayed: Math.max(0, profA.rankedMatchesPlayed - 1),
+            wins: Math.max(0, profA.wins - (aWon ? 1 : 0)),
+            losses: Math.max(0, profA.losses - (bWon ? 1 : 0)),
+            draws: Math.max(0, profA.draws - (isDraw ? 1 : 0)),
+            currentWinStreak: aWon
+              ? Math.max(0, profA.currentWinStreak - 1)
+              : profA.currentWinStreak,
+          },
+        }),
+        tx.playerProfile.update({
+          where: {
+            guildId_discordId: {
+              guildId: params.guildId,
+              discordId: match.playerBDiscordId,
+            },
+          },
+          data: {
+            elo: eloAfterB,
+            currentRankCode: rankAfterB.code,
+            rankedMatchesPlayed: Math.max(0, profB.rankedMatchesPlayed - 1),
+            wins: Math.max(0, profB.wins - (bWon ? 1 : 0)),
+            losses: Math.max(0, profB.losses - (aWon ? 1 : 0)),
+            draws: Math.max(0, profB.draws - (isDraw ? 1 : 0)),
+            currentWinStreak: bWon
+              ? Math.max(0, profB.currentWinStreak - 1)
+              : profB.currentWinStreak,
+          },
+        }),
+      ]);
+
+      await Promise.all([
+        tx.eloLedger.create({
+          data: {
+            idempotencyKey: `match-void-reversal:${match.id}:player:${match.playerADiscordId}`,
+            guildId: params.guildId,
+            seasonNumber: match.seasonNumber,
+            discordId: match.playerADiscordId,
+            matchId: match.id,
+            reason: 'MATCH_VOID_REVERSAL',
+            eloBefore: profA.elo,
+            delta: eloAfterA - profA.elo,
+            eloAfter: eloAfterA,
+            burnedPenaltyDelta: 0,
+            rankBefore: rankBeforeA.code,
+            rankAfter: rankAfterA.code,
+            actorDiscordId: params.actorDiscordId,
+            note: `Voided completed match ${params.matchCode}: ${params.reason}`,
+          },
+        }),
+        tx.eloLedger.create({
+          data: {
+            idempotencyKey: `match-void-reversal:${match.id}:player:${match.playerBDiscordId}`,
+            guildId: params.guildId,
+            seasonNumber: match.seasonNumber,
+            discordId: match.playerBDiscordId,
+            matchId: match.id,
+            reason: 'MATCH_VOID_REVERSAL',
+            eloBefore: profB.elo,
+            delta: eloAfterB - profB.elo,
+            eloAfter: eloAfterB,
+            burnedPenaltyDelta: 0,
+            rankBefore: rankBeforeB.code,
+            rankAfter: rankAfterB.code,
+            actorDiscordId: params.actorDiscordId,
+            note: `Voided completed match ${params.matchCode}: ${params.reason}`,
+          },
+        }),
+      ]);
+
+      // Decrement PairMatchHistory bucket if present
+      if (match.completedAt) {
+        const y = match.completedAt.getUTCFullYear();
+        const m = String(match.completedAt.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(match.completedAt.getUTCDate()).padStart(2, '0');
+        const utcDate = `${y}-${m}-${d}`;
+        const hist = await tx.pairMatchHistory.findUnique({
+          where: {
+            guildId_playerLowDiscordId_playerHighDiscordId_utcDate: {
+              guildId: params.guildId,
+              playerLowDiscordId: firstId,
+              playerHighDiscordId: secondId,
+              utcDate,
+            },
+          },
+        });
+        if (hist) {
+          const lowWon = match.winnerDiscordId === firstId;
+          const highWon = match.winnerDiscordId === secondId;
+          await tx.pairMatchHistory.update({
+            where: { id: hist.id },
+            data: {
+              matchCount: Math.max(0, hist.matchCount - 1),
+              lowWins: Math.max(0, hist.lowWins - (lowWon ? 1 : 0)),
+              highWins: Math.max(0, hist.highWins - (highWon ? 1 : 0)),
+              draws: Math.max(0, hist.draws - (isDraw ? 1 : 0)),
+            },
+          });
+        }
+      }
+
+      const updatedMatch = await tx.match.findUniqueOrThrow({
+        where: { id: match.id },
+      });
+
+      return {
+        reversed: true as const,
+        match: updatedMatch,
+        deltaA: eloAfterA - profA.elo,
+        deltaB: eloAfterB - profB.elo,
+        eloAfterA,
+        eloAfterB,
+      };
     });
   }
 

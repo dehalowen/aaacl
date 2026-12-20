@@ -48,8 +48,12 @@ export function validateAndNormalizeVideoUrl(
     throw new ValidationError('that link isnt a valid url, use medal.tv or youtube');
   }
 
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+  if (parsed.protocol !== 'https:') {
     throw new ValidationError('video link needs to start with https://');
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new ValidationError('video link cannot contain embedded credentials');
   }
 
   const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
@@ -78,30 +82,34 @@ export function validateAndNormalizeVideoUrl(
 
   if (host === 'youtu.be') {
     const videoId = parsed.pathname.replace(/^\/+/, '').split('/')[0] ?? '';
-    if (!videoId) {
-      throw new ValidationError('missing youtube video id in that link');
+    if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) {
+      throw new ValidationError('invalid youtube video link — paste the direct clip or video url');
     }
     normalizedUrl = `https://youtube.com/watch?v=${videoId}`;
   } else if (host === 'youtube.com' || host.endsWith('.youtube.com')) {
     let videoId = parsed.searchParams.get('v')?.trim() ?? '';
     if (!videoId) {
-      const pathMatch = /^\/(?:shorts|embed|live)\/([^/?#]+)/i.exec(parsed.pathname);
+      const pathMatch = /^\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{6,20})(?:[/?#]|$)/i.exec(
+        parsed.pathname,
+      );
       if (pathMatch?.[1]) {
         videoId = pathMatch[1];
       }
     }
-    if (videoId) {
-      normalizedUrl = `https://youtube.com/watch?v=${videoId}`;
-    } else {
-      normalizedUrl = `https://youtube.com${parsed.pathname.replace(/\/+$/, '')}`;
+    if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) {
+      throw new ValidationError(
+        'paste a direct youtube video or shorts link (e.g. youtube.com/watch?v=... or youtu.be/...)',
+      );
     }
+    normalizedUrl = `https://youtube.com/watch?v=${videoId}`;
   } else if (host === 'medal.tv' || host.endsWith('.medal.tv')) {
-    const clipMatch = /\/clips\/([^/?#]+)/i.exec(parsed.pathname);
-    if (clipMatch?.[1]) {
-      normalizedUrl = `https://medal.tv/clips/${clipMatch[1]}`;
-    } else {
-      normalizedUrl = `https://medal.tv${parsed.pathname.replace(/\/+$/, '')}`;
+    const clipMatch = /\/clips\/([A-Za-z0-9_-]{4,64})(?:[/?#]|$)/i.exec(parsed.pathname);
+    if (!clipMatch?.[1]) {
+      throw new ValidationError(
+        'paste a direct medal.tv clip link containing /clips/<id>',
+      );
     }
+    normalizedUrl = `https://medal.tv/clips/${clipMatch[1]}`;
   } else {
     const cleanUrl = new URL(parsed.toString());
     cleanUrl.protocol = 'https:';

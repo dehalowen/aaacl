@@ -117,8 +117,40 @@ export function buildBattleLobbyEmbed(
   return embed;
 }
 
+async function resolveBattlePlayerLabels(
+  client: Client,
+  guildId: string,
+  discordIds: readonly string[],
+): Promise<Map<string, string>> {
+  const labels = new Map<string, string>();
+  if (!client.isReady() || discordIds.length === 0) return labels;
+
+  const guild = await client.guilds.fetch(guildId).catch(() => null);
+  await Promise.all(
+    discordIds.map(async (id) => {
+      try {
+        if (guild) {
+          const member = await guild.members.fetch(id).catch(() => null);
+          if (member) {
+            labels.set(id, (member.displayName || member.user.username).slice(0, 60));
+            return;
+          }
+        }
+        const user = await client.users.fetch(id).catch(() => null);
+        if (user) {
+          labels.set(id, (user.globalName || user.username).slice(0, 60));
+        }
+      } catch {
+        // fallback to short ID
+      }
+    }),
+  );
+  return labels;
+}
+
 export function buildBattleLobbyButtons(
   battle: OrganizedBattle,
+  labelMap?: ReadonlyMap<string, string>,
 ): ActionRowBuilder<MessageActionRowComponentBuilder>[] {
   if (battle.status === 'OPEN') {
     return [
@@ -154,10 +186,12 @@ export function buildBattleLobbyButtons(
       const slice = remaining.slice(i, i + 5);
       const row = new ActionRowBuilder<MessageActionRowComponentBuilder>();
       for (const id of slice) {
+        const display = labelMap?.get(id);
+        const btnLabel = display ? `Pick ${display}` : `Pick ${id.slice(-4)}`;
         row.addComponents(
           new ButtonBuilder()
             .setCustomId(`${BATTLE_DRAFT_PICK_PREFIX}${battle.battleCode}:${id}`)
-            .setLabel(`Pick ${id.slice(-4)}`)
+            .setLabel(btnLabel.slice(0, 80))
             .setStyle(ButtonStyle.Primary),
         );
       }
@@ -197,7 +231,6 @@ export function createBattleCommands(deps: {
     aliases: ['battle'],
     description: 'open an organized 2v2, 3v3, or 4v4 battle lobby',
     accessLevel: 'MODERATOR',
-    sensitiveStaffOnly: true,
     options: [
       {
         name: 'mode',
@@ -276,7 +309,78 @@ export function createBattleCommands(deps: {
     },
   };
 
-  return [createCmd];
+  const resolveCmd: HybridCommandDefinition = {
+    name: 'battle-resolve',
+    description: 'force-complete or cancel an organized battle (staff recovery)',
+    accessLevel: 'MODERATOR',
+    sensitiveStaffOnly: true,
+    options: [
+      {
+        name: 'battle_id',
+        description: 'battle code (e.g. BTL-123456)',
+        type: 'string',
+        required: true,
+      },
+      {
+        name: 'action',
+        description: 'resolution action',
+        type: 'string',
+        required: true,
+        choices: [
+          { name: 'Team A Won', value: 'win_a' },
+          { name: 'Team B Won', value: 'win_b' },
+          { name: 'Cancel Battle', value: 'cancel' },
+        ],
+      },
+      {
+        name: 'video_url',
+        description: 'optional clip link (for win_a / win_b)',
+        type: 'string',
+        required: false,
+      },
+    ],
+    async execute(ctx) {
+      const battleCode = String(ctx.args.battle_id ?? '').trim();
+      const action = String(ctx.args.action ?? '').trim().toLowerCase();
+      const videoUrl =
+        typeof ctx.args.video_url === 'string' && ctx.args.video_url.trim().length > 0
+          ? ctx.args.video_url.trim()
+          : undefined;
+      const actor = {
+        discordId: ctx.actorDiscordId,
+        roleIds: ctx.actorRoleIds,
+      };
+
+      if (action === 'cancel') {
+        const cancelled = await deps.battleService.cancelBattle({
+          guildId: ctx.guildId,
+          battleCode,
+          actor,
+        });
+        await ctx.reply({
+          content: `cancelled organized battle \`${cancelled.battleCode}\``,
+          ephemeral: true,
+        });
+        return;
+      }
+
+      const winnerTeam = action === 'win_b' ? 'B' : 'A';
+      const completed = await deps.battleService.completeBattle({
+        guildId: ctx.guildId,
+        battleCode,
+        winnerTeam,
+        actor,
+        videoUrl,
+      });
+
+      await ctx.reply({
+        content: `resolved battle \`${completed.battleCode}\`: **Team ${winnerTeam}** won (battle wins/losses updated, 1v1 elo untouched)`,
+        ephemeral: true,
+      });
+    },
+  };
+
+  return [createCmd, resolveCmd];
 }
 
 async function provisionBattleThread(params: {
@@ -436,9 +540,18 @@ export async function handleBattleButtonInteraction(params: {
           components: [],
         });
       } else {
-        // Rename draft pick buttons with real usernames when available
+        const remainingIds = res.battle.rosterDiscordIds.filter(
+          (pid) =>
+            !res.battle.teamADiscordIds.includes(pid) &&
+            !res.battle.teamBDiscordIds.includes(pid),
+        );
+        const labelMap = await resolveBattlePlayerLabels(
+          client,
+          interaction.guildId,
+          remainingIds,
+        );
         const embed = buildBattleLobbyEmbed(res.battle);
-        const rows = buildBattleLobbyButtons(res.battle);
+        const rows = buildBattleLobbyButtons(res.battle, labelMap);
         await interaction.editReply({
           embeds: [embed],
           components: rows,
@@ -481,9 +594,19 @@ export async function handleBattleButtonInteraction(params: {
           components: [],
         });
       } else {
+        const remainingIds = res.battle.rosterDiscordIds.filter(
+          (pid) =>
+            !res.battle.teamADiscordIds.includes(pid) &&
+            !res.battle.teamBDiscordIds.includes(pid),
+        );
+        const labelMap = await resolveBattlePlayerLabels(
+          client,
+          interaction.guildId,
+          remainingIds,
+        );
         await interaction.editReply({
           embeds: [buildBattleLobbyEmbed(res.battle)],
-          components: buildBattleLobbyButtons(res.battle),
+          components: buildBattleLobbyButtons(res.battle, labelMap),
         });
       }
       return true;
@@ -554,7 +677,19 @@ export async function handleBattleWinModalSubmit(params: {
       videoUrl,
     });
 
-    if (interaction.channel && interaction.channel.isTextBased() && 'send' in interaction.channel) {
+    // Disable buttons on the message that triggered the win modal so it cannot be re-clicked
+    if (interaction.message && 'edit' in interaction.message) {
+      await interaction.message
+        .edit({
+          embeds: [buildBattleLobbyEmbed(completed)],
+          components: [],
+        })
+        .catch(() => undefined);
+    } else if (
+      interaction.channel &&
+      interaction.channel.isTextBased() &&
+      'send' in interaction.channel
+    ) {
       await (interaction.channel as TextChannel).send({
         embeds: [buildBattleLobbyEmbed(completed)],
       });

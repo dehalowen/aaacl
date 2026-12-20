@@ -137,9 +137,13 @@ describe('Phase 6: 100% Command Parity, sensitiveStaffOnly Audit, Zero-Trust RBA
     }
   });
 
-  it('enforces sensitiveStaffOnly: true on EVERY Moderator and Founder command and blocks ? in public channels', async () => {
+  it('enforces sensitiveStaffOnly: true on EVERY sensitive Moderator and Founder command and blocks ? in public channels', async () => {
+    // /battle-create is deliberately usable in public/battle channels to post lobbies
+    const publicLobbyExceptions = new Set(['battle-create']);
     const staffCommands = allCommands.filter(
-      (c) => c.accessLevel === 'MODERATOR' || c.accessLevel === 'FOUNDER',
+      (c) =>
+        (c.accessLevel === 'MODERATOR' || c.accessLevel === 'FOUNDER') &&
+        !publicLobbyExceptions.has(c.name),
     );
     expect(staffCommands.length).toBeGreaterThanOrEqual(15);
 

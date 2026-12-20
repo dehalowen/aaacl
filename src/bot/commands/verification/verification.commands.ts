@@ -3,7 +3,9 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  type Client,
   type MessageActionRowComponentBuilder,
+  type TextChannel,
 } from 'discord.js';
 import type { HybridCommandDefinition } from '../types.js';
 import type {
@@ -200,6 +202,10 @@ export function buildPublicVerifyPromptReply(): {
 
 export function createVerificationCommands(
   verificationService: RobloxVerificationService,
+  options?: {
+    getClient?: () => Client | null;
+    getVerificationChannelId?: (guildId: string) => Promise<string | null>;
+  },
 ): HybridCommandDefinition[] {
   const verifyCommand: HybridCommandDefinition = {
     name: 'verify',
@@ -459,11 +465,172 @@ export function createVerificationCommands(
     },
   };
 
+  const robloxBanCommand: HybridCommandDefinition = {
+    name: 'roblox-ban',
+    description: 'manage league-banned Roblox user IDs (anti alt-account evasion)',
+    accessLevel: 'MODERATOR',
+    sensitiveStaffOnly: true,
+    subcommands: [
+      {
+        name: 'add',
+        description: 'blacklist a Roblox user ID from verifying in this league',
+        options: [
+          {
+            name: 'roblox_id',
+            description: 'numeric Roblox User ID',
+            type: 'string',
+            required: true,
+          },
+          {
+            name: 'reason',
+            description: 'mandatory audit reason',
+            type: 'string',
+            required: true,
+          },
+          {
+            name: 'days',
+            description: 'optional ban duration in days (omit for permanent)',
+            type: 'integer',
+            required: false,
+          },
+        ],
+        async execute(ctx) {
+          const robloxUserId = String(ctx.args.roblox_id ?? '').trim();
+          const reason = String(ctx.args.reason ?? '');
+          const days =
+            typeof ctx.args.days === 'number' ? Number(ctx.args.days) : null;
+
+          const ban = await verificationService.banRobloxAccount({
+            guildId: ctx.guildId,
+            actor: {
+              discordId: ctx.actorDiscordId,
+              roleIds: ctx.actorRoleIds,
+            },
+            robloxUserId,
+            reason,
+            days,
+          });
+
+          const expText = ban.expiresAt
+            ? `expires <t:${Math.floor(ban.expiresAt.getTime() / 1000)}:R>`
+            : 'permanent';
+          await ctx.reply({
+            content: `🚫 blacklisted Roblox ID \`${ban.robloxUserId}\` (${expText}) | reason: ${ban.reason}`,
+            ephemeral: true,
+          });
+        },
+      },
+      {
+        name: 'remove',
+        description: 'remove a Roblox user ID from the league blacklist',
+        options: [
+          {
+            name: 'roblox_id',
+            description: 'numeric Roblox User ID',
+            type: 'string',
+            required: true,
+          },
+          {
+            name: 'reason',
+            description: 'mandatory audit reason',
+            type: 'string',
+            required: true,
+            rest: true,
+          },
+        ],
+        async execute(ctx) {
+          const robloxUserId = String(ctx.args.roblox_id ?? '').trim();
+          const reason = String(ctx.args.reason ?? '');
+          const removed = await verificationService.unbanRobloxAccount({
+            guildId: ctx.guildId,
+            actor: {
+              discordId: ctx.actorDiscordId,
+              roleIds: ctx.actorRoleIds,
+            },
+            robloxUserId,
+            reason,
+          });
+          await ctx.reply({
+            content: removed
+              ? `✅ removed Roblox ID \`${robloxUserId}\` from blacklist`
+              : `Roblox ID \`${robloxUserId}\` was not on the blacklist`,
+            ephemeral: true,
+          });
+        },
+      },
+      {
+        name: 'list',
+        description: 'list active league-banned Roblox user IDs',
+        async execute(ctx) {
+          const bans = await verificationService.listBannedRobloxAccounts({
+            guildId: ctx.guildId,
+            actor: {
+              discordId: ctx.actorDiscordId,
+              roleIds: ctx.actorRoleIds,
+            },
+          });
+          const lines =
+            bans.length === 0
+              ? ['no blacklisted Roblox accounts right now']
+              : bans.map((b) => {
+                  const exp = b.expiresAt
+                    ? `until <t:${Math.floor(b.expiresAt.getTime() / 1000)}:R>`
+                    : 'permanent';
+                  return `• \`${b.robloxUserId}\` (${exp}) — ${b.reason} *(by <@${b.bannedByDiscordId}>)*`;
+                });
+          const embed = new EmbedBuilder()
+            .setTitle('🚫 Blacklisted Roblox Accounts')
+            .setColor(0xef4444)
+            .setDescription(lines.join('\n').slice(0, 4000))
+            .setTimestamp();
+          await ctx.reply({ embeds: [embed], ephemeral: true });
+        },
+      },
+    ],
+  };
+
+  const verifyPanelCommand: HybridCommandDefinition = {
+    name: 'verify-panel',
+    description: 'post and pin a clean verification panel in #verification',
+    accessLevel: 'FOUNDER',
+    sensitiveStaffOnly: true,
+    async execute(ctx) {
+      const client = options?.getClient?.();
+      if (!client || !client.isReady()) {
+        await ctx.reply({
+          content: 'discord client isnt ready yet',
+          ephemeral: true,
+        });
+        return;
+      }
+      const targetChannelId =
+        (await options?.getVerificationChannelId?.(ctx.guildId).catch(() => null)) ??
+        ctx.channelId;
+      const ch = await client.channels.fetch(targetChannelId).catch(() => null);
+      if (!ch || !ch.isTextBased() || !('send' in ch)) {
+        await ctx.reply({
+          content: 'couldnt access the verification channel',
+          ephemeral: true,
+        });
+        return;
+      }
+      const payload = buildPublicVerifyPromptReply();
+      const sent = await (ch as TextChannel).send(payload);
+      await sent.pin().catch(() => undefined);
+      await ctx.reply({
+        content: `✅ verification panel posted & pinned in <#${targetChannelId}>`,
+        ephemeral: true,
+      });
+    },
+  };
+
   return [
     verifyCommand,
     unlinkCommand,
     verificationStatusCommand,
     robloxLookupCommand,
     verificationOverrideCommand,
+    robloxBanCommand,
+    verifyPanelCommand,
   ];
 }

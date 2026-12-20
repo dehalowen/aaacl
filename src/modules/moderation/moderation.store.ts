@@ -1,11 +1,13 @@
 import type {
   IntegrityFlag,
   Match,
+  MatchStatus,
   PairLock,
   PrismaClient,
   QueueBan,
   Ticket,
 } from '@prisma/client';
+import { ConflictError } from '../../shared/errors.js';
 import { canonicalPair } from '../matches/match-utils.js';
 
 export interface OpponentFrequencyStat {
@@ -19,6 +21,7 @@ export interface ModerationStore {
   listReviewableMatches(guildId: string, limit: number): Promise<Match[]>;
   updateMatchResolved(params: {
     matchId: string;
+    expectedStatuses?: MatchStatus[];
     status: 'COMPLETED' | 'CANCELLED' | 'FORFEITED';
     pointsA?: number | null;
     pointsB?: number | null;
@@ -97,7 +100,9 @@ export class PrismaModerationStore implements ModerationStore {
     return this.prisma.match.findMany({
       where: {
         guildId,
-        status: { in: ['DISPUTED', 'UNDER_REVIEW'] },
+        status: {
+          in: ['DISPUTED', 'UNDER_REVIEW', 'PENDING_CONFIRMATION', 'IN_PROGRESS', 'OPEN'],
+        },
       },
       orderBy: { updatedAt: 'desc' },
       take: limit,
@@ -106,6 +111,7 @@ export class PrismaModerationStore implements ModerationStore {
 
   async updateMatchResolved(params: {
     matchId: string;
+    expectedStatuses?: MatchStatus[];
     status: 'COMPLETED' | 'CANCELLED' | 'FORFEITED';
     pointsA?: number | null;
     pointsB?: number | null;
@@ -116,31 +122,53 @@ export class PrismaModerationStore implements ModerationStore {
     playerBEloDelta?: number | null;
     now: Date;
   }): Promise<Match> {
+    const data = {
+      status: params.status,
+      resultSource:
+        params.status === 'CANCELLED'
+          ? null
+          : ('REFEREE_RESOLVED' as const),
+      confirmTimerPaused: false,
+      completedAt: params.now,
+      ...(params.pointsA !== undefined ? { pointsA: params.pointsA } : {}),
+      ...(params.pointsB !== undefined ? { pointsB: params.pointsB } : {}),
+      ...(params.winnerDiscordId !== undefined
+        ? { winnerDiscordId: params.winnerDiscordId }
+        : {}),
+      ...(params.playerAEloAfter !== undefined
+        ? { playerAEloAfter: params.playerAEloAfter }
+        : {}),
+      ...(params.playerBEloAfter !== undefined
+        ? { playerBEloAfter: params.playerBEloAfter }
+        : {}),
+      ...(params.playerAEloDelta !== undefined
+        ? { playerAEloDelta: params.playerAEloDelta }
+        : {}),
+      ...(params.playerBEloDelta !== undefined
+        ? { playerBEloDelta: params.playerBEloDelta }
+        : {}),
+    };
+
+    if (params.expectedStatuses && params.expectedStatuses.length > 0) {
+      const claimed = await this.prisma.match.updateMany({
+        where: {
+          id: params.matchId,
+          status: { in: params.expectedStatuses },
+        },
+        data,
+      });
+      if (claimed.count === 0) {
+        throw new ConflictError(
+          'this match was already resolved or changed state',
+          'MATCH_ALREADY_RESOLVED',
+        );
+      }
+      return this.prisma.match.findUniqueOrThrow({ where: { id: params.matchId } });
+    }
+
     return this.prisma.match.update({
       where: { id: params.matchId },
-      data: {
-        status: params.status,
-        resultSource: params.status === 'CANCELLED' ? null : 'REFEREE_RESOLVED',
-        confirmTimerPaused: false,
-        completedAt: params.now,
-        ...(params.pointsA !== undefined ? { pointsA: params.pointsA } : {}),
-        ...(params.pointsB !== undefined ? { pointsB: params.pointsB } : {}),
-        ...(params.winnerDiscordId !== undefined
-          ? { winnerDiscordId: params.winnerDiscordId }
-          : {}),
-        ...(params.playerAEloAfter !== undefined
-          ? { playerAEloAfter: params.playerAEloAfter }
-          : {}),
-        ...(params.playerBEloAfter !== undefined
-          ? { playerBEloAfter: params.playerBEloAfter }
-          : {}),
-        ...(params.playerAEloDelta !== undefined
-          ? { playerAEloDelta: params.playerAEloDelta }
-          : {}),
-        ...(params.playerBEloDelta !== undefined
-          ? { playerBEloDelta: params.playerBEloDelta }
-          : {}),
-      },
+      data,
     });
   }
 
@@ -254,7 +282,7 @@ export class PrismaModerationStore implements ModerationStore {
         status: { in: ['OPEN', 'CLAIMED'] },
       },
       data: {
-        status: 'RESOLVED',
+        status: 'CLOSED',
         resolvedByDiscordId: staffDiscordId,
         resolutionSummary: summary,
         resolvedAt: now,

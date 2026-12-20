@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 // ============================================================
@@ -139,6 +140,8 @@ enum ScheduledJobType {
   QUEUE_BAN_EXPIRE
   PAIR_LOCK_EXPIRE
   ANTI_NUKE_UNLOCK
+  STALE_MATCH_SWEEP
+  TTL_CLEANUP
 }
 
 enum ScheduledJobStatus {
@@ -174,6 +177,7 @@ model GuildConfig {
   founderIds                  String[] @default([])
   moderatorRoleIds            String[] @default([])
   verifiedRoleId              String?
+  lockedRoleId                String?
   quarantineRoleId            String?
 
   // Public & Competitive Channels
@@ -298,6 +302,7 @@ model PlayerProfile {
   robloxUserId               String?
   robloxUsername             String?
   robloxDisplayName          String?
+  robloxAvatarUrl            String?
   robloxAccountCreatedAt     DateTime?
   isVerified                 Boolean   @default(false)
   verifiedAt                 DateTime?
@@ -363,7 +368,7 @@ model BioVerificationSession {
   robloxUserId      String
   robloxUsername    String
   robloxDisplayName String
-  code              String
+  code              String   @unique
   lastRegeneratedAt DateTime @default(now())
   expiresAt         DateTime
   createdAt         DateTime @default(now())
@@ -371,6 +376,34 @@ model BioVerificationSession {
 
   @@unique([guildId, discordId])
   @@index([expiresAt])
+}
+
+model GameVerificationChallenge {
+  id                String   @id @default(cuid())
+  guildId           String
+  discordId         String
+  code              String   @unique
+  lastRegeneratedAt DateTime @default(now())
+  expiresAt         DateTime
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([guildId, discordId])
+  @@index([guildId, code])
+  @@index([expiresAt])
+}
+
+model BannedRobloxAccount {
+  id                String    @id @default(cuid())
+  guildId           String
+  robloxUserId      String
+  reason            String
+  bannedByDiscordId String
+  createdAt         DateTime  @default(now())
+  expiresAt         DateTime?
+
+  @@unique([guildId, robloxUserId])
+  @@index([guildId, expiresAt])
 }
 
 // ============================================================

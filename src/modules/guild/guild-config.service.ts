@@ -6,25 +6,21 @@ export interface DefaultRankSeed {
   name: string;
   minElo: number;
   maxElo: number | null;
-  discordRoleId: string;
+  discordRoleId: string | null;
   colorHex: string;
 }
 
-export const DEFAULT_VERIFIED_ROLE_ID = '1579634447362293880';
-export const DEFAULT_SEARCH_CHANNEL_ID = '1579441895891935365';
-export const DEFAULT_RESULTS_CHANNEL_ID = '1579632054956466237';
-
 export const DEFAULT_AACL_RANKS: readonly DefaultRankSeed[] = [
-  { rankNumber: 1, code: 'RANK_1_STARTER', name: 'r1', minElo: 0, maxElo: 799, discordRoleId: '1579448108126048326', colorHex: '#95A5A6' },
-  { rankNumber: 2, code: 'RANK_2_BEGINNER', name: 'r2', minElo: 800, maxElo: 899, discordRoleId: '1579448099351302144', colorHex: '#7F8C8D' },
-  { rankNumber: 3, code: 'RANK_3_LEARNER', name: 'r3', minElo: 900, maxElo: 999, discordRoleId: '1579448086848077844', colorHex: '#3498DB' },
-  { rankNumber: 4, code: 'RANK_4_IMPROVING', name: 'r4', minElo: 1000, maxElo: 1099, discordRoleId: '1579448056057696347', colorHex: '#2ECC71' },
-  { rankNumber: 5, code: 'RANK_5_SKILLED', name: 'r5', minElo: 1100, maxElo: 1199, discordRoleId: '1579448112844509185', colorHex: '#1ABC9C' },
-  { rankNumber: 6, code: 'RANK_6_ADVANCED', name: 'r6', minElo: 1200, maxElo: 1299, discordRoleId: '1579448049468702772', colorHex: '#9B59B6' },
-  { rankNumber: 7, code: 'RANK_7_EXPERT', name: 'r7', minElo: 1300, maxElo: 1399, discordRoleId: '1579448104363630602', colorHex: '#E67E22' },
-  { rankNumber: 8, code: 'RANK_8_PROFESSIONAL', name: 'r8', minElo: 1400, maxElo: 1499, discordRoleId: '1579448092485488711', colorHex: '#E74C3C' },
-  { rankNumber: 9, code: 'RANK_9_MASTER', name: 'r9', minElo: 1500, maxElo: 1599, discordRoleId: '1579448061090988133', colorHex: '#F1C40F' },
-  { rankNumber: 10, code: 'RANK_10_ELITE', name: 'r10', minElo: 1600, maxElo: null, discordRoleId: '1579447216869740565', colorHex: '#FF2E63' },
+  { rankNumber: 1, code: 'RANK_1_STARTER', name: 'r1', minElo: 0, maxElo: 799, discordRoleId: null, colorHex: '#95A5A6' },
+  { rankNumber: 2, code: 'RANK_2_BEGINNER', name: 'r2', minElo: 800, maxElo: 899, discordRoleId: null, colorHex: '#7F8C8D' },
+  { rankNumber: 3, code: 'RANK_3_LEARNER', name: 'r3', minElo: 900, maxElo: 999, discordRoleId: null, colorHex: '#3498DB' },
+  { rankNumber: 4, code: 'RANK_4_IMPROVING', name: 'r4', minElo: 1000, maxElo: 1099, discordRoleId: null, colorHex: '#2ECC71' },
+  { rankNumber: 5, code: 'RANK_5_SKILLED', name: 'r5', minElo: 1100, maxElo: 1199, discordRoleId: null, colorHex: '#1ABC9C' },
+  { rankNumber: 6, code: 'RANK_6_ADVANCED', name: 'r6', minElo: 1200, maxElo: 1299, discordRoleId: null, colorHex: '#9B59B6' },
+  { rankNumber: 7, code: 'RANK_7_EXPERT', name: 'r7', minElo: 1300, maxElo: 1399, discordRoleId: null, colorHex: '#E67E22' },
+  { rankNumber: 8, code: 'RANK_8_PROFESSIONAL', name: 'r8', minElo: 1400, maxElo: 1499, discordRoleId: null, colorHex: '#E74C3C' },
+  { rankNumber: 9, code: 'RANK_9_MASTER', name: 'r9', minElo: 1500, maxElo: 1599, discordRoleId: null, colorHex: '#F1C40F' },
+  { rankNumber: 10, code: 'RANK_10_ELITE', name: 'r10', minElo: 1600, maxElo: null, discordRoleId: null, colorHex: '#FF2E63' },
 ] as const;
 
 export interface DefaultAbilitySeed {
@@ -75,39 +71,96 @@ export const DEFAULT_ABILITY_POOL: readonly DefaultAbilitySeed[] = [
 export interface GuildConfigRepository {
   findByGuildId(guildId: string): Promise<GuildConfig | null>;
   ensureGuildConfig(guildId: string, bootstrapFounderIds?: string[]): Promise<GuildConfig>;
+  invalidateCache?(guildId: string): void;
+  getCachedPrefix?(guildId: string): string | undefined;
 }
 
+const DEFAULT_CONFIG_CACHE_TTL_MS = 45_000;
+const MAX_CONFIG_CACHE_ENTRIES = 500;
+
 export class PrismaGuildConfigService implements GuildConfigRepository {
+  private readonly cache = new Map<
+    string,
+    { config: GuildConfig | null; expiresAt: number }
+  >();
+  private readonly cacheTtlMs: number;
+
   constructor(
     private readonly prisma: PrismaClient,
     private readonly bootstrapFounderIds: readonly string[] = [],
     private readonly defaultPrefix = '?',
-  ) {}
+    cacheTtlMs = DEFAULT_CONFIG_CACHE_TTL_MS,
+  ) {
+    this.cacheTtlMs = cacheTtlMs;
+  }
+
+  private setCache(guildId: string, config: GuildConfig | null, nowMs = Date.now()): void {
+    if (this.cache.size >= MAX_CONFIG_CACHE_ENTRIES && !this.cache.has(guildId)) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey) this.cache.delete(oldestKey);
+    }
+    this.cache.set(guildId, { config, expiresAt: nowMs + this.cacheTtlMs });
+  }
+
+  invalidateCache(guildId?: string): void {
+    if (guildId) {
+      this.cache.delete(guildId);
+    } else {
+      this.cache.clear();
+    }
+  }
+
+  getCachedPrefix(guildId: string, nowMs = Date.now()): string | undefined {
+    const entry = this.cache.get(guildId);
+    if (!entry || entry.expiresAt <= nowMs) {
+      return undefined;
+    }
+    return entry.config?.commandPrefix ?? this.defaultPrefix;
+  }
+
+  getDefaultPrefix(): string {
+    return this.defaultPrefix;
+  }
 
   async findByGuildId(guildId: string): Promise<GuildConfig | null> {
-    return this.prisma.guildConfig.findUnique({ where: { guildId } });
+    const nowMs = Date.now();
+    const cached = this.cache.get(guildId);
+    if (cached && cached.expiresAt > nowMs) {
+      return cached.config;
+    }
+    const found = await this.prisma.guildConfig.findUnique({ where: { guildId } });
+    this.setCache(guildId, found, nowMs);
+    return found;
   }
 
   async ensureGuildConfig(
     guildId: string,
     founderIds: string[] = [...this.bootstrapFounderIds],
   ): Promise<GuildConfig> {
+    const nowMs = Date.now();
+    const cached = this.cache.get(guildId);
+    if (cached && cached.expiresAt > nowMs && cached.config) {
+      return cached.config;
+    }
+
     const existing = await this.prisma.guildConfig.findUnique({
       where: { guildId },
     });
     if (existing) {
+      this.setCache(guildId, existing, nowMs);
       return existing;
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      const created = await tx.guildConfig.create({
+    const created = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.guildConfig.create({
         data: {
           guildId,
           commandPrefix: this.defaultPrefix,
           founderIds: Array.from(new Set(founderIds)),
-          verifiedRoleId: DEFAULT_VERIFIED_ROLE_ID,
-          searchChannelId: DEFAULT_SEARCH_CHANNEL_ID,
-          resultsChannelId: DEFAULT_RESULTS_CHANNEL_ID,
+          verifiedRoleId: null,
+          lockedRoleId: null,
+          searchChannelId: null,
+          resultsChannelId: null,
           requireVideoOnEveryMatch: true,
         },
       });
@@ -137,8 +190,11 @@ export class PrismaGuildConfigService implements GuildConfigRepository {
         skipDuplicates: true,
       });
 
-      return created;
+      return row;
     });
+
+    this.setCache(guildId, created, nowMs);
+    return created;
   }
 
   getStaffChannelIds(config: GuildConfig | null): Set<string> {

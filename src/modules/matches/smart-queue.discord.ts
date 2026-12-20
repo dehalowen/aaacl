@@ -38,7 +38,21 @@ export const QUEUE_SEARCH_BUTTON_ID = 'aacl:q:search';
 export const QUEUE_PREFS_BUTTON_ID = 'aacl:q:prefs';
 export const QUEUE_LEAVE_BUTTON_ID = 'aacl:q:leave';
 export const QUEUE_PREFS_F2P_SELECT_ID = 'aacl:q:sel:f2p';
+export const QUEUE_PREFS_F2P2_SELECT_ID = 'aacl:q:sel:f2p2';
 export const QUEUE_PREFS_P2W_SELECT_ID = 'aacl:q:sel:p2w';
+
+// Track auto-delete timers for blind ready-check messages so accepted messages containing <#threadId> are preserved
+const offerDeleteTimers = new Map<string, NodeJS.Timeout>();
+const offerMessages = new Map<string, { channelId: string; messageId: string }>();
+
+export function cancelOfferAutoDelete(offerId: string): void {
+  const timer = offerDeleteTimers.get(offerId);
+  if (timer) {
+    clearTimeout(timer);
+    offerDeleteTimers.delete(offerId);
+  }
+  offerMessages.delete(offerId);
+}
 export const QUEUE_PREFS_MODE_SELECT_ID = 'aacl:q:sel:mode';
 export const QUEUE_PREFS_TOGGLE_P2W_ID = 'aacl:q:btn:p2w';
 export const QUEUE_PREFS_WANTED_OPEN_ID = 'aacl:q:btn:wanted';
@@ -135,21 +149,46 @@ export function buildPreferencesPayload(params: {
     )
     .setFooter({ text: 'pick up to 3 abilities below then hit Save & Search' });
 
-  const f2p = abilities.filter((a) => a.tier === 'F2P').slice(0, 25);
+  const allF2p = abilities.filter((a) => a.tier === 'F2P');
+  const f2pPage1 = allF2p.slice(0, 25);
+  const f2pPage2 = allF2p.slice(25, 50);
   const p2w = abilities.filter((a) => a.tier === 'P2W').slice(0, 25);
 
   const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [];
 
-  if (f2p.length > 0) {
+  if (f2pPage1.length > 0) {
     rows.push(
       new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
         new StringSelectMenuBuilder()
           .setCustomId(QUEUE_PREFS_F2P_SELECT_ID)
-          .setPlaceholder('Pick up to 3 F2P abilities')
+          .setPlaceholder(
+            f2pPage2.length > 0
+              ? 'Pick up to 3 F2P abilities (A-M / Page 1)'
+              : 'Pick up to 3 F2P abilities',
+          )
           .setMinValues(1)
-          .setMaxValues(Math.min(3, f2p.length))
+          .setMaxValues(Math.min(3, f2pPage1.length))
           .addOptions(
-            f2p.map((a) => ({
+            f2pPage1.map((a) => ({
+              label: a.name.slice(0, 100),
+              value: a.code,
+              default: pref?.topAbilities.includes(a.code) ?? false,
+            })),
+          ),
+      ),
+    );
+  }
+
+  if (f2pPage2.length > 0) {
+    rows.push(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(QUEUE_PREFS_F2P2_SELECT_ID)
+          .setPlaceholder('Or pick up to 3 more F2P abilities (Page 2)')
+          .setMinValues(1)
+          .setMaxValues(Math.min(3, f2pPage2.length))
+          .addOptions(
+            f2pPage2.map((a) => ({
               label: a.name.slice(0, 100),
               value: a.code,
               default: pref?.topAbilities.includes(a.code) ?? false,
@@ -322,12 +361,58 @@ export async function sendBlindOfferAnnouncement(params: {
       ...payload,
     });
 
-    // Clean up blind ready check message automatically after 45s so #1v1-search stays tidy
-    setTimeout(() => {
+    offerMessages.set(offer.offerId, {
+      channelId: info.searchChannelId,
+      messageId: msg.id,
+    });
+
+    // Clean up unaccepted blind ready check message automatically after 45s (cancelled if both accept)
+    const timer = setTimeout(() => {
+      offerDeleteTimers.delete(offer.offerId);
+      offerMessages.delete(offer.offerId);
       msg.delete().catch(() => undefined);
-    }, 45_000).unref();
+    }, 45_000);
+    timer.unref();
+    offerDeleteTimers.set(offer.offerId, timer);
   } catch (err) {
     logger.warn({ err, offerId: offer.offerId }, 'Failed to post blind ready check');
+  }
+}
+
+export async function notifyBlindOfferCancelled(params: {
+  client: Client;
+  offer: BlindMatchOffer;
+  declinerDiscordIds: string[];
+  requeuedDiscordIds: string[];
+  reason: 'DECLINED' | 'TIMEOUT';
+  logger: Logger;
+}): Promise<void> {
+  const { client, offer, requeuedDiscordIds, reason, logger } = params;
+  const tracked = offerMessages.get(offer.offerId);
+  cancelOfferAutoDelete(offer.offerId);
+
+  if (!client.isReady()) return;
+
+  const text =
+    reason === 'TIMEOUT'
+      ? `ready check timed out (30s). ${requeuedDiscordIds.length > 0 ? `${requeuedDiscordIds.map((id) => `<@${id}>`).join(', ')} returned to the front of the queue.` : 'non-accepting players received a 2m queue cooldown.'}`
+      : `ready check declined. ${requeuedDiscordIds.map((id) => `<@${id}>`).join(', ')} returned to the front of the queue.`;
+
+  if (tracked) {
+    try {
+      const ch = await client.channels.fetch(tracked.channelId).catch(() => null);
+      if (ch && ch.isTextBased() && 'messages' in ch) {
+        const msg = await ch.messages.fetch(tracked.messageId).catch(() => null);
+        if (msg) {
+          await msg.edit({ content: text, embeds: [], components: [] }).catch(() => undefined);
+          setTimeout(() => {
+            msg.delete().catch(() => undefined);
+          }, 15_000).unref();
+        }
+      }
+    } catch (err) {
+      logger.warn({ err, offerId: offer.offerId }, 'Failed to update cancelled offer message');
+    }
   }
 }
 
@@ -495,19 +580,35 @@ export async function handleSmartQueueButtonInteraction(params: {
       const res = await smartQueue.acceptOffer(offerId, interaction.user.id);
 
       if (res.bothAccepted) {
+        cancelOfferAutoDelete(offerId);
         const offer = res.offer;
         const isSameAbility = offer.abilityA.code === offer.abilityB.code;
-        const matched = await matchmakingService.createMatchedPairFromQueue({
-          guildId: offer.guildId,
-          playerADiscordId: offer.playerA.discordId,
-          playerBDiscordId: offer.playerB.discordId,
-          matchMode: offer.matchMode,
-          abilityCode: offer.abilityA.code,
-          abilityName: offer.abilityA.name,
-          opponentAbilityCode: isSameAbility ? null : offer.abilityB.code,
-          opponentAbilityName: isSameAbility ? null : offer.abilityB.name,
-          matchmakingNote: offer.matchmakingNote,
-        });
+        let matched;
+        try {
+          matched = await matchmakingService.createMatchedPairFromQueue({
+            guildId: offer.guildId,
+            playerADiscordId: offer.playerA.discordId,
+            playerBDiscordId: offer.playerB.discordId,
+            matchMode: offer.matchMode,
+            abilityCode: offer.abilityA.code,
+            abilityName: offer.abilityA.name,
+            opponentAbilityCode: isSameAbility ? null : offer.abilityB.code,
+            opponentAbilityName: isSameAbility ? null : offer.abilityB.name,
+            matchmakingNote: offer.matchmakingNote,
+          });
+        } catch (err) {
+          // Restore both players to the front of the queue on transient DB errors instead of dropping them
+          if (!(err instanceof DomainError)) {
+            smartQueue.requeueOfferPlayersToFront(offer);
+            await refreshSearchPanelInGuild({
+              client,
+              guildId: offer.guildId,
+              smartQueue,
+              logger,
+            }).catch(() => undefined);
+          }
+          throw err;
+        }
 
         const policy = await loadGuildPolicy(offer.guildId);
         const threadId = await provisionPrivateMatchThread({
@@ -541,6 +642,7 @@ export async function handleSmartQueueButtonInteraction(params: {
 
     if (id.startsWith(QUEUE_OFFER_DECLINE_PREFIX)) {
       const offerId = id.slice(QUEUE_OFFER_DECLINE_PREFIX.length);
+      cancelOfferAutoDelete(offerId);
       await interaction.deferUpdate();
       const res = await smartQueue.declineOffer(offerId, interaction.user.id);
       await interaction.editReply({
@@ -578,6 +680,7 @@ export async function handleSmartQueueSelectInteraction(params: {
   const id = interaction.customId;
   if (
     id !== QUEUE_PREFS_F2P_SELECT_ID &&
+    id !== QUEUE_PREFS_F2P2_SELECT_ID &&
     id !== QUEUE_PREFS_P2W_SELECT_ID &&
     id !== QUEUE_PREFS_MODE_SELECT_ID
   ) {
