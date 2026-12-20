@@ -143,6 +143,26 @@ export function buildBioChallengeReply(
   return { embeds: [embed], components: [row], ephemeral: true };
 }
 
+export function buildOAuthNotConfiguredReply(): {
+  embeds: EmbedBuilder[];
+  ephemeral: true;
+} {
+  const embed = new EmbedBuilder()
+    .setTitle('⚙️ Roblox Verification Setup Pending')
+    .setColor(0xf59e0b)
+    .setDescription(
+      [
+        'Official Roblox OAuth 2.0 verification is currently being configured by staff.',
+        '',
+        '• **Status:** Missing `ROBLOX_CLIENT_ID` or `ROBLOX_CLIENT_SECRET` on the server.',
+        '• Please check back shortly or notify a Founder in Discord.',
+      ].join('\n'),
+    )
+    .setFooter({ text: 'SINGULARITY (SNG) Verification Portal' });
+
+  return { embeds: [embed], ephemeral: true };
+}
+
 export function buildPrivateOAuthReply(
   startUrl: string,
   expiresAt: Date,
@@ -153,23 +173,26 @@ export function buildPrivateOAuthReply(
 } {
   const unixExp = Math.floor(expiresAt.getTime() / 1000);
   const embed = new EmbedBuilder()
-    .setTitle('verify ur roblox account')
-    .setColor(0x3498db)
+    .setTitle('🔗 Connect Your Roblox Account')
+    .setColor(0x7c3aed)
     .setDescription(
       [
-        'click the button below to link ur roblox account through official roblox oauth',
+        'Complete 3 quick steps via official **Roblox OAuth 2.0**:',
         '',
-        '• 1 roblox account per discord user',
-        '• tokens are discarded right after verification',
-        '• accounts under 30 days old are blocked from ranked',
-        `• link expires <t:${unixExp}:R>`,
+        '**1.** Click **Connect Roblox Account** below',
+        '**2.** Approve read-only profile access on Roblox',
+        '**3.** Receive your **Verified** role & unlock competitive 1v1s instantly',
+        '',
+        '• Strict **1:1** Discord ↔ Roblox binding (30+ day account age required)',
+        '• Tokens are revoked & discarded immediately after linking',
+        `• Personal link expires <t:${unixExp}:R> (single use)`,
       ].join('\n'),
     )
-    .setFooter({ text: 'dont share ur personal verify link' });
+    .setFooter({ text: 'SINGULARITY (SNG) • Never share your personal verification link' });
 
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
     new ButtonBuilder()
-      .setLabel('Verify Roblox Account')
+      .setLabel('Connect Roblox Account')
       .setStyle(ButtonStyle.Link)
       .setURL(startUrl)
       .setEmoji('🔗'),
@@ -183,16 +206,25 @@ export function buildPublicVerifyPromptReply(): {
   components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
 } {
   const embed = new EmbedBuilder()
-    .setTitle('verify ur roblox account')
-    .setColor(0x3498db)
+    .setTitle('🔐 SINGULARITY (SNG) — Roblox Verification')
+    .setColor(0x7c3aed)
     .setDescription(
-      'click the button below (or use `/verify`) to get a private verify link',
-    );
+      [
+        'Link your Roblox account to unlock ranked 1v1 matchmaking, Elo tracking, and competitive channels.',
+        '',
+        '• **1.** Click **Connect Roblox Account** below (or run `/verify`)',
+        '• **2.** Authorize through official **Roblox OAuth 2.0**',
+        '• **3.** Instant **Verified** role & `1000 Elo (r4)` starting rank',
+        '',
+        '*Requires a Roblox account at least 30 days old. Strict 1 account per Discord user.*',
+      ].join('\n'),
+    )
+    .setFooter({ text: 'SINGULARITY (SNG) • The Next AA Competitive Clan' });
 
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(VERIFY_START_BUTTON_ID)
-      .setLabel('Verify Roblox Account')
+      .setLabel('Connect Roblox Account')
       .setStyle(ButtonStyle.Primary)
       .setEmoji('🔗'),
   );
@@ -218,12 +250,17 @@ export function createVerificationCommands(
         return;
       }
 
-      if (!verificationService.isOAuthWebEnabled()) {
+      if (verificationService.getVerifyMode() === 'game') {
         const challenge = await verificationService.startGameVerification(
           ctx.guildId,
           ctx.actorDiscordId,
         );
         await ctx.reply(buildGameVerifyReply(challenge));
+        return;
+      }
+
+      if (!verificationService.isOAuthConfigured()) {
+        await ctx.reply(buildOAuthNotConfiguredReply());
         return;
       }
 

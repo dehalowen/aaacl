@@ -33,7 +33,8 @@ export async function createHttpServer(
   const app = Fastify({
     logger: false,
     exposeHeadRoutes: true,
-    trustProxy: true,
+    // Trust only the single reverse proxy hop (Render edge) so spoofed X-Forwarded-For headers cannot bypass rate limits
+    trustProxy: (_address: string, hop: number) => hop <= 1,
   });
 
   await app.register(rateLimit, {

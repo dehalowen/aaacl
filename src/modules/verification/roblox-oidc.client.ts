@@ -40,6 +40,7 @@ export interface RobloxVerifiedIdentity {
   robloxUsername: string;
   robloxDisplayName: string;
   profileUrl: string;
+  avatarUrl?: string | null;
 }
 
 export interface RobloxUserProfileDetails {
@@ -291,12 +292,17 @@ export class HttpRobloxOAuthClient implements RobloxOAuthClient {
       typeof data.profile === 'string' && data.profile.startsWith('https://')
         ? data.profile
         : `https://www.roblox.com/users/${sub}/profile`;
+    const avatarUrl =
+      typeof data.picture === 'string' && data.picture.startsWith('https://')
+        ? data.picture
+        : null;
 
     return {
       robloxUserId: sub,
       robloxUsername: username,
       robloxDisplayName: displayName,
       profileUrl,
+      avatarUrl,
     };
   }
 

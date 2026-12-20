@@ -1,4 +1,4 @@
-import { randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import type { BannedRobloxAccount, PlayerProfile } from '@prisma/client';
 import type { Logger } from 'pino';
 import {
@@ -103,6 +103,9 @@ export interface RobloxVerificationServiceOptions {
   publicBaseUrl: string;
   oauthStateSecret: string;
   sessionTtlMs?: number;
+  verifyMode?: 'oauth' | 'game';
+  oauthConfigured?: boolean;
+  /** @deprecated Prefer explicit verifyMode + oauthConfigured */
   oauthWebEnabled?: boolean;
   verifyGameSecret?: string;
   verifyGameUrl?: string;
@@ -178,7 +181,8 @@ export class RobloxVerificationService {
   private readonly publicBaseUrl: string;
   private readonly oauthStateSecret: string;
   private readonly sessionTtlMs: number;
-  private readonly oauthWebEnabled: boolean;
+  private readonly verifyMode: 'oauth' | 'game';
+  private readonly oauthConfigured: boolean;
   private readonly verifyGameSecret: string;
   private readonly verifyGameUrl: string;
   private readonly pendingBioChallenges = new Map<string, PendingBioVerification>();
@@ -198,13 +202,24 @@ export class RobloxVerificationService {
     this.publicBaseUrl = options.publicBaseUrl.replace(/\/+$/, '');
     this.oauthStateSecret = options.oauthStateSecret;
     this.sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
-    this.oauthWebEnabled = options.oauthWebEnabled ?? true;
+    this.verifyMode =
+      options.verifyMode ?? (options.oauthWebEnabled === false ? 'game' : 'oauth');
+    this.oauthConfigured =
+      options.oauthConfigured ?? (options.oauthWebEnabled !== false);
     this.verifyGameSecret = (options.verifyGameSecret ?? '').trim();
     this.verifyGameUrl = (options.verifyGameUrl ?? '').trim();
   }
 
+  getVerifyMode(): 'oauth' | 'game' {
+    return this.verifyMode;
+  }
+
+  isOAuthConfigured(): boolean {
+    return this.oauthConfigured;
+  }
+
   isOAuthWebEnabled(): boolean {
-    return this.oauthWebEnabled;
+    return this.verifyMode === 'oauth';
   }
 
   getVerifyGameUrl(): string {
@@ -217,10 +232,14 @@ export class RobloxVerificationService {
 
   verifyGameSecretHeader(provided: string | undefined): boolean {
     if (!this.verifyGameSecret || !provided) return false;
-    const expectedBuf = Buffer.from(this.verifyGameSecret, 'utf8');
-    const providedBuf = Buffer.from(provided, 'utf8');
-    if (expectedBuf.length !== providedBuf.length) return false;
-    return timingSafeEqual(expectedBuf, providedBuf);
+    // Constant-time comparison on fixed-length SHA-256 digests avoids any length-branch timing leak
+    const expectedDigest = createHash('sha256')
+      .update(this.verifyGameSecret, 'utf8')
+      .digest();
+    const providedDigest = createHash('sha256')
+      .update(provided, 'utf8')
+      .digest();
+    return timingSafeEqual(expectedDigest, providedDigest);
   }
 
   async startGameVerification(
@@ -419,6 +438,7 @@ export class RobloxVerificationService {
     code: string;
     robloxUserId: number | string;
     robloxUsername: string;
+    guildId?: string;
     now?: Date;
   }): Promise<VerificationCompletedResult> {
     const now = params.now ?? new Date();
@@ -432,8 +452,51 @@ export class RobloxVerificationService {
       throw new ValidationError('Invalid robloxUserId.');
     }
 
-    // 1. Atomically consume single-use code BEFORE touching external API or profile
-    const consumed = await this.consumeSessionByCode(normalizedCode, now);
+    const scopedGuildId = params.guildId?.trim() || undefined;
+
+    // 1. Pre-check challenge without burning it so transient Roblox API 5xx/network errors allow retry
+    let pendingChallenge: GameChallengeRecord | null = null;
+    if (this.store.findGameChallengeByCode) {
+      pendingChallenge = await this.store.findGameChallengeByCode(
+        normalizedCode,
+        scopedGuildId,
+      );
+      if (!pendingChallenge) {
+        throw new NotFoundError(
+          'Verification code is invalid or has already been used.',
+          'GAME_CODE_INVALID',
+        );
+      }
+      if (pendingChallenge.expiresAt <= now) {
+        if (this.store.deleteGameChallengeById && pendingChallenge.id) {
+          await this.store
+            .deleteGameChallengeById(pendingChallenge.id)
+            .catch(() => undefined);
+        }
+        throw new DomainError(
+          'GAME_CODE_EXPIRED',
+          'Verification code expired. Run /verify in Discord for a new code.',
+          410,
+        );
+      }
+    }
+
+    // 2. Authoritatively fetch official Roblox Users API BEFORE permanently consuming the challenge
+    const userProfile = await this.robloxClient.fetchUserProfile(robloxIdStr);
+    if (userProfile.isBanned) {
+      throw new DomainError(
+        'ROBLOX_ACCOUNT_BANNED',
+        'This Roblox account is banned on Roblox.',
+        403,
+      );
+    }
+
+    // 3. Atomically consume single-use code (prevents concurrent replay)
+    const consumed = await this.consumeSessionByCode(
+      normalizedCode,
+      now,
+      scopedGuildId,
+    );
     if (consumed.status === 'NOT_FOUND') {
       throw new NotFoundError(
         'Verification code is invalid or has already been used.',
@@ -450,7 +513,7 @@ export class RobloxVerificationService {
 
     const { guildId, discordId } = consumed.session;
 
-    // 2. Enforce 1 Roblox account per Discord user
+    // 4. Enforce 1 Roblox account per Discord user
     const existingDiscordProfile = await this.store.findPlayerProfile(
       guildId,
       discordId,
@@ -466,17 +529,7 @@ export class RobloxVerificationService {
       );
     }
 
-    // 3. Authoritatively fetch official Roblox Users API to verify existence, ban status & 30d age
-    const userProfile = await this.robloxClient.fetchUserProfile(robloxIdStr);
-    if (userProfile.isBanned) {
-      throw new DomainError(
-        'ROBLOX_ACCOUNT_BANNED',
-        'This Roblox account is banned on Roblox.',
-        403,
-      );
-    }
-
-    // 4. Finalize: 30d age gate + 1:1 Roblox->Discord uniqueness + Verified role + remove Locked role
+    // 5. Finalize: blacklist check + 30d age gate + 1:1 Roblox->Discord uniqueness + Verified role + remove Locked role
     return this.finalizeVerifiedRobloxIdentity({
       guildId,
       discordId,
@@ -716,6 +769,14 @@ export class RobloxVerificationService {
     discordId: string,
     now = new Date(),
   ): Promise<VerificationSessionCreated> {
+    if (!this.oauthConfigured) {
+      throw new DomainError(
+        'OAUTH_NOT_CONFIGURED',
+        'Roblox OAuth 2.0 verification is not configured yet (missing ROBLOX_CLIENT_ID / ROBLOX_CLIENT_SECRET). Please contact staff.',
+        503,
+      );
+    }
+
     const existing = await this.store.findPlayerProfile(guildId, discordId);
     if (
       existing?.relinkCooldownUntil &&
@@ -754,7 +815,7 @@ export class RobloxVerificationService {
       expiresAt,
     });
 
-    const startUrl = `${this.publicBaseUrl}/api/v1/oauth/roblox/start?session=${encodeURIComponent(sessionToken)}`;
+    const startUrl = `${this.publicBaseUrl}/auth/roblox/start?state=${encodeURIComponent(sessionToken)}`;
     return { startUrl, sessionToken, expiresAt };
   }
 
@@ -850,6 +911,7 @@ export class RobloxVerificationService {
       robloxUsername: string;
       robloxDisplayName: string;
       profileUrl: string;
+      avatarUrl?: string | null;
     };
 
     try {
@@ -880,10 +942,17 @@ export class RobloxVerificationService {
       ]);
     }
 
-    // 5. Fetch official Roblox public Users API for account age gate
+    // 5. Fetch official Roblox public Users API for ban status & 30-day account age gate
     const userProfile = await this.robloxClient.fetchUserProfile(
       identity.robloxUserId,
     );
+    if (userProfile.isBanned) {
+      throw new DomainError(
+        'ROBLOX_ACCOUNT_BANNED',
+        'This Roblox account is currently banned on Roblox and cannot verify.',
+        403,
+      );
+    }
 
     return this.finalizeVerifiedRobloxIdentity({
       guildId: consumed.guildId,
@@ -891,6 +960,7 @@ export class RobloxVerificationService {
       robloxUserId: identity.robloxUserId,
       robloxUsername: userProfile.name || identity.robloxUsername,
       robloxDisplayName: userProfile.displayName || identity.robloxDisplayName,
+      robloxAvatarUrl: identity.avatarUrl ?? null,
       robloxAccountCreatedAt: userProfile.createdAt,
       now,
     });

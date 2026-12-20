@@ -151,7 +151,7 @@ describe('Phase 2: Verification Commands (?verify Safe Button, /roblox, sensitiv
 
     const componentsJson = JSON.stringify(reply.components?.map((c) => c.toJSON()));
     expect(componentsJson).toContain(
-      'https://aacl.example.com/api/v1/oauth/roblox/start?session=',
+      'https://aacl.example.com/auth/roblox/start?state=',
     );
   });
 

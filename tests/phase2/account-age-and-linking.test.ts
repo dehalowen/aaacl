@@ -235,7 +235,7 @@ describe('Phase 2: Account Age Gate, Strict 1:1 Linking, Unlink Cooldown & Found
       'user_relink',
       new Date(t0.getTime() + 25 * 60 * 60 * 1000),
     );
-    expect(afterCooldown.startUrl).toContain('/api/v1/oauth/roblox/start?session=');
+    expect(afterCooldown.startUrl).toContain('/auth/roblox/start?state=');
     expect(sha256Hex(afterCooldown.sessionToken)).toHaveLength(64);
 
     // Also test DomainError type check sanity

@@ -39,12 +39,14 @@ services:
         sync: false
       - key: FOUNDER_IDS
         sync: false
+      - key: VERIFY_MODE
+        value: oauth
       - key: ROBLOX_CLIENT_ID
-        value: ""
+        sync: false
       - key: ROBLOX_CLIENT_SECRET
-        value: ""
+        sync: false
       - key: ROBLOX_REDIRECT_URI
-        value: ""
+        sync: false
       - key: VERIFY_GAME_SECRET
         value: ""
       - key: VERIFY_GAME_URL

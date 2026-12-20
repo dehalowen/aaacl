@@ -188,7 +188,7 @@ describe('Phase 2: Roblox OAuth 2.0 + OIDC RS256 JWKS + PKCE & Replay Defense', 
       'guild_1',
       'discord_user_1',
     );
-    expect(session.startUrl).toContain('/api/v1/oauth/roblox/start?session=');
+    expect(session.startUrl).toContain('/auth/roblox/start?state=');
 
     // 1. Hit /start -> 302 redirect to Roblox with PKCE S256 & openid profile
     const startRes = await app.inject({

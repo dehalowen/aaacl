@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { EmbedBuilder, type TextBasedChannel } from 'discord.js';
-import { parseEnv } from './config/env.js';
+import { parseEnv, resolveRobloxRedirectUri } from './config/env.js';
 import { createLogger } from './shared/logger.js';
 import { disconnectPrisma, getPrismaClient } from './db/prisma.js';
 import { PrismaGuildConfigService } from './modules/guild/guild-config.service.js';
@@ -182,9 +182,19 @@ async function bootstrap(): Promise<void> {
   };
 
   // Roblox OAuth 2.0 + OIDC + PKCE Verification Service
-  const redirectUri =
-    env.ROBLOX_REDIRECT_URI ??
-    `${env.PUBLIC_BASE_URL.replace(/\/+$/, '')}/api/v1/oauth/roblox/callback`;
+  const redirectUri = resolveRobloxRedirectUri(env);
+  const oauthConfigured = Boolean(
+    env.ROBLOX_CLIENT_ID && env.ROBLOX_CLIENT_SECRET,
+  );
+  logger.info(
+    {
+      verifyMode: env.VERIFY_MODE,
+      oauthConfigured,
+      redirectUri,
+      publicBaseUrl: env.PUBLIC_BASE_URL,
+    },
+    'Verification configuration initialized',
+  );
 
   const robloxOAuthClient = new HttpRobloxOAuthClient(
     {
@@ -242,13 +252,8 @@ async function bootstrap(): Promise<void> {
     {
       publicBaseUrl: env.PUBLIC_BASE_URL,
       oauthStateSecret: env.OAUTH_STATE_SECRET,
-      oauthWebEnabled: Boolean(
-        env.ROBLOX_CLIENT_ID &&
-          env.ROBLOX_CLIENT_SECRET &&
-          !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(
-            env.PUBLIC_BASE_URL,
-          ),
-      ),
+      verifyMode: env.VERIFY_MODE,
+      oauthConfigured,
       verifyGameSecret: env.VERIFY_GAME_SECRET,
       verifyGameUrl: env.VERIFY_GAME_URL,
     },

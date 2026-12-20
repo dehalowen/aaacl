@@ -4,9 +4,6 @@ import {
   ButtonStyle,
   EmbedBuilder,
   MessageFlags,
-  ModalBuilder,
-  TextInputBuilder,
-  TextInputStyle,
   type ButtonInteraction,
   type Client,
   type MessageActionRowComponentBuilder,
@@ -20,11 +17,10 @@ import {
   VERIFY_BIO_MODAL_ID,
   VERIFY_BIO_NEW_CODE_BUTTON_ID,
   VERIFY_BIO_OPEN_BUTTON_ID,
-  VERIFY_BIO_USERNAME_INPUT_ID,
   VERIFY_GAME_NEW_CODE_BUTTON_ID,
   VERIFY_START_BUTTON_ID,
-  buildBioChallengeReply,
   buildGameVerifyReply,
+  buildOAuthNotConfiguredReply,
   buildPrivateOAuthReply,
 } from '../../bot/commands/verification/verification.commands.js';
 import type {
@@ -183,26 +179,6 @@ export function createDiscordVerificationRoleSync(
   };
 }
 
-function buildRobloxUsernameModal(): ModalBuilder {
-  const modal = new ModalBuilder()
-    .setCustomId(VERIFY_BIO_MODAL_ID)
-    .setTitle('Verify Roblox Account');
-
-  const input = new TextInputBuilder()
-    .setCustomId(VERIFY_BIO_USERNAME_INPUT_ID)
-    .setLabel('Roblox Username')
-    .setPlaceholder('e.g. Builderman (not display name)')
-    .setStyle(TextInputStyle.Short)
-    .setMinLength(3)
-    .setMaxLength(20)
-    .setRequired(true);
-
-  modal.addComponents(
-    new ActionRowBuilder<TextInputBuilder>().addComponents(input),
-  );
-  return modal;
-}
-
 export async function handleVerificationButtonInteraction(
   interaction: ButtonInteraction,
   verificationService: RobloxVerificationService,
@@ -220,45 +196,35 @@ export async function handleVerificationButtonInteraction(
 
   if (!interaction.guildId) {
     await interaction.reply({
-      content: 'verification only works inside the AACL server',
-      ephemeral: true,
+      content: 'Verification only works inside the SINGULARITY (SNG) server.',
+      flags: MessageFlags.Ephemeral,
     });
     return true;
   }
 
-  // Primary In-Game Verification flow when OAuth web flow is not enabled
+  // Retired legacy Bio Verify buttons on old messages -> direct users to /verify
   if (
-    (interaction.customId === VERIFY_START_BUTTON_ID ||
-      interaction.customId === VERIFY_BIO_OPEN_BUTTON_ID) &&
-    !verificationService.isOAuthWebEnabled()
+    interaction.customId === VERIFY_BIO_CHECK_BUTTON_ID ||
+    interaction.customId === VERIFY_BIO_NEW_CODE_BUTTON_ID
   ) {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    try {
-      const challenge = await verificationService.startGameVerification(
-        interaction.guildId,
-        interaction.user.id,
-      );
-      const reply = buildGameVerifyReply(challenge);
-      await interaction.editReply({
-        embeds: reply.embeds,
-        components: reply.components,
-      });
-    } catch (err) {
-      const message =
-        err instanceof DomainError
-          ? err.message
-          : 'couldnt start verification right now, try again';
-      if (!(err instanceof DomainError)) {
-        logger.error({ err }, 'Unhandled error in game verify start handler');
-      }
-      await interaction.editReply({ content: message });
-    }
+    await interaction.reply({
+      content:
+        '⚠️ Bio verification was retired after Roblox removed public bio access. Run `/verify` to link your account using the new official verification portal.',
+      flags: MessageFlags.Ephemeral,
+    });
     return true;
   }
 
-  // Regenerate a brand-new 6-char in-game code and edit the ephemeral card in place
+  // Regenerate a brand-new 6-char in-game code and edit the ephemeral card in place (when VERIFY_MODE=game)
   if (interaction.customId === VERIFY_GAME_NEW_CODE_BUTTON_ID) {
     await interaction.deferUpdate();
+    if (verificationService.getVerifyMode() !== 'game') {
+      await interaction.followUp({
+        content: 'In-game verification is currently disabled. Run `/verify` to use the official Roblox OAuth portal.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return true;
+    }
     try {
       const refreshed = await verificationService.regenerateGameVerification(
         interaction.guildId,
@@ -273,7 +239,7 @@ export async function handleVerificationButtonInteraction(
       const message =
         err instanceof DomainError
           ? err.message
-          : 'couldnt generate a new code right now, try again in a sec';
+          : 'Could not generate a new code right now, try again in a sec.';
       if (!(err instanceof DomainError)) {
         logger.error({ err }, 'Unhandled error in game new-code handler');
       }
@@ -285,21 +251,17 @@ export async function handleVerificationButtonInteraction(
     return true;
   }
 
-  // Legacy bio username modal when OAuth is enabled
-  if (interaction.customId === VERIFY_BIO_OPEN_BUTTON_ID) {
-    await interaction.showModal(buildRobloxUsernameModal());
-    return true;
-  }
+  // Both VERIFY_START_BUTTON_ID and legacy VERIFY_BIO_OPEN_BUTTON_ID route to the active VERIFY_MODE!
+  // Always defer ephemerally FIRST before any DB writes.
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  // Regenerate a brand-new bio code and edit the Step 2 embed in place
-  if (interaction.customId === VERIFY_BIO_NEW_CODE_BUTTON_ID) {
-    await interaction.deferUpdate();
+  if (verificationService.getVerifyMode() === 'game') {
     try {
-      const refreshed = await verificationService.regenerateBioVerification(
+      const challenge = await verificationService.startGameVerification(
         interaction.guildId,
         interaction.user.id,
       );
-      const reply = buildBioChallengeReply(refreshed);
+      const reply = buildGameVerifyReply(challenge);
       await interaction.editReply({
         embeds: reply.embeds,
         components: reply.components,
@@ -308,44 +270,22 @@ export async function handleVerificationButtonInteraction(
       const message =
         err instanceof DomainError
           ? err.message
-          : 'couldnt generate a new code right now, try again in a sec';
+          : 'Could not start verification right now, try again.';
       if (!(err instanceof DomainError)) {
-        logger.error({ err }, 'Unhandled error in bio new-code handler');
-      }
-      await interaction.followUp({
-        content: message,
-        flags: MessageFlags.Ephemeral,
-      });
-    }
-    return true;
-  }
-
-  // Check bio & complete verification
-  if (interaction.customId === VERIFY_BIO_CHECK_BUTTON_ID) {
-    await interaction.deferReply({ ephemeral: true });
-    try {
-      const done = await verificationService.completeBioVerification(
-        interaction.guildId,
-        interaction.user.id,
-      );
-      await interaction.editReply({
-        content: `verified as **@${done.robloxUsername}** (${done.accountAgeDays}d old). u got the **Verified** role, u can remove the code from ur bio now and play 1v1s!`,
-      });
-    } catch (err) {
-      const message =
-        err instanceof DomainError
-          ? err.message
-          : 'couldnt verify ur bio right now, try again in a sec';
-      if (!(err instanceof DomainError)) {
-        logger.error({ err }, 'Unhandled error in bio verify check handler');
+        logger.error({ err }, 'Unhandled error in game verify start handler');
       }
       await interaction.editReply({ content: message });
     }
     return true;
   }
 
-  // OAuth web flow when configured with public HTTPS URL — defer FIRST before DB writes
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  // Active mode: VERIFY_MODE=oauth (never silently flip to game mode)
+  if (!verificationService.isOAuthConfigured()) {
+    const setupReply = buildOAuthNotConfiguredReply();
+    await interaction.editReply({ embeds: setupReply.embeds });
+    return true;
+  }
+
   try {
     const session = await verificationService.createVerificationSession(
       interaction.guildId,
@@ -360,7 +300,7 @@ export async function handleVerificationButtonInteraction(
     const message =
       err instanceof DomainError
         ? err.message
-        : 'couldnt start verification right now, try again';
+        : 'Could not start verification right now, try again.';
     if (!(err instanceof DomainError)) {
       logger.error({ err }, 'Unhandled error in verify start button handler');
     }
@@ -372,48 +312,18 @@ export async function handleVerificationButtonInteraction(
 
 export async function handleVerificationModalSubmit(
   interaction: ModalSubmitInteraction,
-  verificationService: RobloxVerificationService,
-  logger: Logger,
+  _verificationService: RobloxVerificationService,
+  _logger: Logger,
 ): Promise<boolean> {
   if (interaction.customId !== VERIFY_BIO_MODAL_ID) {
     return false;
   }
 
-  if (!interaction.guildId) {
-    await interaction.reply({
-      content: 'verification only works inside the AACL server',
-      ephemeral: true,
-    });
-    return true;
-  }
-
-  await interaction.deferReply({ ephemeral: true });
-  const username = interaction.fields.getTextInputValue(
-    VERIFY_BIO_USERNAME_INPUT_ID,
-  );
-
-  try {
-    const challenge = await verificationService.startBioVerification(
-      interaction.guildId,
-      interaction.user.id,
-      username,
-    );
-    const reply = buildBioChallengeReply(challenge);
-    await interaction.editReply({
-      embeds: reply.embeds,
-      components: reply.components,
-    });
-  } catch (err) {
-    const message =
-      err instanceof DomainError
-        ? err.message
-        : 'couldnt look up that roblox user right now, try again';
-    if (!(err instanceof DomainError)) {
-      logger.error({ err }, 'Unhandled error in verify modal submit handler');
-    }
-    await interaction.editReply({ content: message });
-  }
-
+  await interaction.reply({
+    content:
+      '⚠️ Bio verification was retired. Please run `/verify` to connect your Roblox account via the new verification portal.',
+    flags: MessageFlags.Ephemeral,
+  });
   return true;
 }
 
