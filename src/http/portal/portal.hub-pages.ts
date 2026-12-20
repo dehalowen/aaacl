@@ -21,11 +21,11 @@ export function renderMatchesPage(data: PortalMatchesFeed): RenderedPortalPage {
   const extraStyles = `
 .mf-head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:20px}
 .mf-filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}
-.fpill{padding:7px 13px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer;background:rgba(124,58,237,0.12);border:1px solid var(--border);color:var(--muted);transition:all .16s ease}
+.fpill{padding:7px 13px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer;background:rgba(124,58,237,0.12);border:1px solid var(--border);color:var(--muted);transition:transform var(--ease-hover),background-color var(--ease-hover),border-color var(--ease-hover),color var(--ease-hover)}
 .fpill:hover,.fpill.active{background:linear-gradient(135deg,rgba(124,58,237,0.4),rgba(147,51,234,0.28));border-color:var(--border-bright);color:#fff}
-.mf-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
-.mf-card{background:rgba(10,8,20,0.82);border:1px solid var(--border);border-radius:16px;padding:18px;display:flex;flex-direction:column;justify-content:space-between;gap:12px;transition:transform .16s ease,border-color .16s ease}
-.mf-card:hover{transform:translateY(-2px);border-color:var(--border-bright)}
+.mf-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;perspective:1000px}
+.mf-card{background:rgba(10,8,20,0.82);border:1px solid var(--border);border-radius:16px;padding:18px;display:flex;flex-direction:column;justify-content:space-between;gap:12px;transition:transform 220ms var(--ease-out-expo),border-color var(--ease-hover)}
+@media(hover:hover) and (pointer:fine){.mf-card:hover{transform:translate3d(0,-3px,0);border-color:var(--border-bright)}}
 .mf-card.is-live{border-color:rgba(34,197,94,0.52);box-shadow:0 0 26px rgba(34,197,94,0.16)}
 .mf-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .mf-vs{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;background:rgba(5,5,10,0.58);border:1px solid rgba(255,255,255,0.06)}
@@ -52,7 +52,7 @@ export function renderMatchesPage(data: PortalMatchesFeed): RenderedPortalPage {
               const isDisputed =
                 m.status === 'DISPUTED' || m.status === 'UNDER_REVIEW';
               const statusBadge = isLive
-                ? `<span class="pill pill-emerald" style="padding:3px 10px;font-size:11px;"><span class="live-dot"></span>LIVE</span>`
+                ? `<span class="pill pill-emerald" style="padding:3px 10px;font-size:11px;display:inline-flex;align-items:center;gap:6px;"><span class="live-radar"></span>LIVE</span>`
                 : isDisputed
                   ? `<span class="pill pill-crimson" style="padding:3px 10px;font-size:11px;">DISPUTED</span>`
                   : `<span class="pill" style="padding:3px 10px;font-size:11px;">${escapeHtml(m.status)}</span>`;
@@ -67,7 +67,7 @@ export function renderMatchesPage(data: PortalMatchesFeed): RenderedPortalPage {
                   ? `${m.abilityName} vs ${m.opponentAbilityName}`
                   : m.abilityName;
 
-              return `<div class="mf-card${isLive ? ' is-live' : ''}" data-status="${escapeHtml(m.status)}" data-clip="${m.clipUrl ? '1' : '0'}">
+              return `<div class="mf-card card-3d${isLive ? ' is-live energy-ring' : ''}" data-status="${escapeHtml(m.status)}" data-clip="${m.clipUrl ? '1' : '0'}">
                 <div>
                   <div class="mf-top">
                     ${statusBadge}
@@ -152,6 +152,7 @@ export function renderMatchesPage(data: PortalMatchesFeed): RenderedPortalPage {
     bodyHtml,
     extraStyles,
     extraScript,
+    liveMatches: data.liveCount,
   });
 }
 
@@ -164,11 +165,11 @@ export function renderMetaPage(data: PortalMetaIntel, initialQuery = ''): Render
 .meta-controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:18px}
 .meta-search{flex:1;min-width:220px;padding:10px 14px;border-radius:12px;background:rgba(5,5,10,0.72);border:1px solid var(--border);color:#fff;font-size:14px;outline:none}
 .meta-search:focus{border-color:var(--border-bright)}
-.fpill{padding:7px 13px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer;background:rgba(124,58,237,0.12);border:1px solid var(--border);color:var(--muted)}
+.fpill{padding:7px 13px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer;background:rgba(124,58,237,0.12);border:1px solid var(--border);color:var(--muted);transition:transform var(--ease-hover),background-color var(--ease-hover),border-color var(--ease-hover),color var(--ease-hover)}
 .fpill.active,.fpill:hover{background:linear-gradient(135deg,rgba(124,58,237,0.4),rgba(147,51,234,0.28));border-color:var(--border-bright);color:#fff}
-.ab-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
-.ab-card{background:rgba(10,8,20,0.8);border:1px solid var(--border);border-radius:14px;padding:16px;transition:transform .16s ease,border-color .16s ease}
-.ab-card:hover{transform:translateY(-2px);border-color:var(--border-bright)}
+.ab-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;perspective:1000px}
+.ab-card{background:rgba(10,8,20,0.8);border:1px solid var(--border);border-radius:14px;padding:16px;transition:transform 220ms var(--ease-out-expo),border-color var(--ease-hover)}
+@media(hover:hover) and (pointer:fine){.ab-card:hover{transform:translate3d(0,-3px,0);border-color:var(--border-bright)}}
 .wr-bar{height:6px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;margin:8px 0}
 .wr-fill{height:100%;background:linear-gradient(90deg,var(--violet),var(--lilac))}
 @media(max-width:640px){.meta-grid{grid-template-columns:1fr}}
@@ -185,7 +186,7 @@ export function renderMetaPage(data: PortalMetaIntel, initialQuery = ''): Render
       : `<div class="ab-grid">
           ${data.abilities
             .map(
-              (ab) => `<div class="ab-card" data-name="${escapeHtml(ab.name.toLowerCase())}" data-tier="${escapeHtml(ab.tier)}">
+              (ab) => `<div class="ab-card card-3d" data-name="${escapeHtml(ab.name.toLowerCase())}" data-tier="${escapeHtml(ab.tier)}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                   <strong style="font-size:16px;color:#fff;">${escapeHtml(ab.name)}</strong>
                   <span class="pill ${ab.tier === 'P2W' ? 'pill-amber' : ''}" style="padding:2px 9px;font-size:10px;">${escapeHtml(ab.tier)}</span>
@@ -269,8 +270,17 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
   const extraStyles = `
 .cmp-pickers{display:grid;grid-template-columns:1fr auto 1fr;gap:14px;align-items:end;margin:18px 0 22px}
 .cmp-select{width:100%;padding:11px 14px;border-radius:12px;background:rgba(5,5,10,0.8);border:1px solid var(--border);color:#fff;font-size:14px}
-.cmp-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-.op-box{background:rgba(10,8,20,0.8);border:1px solid var(--border);border-radius:16px;padding:20px}
+.cmp-stage{position:relative;perspective:1100px;transform-style:preserve-3d}
+.cmp-grid{display:grid;grid-template-columns:1fr auto 1fr;gap:16px;align-items:stretch}
+.vs-slash-divider{display:flex;align-items:center;justify-content:center;position:relative;width:44px}
+.vs-slash-divider::before{content:"";position:absolute;top:6%;bottom:6%;width:2px;background:linear-gradient(180deg,transparent,#A855F7,#F3E8FF,#6D28D9,transparent);transform:rotate(12deg);box-shadow:0 0 18px rgba(168,85,247,0.8)}
+.vs-slash-badge{position:relative;z-index:2;padding:6px 10px;border-radius:999px;background:#090612;border:1px solid rgba(192,132,252,0.55);color:#F3E8FF;font-size:11px;font-weight:900;letter-spacing:.12em;box-shadow:0 0 20px rgba(124,58,237,0.45)}
+.op-box{background:rgba(10,8,20,0.82);border:1px solid var(--border);border-radius:16px;padding:20px;transition:transform 260ms var(--ease-out-expo),border-color var(--ease-hover)}
+@media(hover:hover) and (pointer:fine){
+  .op-box-a{transform:rotateY(6deg)}
+  .op-box-b{transform:rotateY(-6deg)}
+  .op-box-a:hover,.op-box-b:hover{transform:rotateY(0deg) translate3d(0,-4px,12px);border-color:var(--border-bright)}
+}
 .stat-row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.06);font-size:13px}
 .sim-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:14px}
 .sim-cell{background:rgba(5,5,10,0.65);border:1px solid var(--border);border-radius:12px;padding:12px;text-align:center}
@@ -278,7 +288,7 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
 .manual-inputs label{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:4px}
 .manual-inputs input{width:100%;padding:9px 12px;border-radius:10px;background:rgba(5,5,10,0.8);border:1px solid var(--border);color:#fff;font-size:14px}
 .radar-wrap{display:flex;justify-content:center;align-items:center;margin:18px 0}
-@media(max-width:740px){.cmp-pickers,.cmp-grid{grid-template-columns:1fr}}
+@media(max-width:740px){.cmp-pickers,.cmp-grid{grid-template-columns:1fr}.vs-slash-divider{width:100%;height:34px}.vs-slash-divider::before{width:60%;height:2px;top:auto;bottom:auto;transform:rotate(-4deg)}}
 `;
 
   const optionsHtml = (selectedId?: string) =>
@@ -292,11 +302,15 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
   const pA = data.playerA;
   const pB = data.playerB;
 
-  const renderOpBox = (p: PortalCompareData['playerA'], label: string) =>
+  const renderOpBox = (
+    p: PortalCompareData['playerA'],
+    label: string,
+    sideCls: 'op-box-a' | 'op-box-b',
+  ) =>
     p
-      ? `<div class="op-box">
+      ? `<div class="op-box card-3d ${sideCls}">
           <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.1em;">${label}</div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0 12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0 12px;" data-depth="1">
             <a href="/player/${encodeURIComponent(p.robloxUserId ?? p.discordId)}" style="font-size:20px;font-weight:900;color:#fff;">@${escapeHtml(p.robloxUsername)}</a>
             <span class="${rankClass(p.rankName)}">${escapeHtml(p.rankName)}</span>
           </div>
@@ -306,7 +320,7 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
           <div class="stat-row"><span class="muted">Win Rate</span><strong class="mono">${p.winRate}%</strong></div>
           <div class="stat-row"><span class="muted">Current / Best Streak</span><strong class="mono">${p.currentWinStreak}W / ${p.bestWinStreak}W</strong></div>
         </div>`
-      : `<div class="op-box" style="text-align:center;color:var(--muted);padding:34px;">Select an operator above (or use the manual ELO simulator below).</div>`;
+      : `<div class="op-box card-3d ${sideCls}" style="text-align:center;color:var(--muted);padding:34px;">Select an operator above (or use the manual ELO simulator below).</div>`;
 
   const simSeedA = pA?.elo ?? 1000;
   const simSeedB = pB?.elo ?? 1000;
@@ -354,9 +368,12 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
     </div>
   </form>
 
-  <div class="cmp-grid">
-    ${renderOpBox(pA, 'Operator A')}
-    ${renderOpBox(pB, 'Operator B')}
+  <div class="cmp-stage">
+    <div class="cmp-grid">
+      ${renderOpBox(pA, 'Operator A', 'op-box-a')}
+      <div class="vs-slash-divider" aria-hidden="true"><span class="vs-slash-badge">VS</span></div>
+      ${renderOpBox(pB, 'Operator B', 'op-box-b')}
+    </div>
   </div>
 
   ${
@@ -391,33 +408,54 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
       var ctx=rc.getContext('2d');
       var cx=160,cy=138,rad=92;
       var labels=['ELO','Win%','Streak','Peak','Exp'];
-      ctx.strokeStyle='rgba(192,132,252,0.18)';ctx.lineWidth=1;
-      for(var ring=1;ring<=4;ring++){
-        ctx.beginPath();
+      function drawRadar(scale){
+        ctx.clearRect(0,0,rc.width,rc.height);
+        ctx.strokeStyle='rgba(192,132,252,0.18)';ctx.lineWidth=1;
+        for(var ring=1;ring<=4;ring++){
+          ctx.beginPath();
+          for(var i=0;i<5;i++){
+            var a=(-Math.PI/2)+(i*Math.PI*2/5);
+            var x=cx+Math.cos(a)*rad*(ring/4),y=cy+Math.sin(a)*rad*(ring/4);
+            if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+          }
+          ctx.closePath();ctx.stroke();
+        }
+        ctx.fillStyle='#CBD5E1';ctx.font='700 11px sans-serif';ctx.textAlign='center';
         for(var i=0;i<5;i++){
           var a=(-Math.PI/2)+(i*Math.PI*2/5);
-          var x=cx+Math.cos(a)*rad*(ring/4),y=cy+Math.sin(a)*rad*(ring/4);
-          if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+          ctx.fillText(labels[i],cx+Math.cos(a)*(rad+18),cy+Math.sin(a)*(rad+18)+4);
         }
-        ctx.closePath();ctx.stroke();
-      }
-      ctx.fillStyle='#CBD5E1';ctx.font='700 11px sans-serif';ctx.textAlign='center';
-      for(var i=0;i<5;i++){
-        var a=(-Math.PI/2)+(i*Math.PI*2/5);
-        ctx.fillText(labels[i],cx+Math.cos(a)*(rad+18),cy+Math.sin(a)*(rad+18)+4);
-      }
-      function poly(vals,stroke,fill){
-        ctx.beginPath();
-        for(var i=0;i<5;i++){
-          var a=(-Math.PI/2)+(i*Math.PI*2/5);
-          var v=Math.max(0.08,Math.min(1,(vals[i]||0)/100));
-          var x=cx+Math.cos(a)*rad*v,y=cy+Math.sin(a)*rad*v;
-          if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+        function poly(vals,stroke,fill){
+          ctx.beginPath();
+          for(var i=0;i<5;i++){
+            var a=(-Math.PI/2)+(i*Math.PI*2/5);
+            var v=Math.max(0.08,Math.min(1,((vals[i]||0)/100)*scale));
+            var x=cx+Math.cos(a)*rad*v,y=cy+Math.sin(a)*rad*v;
+            if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+          }
+          ctx.closePath();ctx.fillStyle=fill;ctx.fill();ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke();
         }
-        ctx.closePath();ctx.fillStyle=fill;ctx.fill();ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke();
+        poly(payload.statsA,'#C084FC','rgba(192,132,252,0.22)');
+        poly(payload.statsB,'#22C55E','rgba(34,197,94,0.18)');
       }
-      poly(payload.statsA,'#C084FC','rgba(192,132,252,0.22)');
-      poly(payload.statsB,'#22C55E','rgba(34,197,94,0.18)');
+      var reducedR=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if(reducedR||typeof IntersectionObserver==='undefined'){
+        drawRadar(1);
+      }else{
+        drawRadar(0.08);
+        var ioR=new IntersectionObserver(function(es){
+          if(!es[0].isIntersecting)return;
+          ioR.disconnect();
+          var t0=performance.now();
+          function stepR(now){
+            var p=Math.min(1,(now-t0)/600);
+            drawRadar(1-Math.pow(1-p,4));
+            if(p<1)requestAnimationFrame(stepR);
+          }
+          requestAnimationFrame(stepR);
+        },{threshold:0.2});
+        ioR.observe(rc);
+      }
     }catch(e){}
   }
 
@@ -468,8 +506,9 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
 
 export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
   const extraStyles = `
-.pyramid{display:flex;flex-direction:column;gap:10px;margin:20px 0 26px}
-.tier-row{display:grid;grid-template-columns:120px 1fr 120px;align-items:center;gap:14px;padding:12px 16px;border-radius:14px;background:rgba(10,8,20,0.8);border:1px solid var(--border)}
+.pyramid{display:flex;flex-direction:column;gap:10px;margin:20px 0 26px;perspective:1000px;transform-style:preserve-3d}
+.tier-row{display:grid;grid-template-columns:120px 1fr 120px;align-items:center;gap:14px;padding:12px 16px;border-radius:14px;background:rgba(10,8,20,0.8);border:1px solid var(--border);transition:transform 220ms var(--ease-out-expo),border-color var(--ease-hover)}
+@media(hover:hover) and (pointer:fine){.tier-row:hover{transform:translate3d(0,-2px,10px);border-color:var(--border-bright)}}
 .tier-row.t-hi{border-color:rgba(250,204,21,0.52);box-shadow:0 0 26px rgba(250,204,21,0.16)}
 .tier-row.t-mid{border-color:rgba(192,132,252,0.4)}
 .tier-bar{height:10px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden}
@@ -486,8 +525,8 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
     .reverse()
     .map((t) => {
       const range = t.maxElo === null ? `${t.minElo}+ ELO` : `${t.minElo} – ${t.maxElo} ELO`;
-      const rowCls = t.rankNumber >= 10 ? ' t-hi' : t.rankNumber >= 7 ? ' t-mid' : '';
-      return `<div class="tier-row${rowCls}">
+      const rowCls = t.rankNumber >= 10 ? ' t-hi energy-ring' : t.rankNumber >= 7 ? ' t-mid' : '';
+      return `<div class="tier-row card-3d${rowCls}">
         <div><span class="${rankClass(t.name)}">${escapeHtml(t.name)}</span></div>
         <div>
           <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px;">
