@@ -138,78 +138,124 @@ export function renderAalLogoMark(
 
 /**
  * True CSS 3D Floating Hero Stage (`perspective: 1200px`, `preserve-3d`)
- * matching the transparent Orbital-Ring & Starburst white `AAL` logo directly over the black hole void:
- *   - NO purple rectangular background plate
- *   - Back lavender orbital ring arc (Z = -10px)
- *   - Subtle dark-violet depth shadow behind letters (Z = -6px)
- *   - Crisp pure white (#FFFFFF) diagonal-slash AAL wordmark (Z = 0px) with top-half/bottom-half lock-in
- *   - Floating front lavender orbital arc, 2 satellite dots & 2 four-point sparkle stars (Z = +14px)
+ * pixel-matched to the user's uploaded white diagonal-slash AAL + tapered lavender orbital logo:
+ *   - ZERO rectangular purple background plate — floats cleanly over the 3D WebGL2 black hole
+ *   - Exact upright wide geometric A1, A2, L proportions measured directly from the source artwork
+ *   - Bold tapered razor diagonal cut + sharp white swoosh blade (~ -12.7° axis)
+ *   - 3-layer solid 3D bevel extrusion (Z = -10px shadow, -6px deep violet, -3px electric bevel, 0px pure white face)
+ *   - True Z-separated tilted lavender ellipse: back arc (Z = -14px) & tapered front arc (Z = +16px)
+ *   - 2 3D specular-lit spherical satellite orbs & 2 curved 4-point cosmic sparkle stars
+ *   - Animated razor specular glint clipped along the exact slash axis
  */
 export function renderAalHero3DStage(): string {
   if (resolveCustomAalLogoPath()) {
     return `<div class="hero-3d-stage" id="hero-3d-stage">
       <div class="hero-3d-assembly" id="hero-3d-assembly">
-        <div class="hero-orbit-ring ring-a" aria-hidden="true"></div>
-        <div class="hero-orbit-ring ring-b" aria-hidden="true"></div>
         <div class="hero-layer-front">${renderAalLogoMark(148, 'aal-emblem', 'plate')}</div>
       </div>
     </div>`;
   }
 
-  // Exact matching proportions for the floating white diagonal-slash AAL + tilted lavender orbit (viewBox 0 0 360 190)
+  // Exact measured coordinates from the source 480x290 emblem (cropped cleanly into viewBox="30 78 396 212")
   const heroLetters = `
-    <path d="M98 62 L134 62 L159 144 L132 144 L126 122 L97 122 L90 144 L64 144 Z M103 103 L121 103 L112 76 Z" fill-rule="evenodd"/>
-    <path d="M168 62 L204 62 L229 144 L202 144 L196 122 L167 122 L160 144 L134 144 Z M173 103 L191 103 L182 76 Z" fill-rule="evenodd"/>
-    <path d="M235 62 L262 62 L262 122 L297 122 L297 144 L235 144 Z"/>
+    <path d="M130 131 L161 131 L201 235 L172 235 L165 214 L124 214 L117 235 L89 235 Z M145.5 158 L158 191 L133 191 Z" fill-rule="evenodd"/>
+    <path d="M230.5 131 L261.5 131 L301.5 235 L272.5 235 L265.5 214 L224.5 214 L217.5 235 L189.5 235 Z M246 158 L258.5 191 L233.5 191 Z" fill-rule="evenodd"/>
+    <path d="M308 131 L334 131 L334 212 L382 212 L382 235 L308 235 Z"/>
   `;
-  const heroStarTL = fourPointStarPath(76, 62, 11.5, 2.8);
-  const heroStarBR = fourPointStarPath(307, 152, 9.5, 2.4);
+
+  // Tapered razor swoosh blade slicing smoothly inside the diagonal negative-space wedge
+  const heroBladePath = 'M62 221 Q186 186 382 146 Q256 179 112 214 Z';
+
+  // Exact concave 4-point sparkle stars at (94,132) & (405,237)
+  const heroStarTL = fourPointStarPath(94, 132, 14, 3.6);
+  const heroStarBR = fourPointStarPath(405, 237, 11.5, 2.9);
+
+  // Clean rotated ellipse arcs centered at (226.5, 181), rx=193, ry=68, rotated -19.2 deg
+  // Left extremum (local -193,0), Right extremum (local +193,0)
+  const orbitBackArc = 'M-193 0 A193 68 0 0 1 193 0';
+  const orbitFrontArc = 'M193 0 A193 68 0 0 1 -193 0';
+
+  const clipDefs = (idPrefix: string) => `
+    <clipPath id="${idPrefix}-top"><polygon points="0,0 480,0 480,124 380,147 64,217 0,231"/></clipPath>
+    <clipPath id="${idPrefix}-bot"><polygon points="0,248 64,234 380,158 480,134 480,290 0,290"/></clipPath>
+  `;
+
+  const renderExtrudeLayer = (cls: string, idPrefix: string, fill: string) => `
+    <div class="hero-layer ${cls}" aria-hidden="true">
+      <svg width="436" height="233" viewBox="30 78 396 212" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>${clipDefs(idPrefix)}</defs>
+        <g fill="${fill}">
+          <g clip-path="url(#${idPrefix}-top)">${heroLetters}</g>
+          <g clip-path="url(#${idPrefix}-bot)">${heroLetters}</g>
+          <path d="${heroBladePath}"/>
+        </g>
+      </svg>
+    </div>`;
 
   return `<div class="hero-3d-stage" id="hero-3d-stage">
   <div class="hero-slash-flash" aria-hidden="true"></div>
   <div class="hero-3d-assembly" id="hero-3d-assembly">
-    <div class="hero-orbit-ring ring-a" aria-hidden="true"></div>
-    <div class="hero-orbit-ring ring-b" aria-hidden="true"></div>
-    <!-- Z = -10px: Back Orbital Ring Arc (lavender ellipse behind AAL) -->
+    <!-- Z = -14px: Back Orbital Ring Arc (passes behind upper AAL) -->
     <div class="hero-layer hero-z-back-orbit" aria-hidden="true">
-      <svg width="360" height="190" viewBox="0 0 360 190" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path class="aal-orbit-back" d="M36 144 C48 64, 240 18, 326 44" stroke="#B794F4" stroke-opacity="0.82" stroke-width="2.6" stroke-linecap="round"/>
-      </svg>
-    </div>
-    <!-- Z = -8px: Deep contrast shadow layer so white AAL pops sharply over the photon ring -->
-    <div class="hero-layer hero-z-shadow" aria-hidden="true">
-      <svg width="360" height="190" viewBox="0 0 360 190" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <clipPath id="aalhero-shad-top"><polygon points="0,0 360,0 360,46 42,140 0,140"/></clipPath>
-          <clipPath id="aalhero-shad-bot"><polygon points="0,146 58,146 360,52 360,190 0,190"/></clipPath>
-        </defs>
-        <g fill="rgba(5,4,10,0.72)">
-          <g clip-path="url(#aalhero-shad-top)">${heroLetters}</g>
-          <g clip-path="url(#aalhero-shad-bot)">${heroLetters}</g>
+      <svg width="436" height="233" viewBox="30 78 396 212" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <g transform="translate(226.5 181) rotate(-19.2)">
+          <path class="aal-orbit-back" d="${orbitBackArc}" stroke="#A78BFA" stroke-opacity="0.72" stroke-width="2.6" stroke-linecap="round"/>
         </g>
       </svg>
     </div>
-    <!-- Z = 0px: Crisp Pure White Floating Diagonal-Slash AAL Wordmark (no background plate) -->
+    <!-- Z = -10px / -6px / -3px: True Solid 3D Depth Extrusion Stack -->
+    ${renderExtrudeLayer('hero-z-shadow', 'aalhs', 'rgba(4,3,10,0.82)')}
+    ${renderExtrudeLayer('hero-z-bevel-2', 'aalhb2', '#3B1E78')}
+    ${renderExtrudeLayer('hero-z-bevel-1', 'aalhb1', '#6D28D9')}
+    <!-- Z = 0px: Pure Crisp White Floating AAL Face + Animated Slash Glint -->
     <div class="hero-layer hero-z-front">
-      <svg class="aal-emblem aal-hero-transparent" width="360" height="190" viewBox="0 0 360 190" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${escapeHtml(AAL_BRAND.fullName)}">
+      <svg class="aal-emblem aal-hero-transparent" width="436" height="233" viewBox="30 78 396 212" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${escapeHtml(AAL_BRAND.fullName)}">
         <defs>
-          <clipPath id="aalhero-top"><polygon points="0,0 360,0 360,44 282,66 44,136 0,136"/></clipPath>
-          <clipPath id="aalhero-bot"><polygon points="0,142 64,142 292,70 360,49 360,190 0,190"/></clipPath>
+          ${clipDefs('aalhf')}
+          <linearGradient id="aalhf-face" x1="89" y1="131" x2="382" y2="235" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#FFFFFF"/>
+            <stop offset="58%" stop-color="#F8FAFC"/>
+            <stop offset="100%" stop-color="#E9D5FF"/>
+          </linearGradient>
+          <linearGradient id="aalhf-blade" x1="62" y1="221" x2="382" y2="146" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#E9D5FF"/>
+            <stop offset="38%" stop-color="#FFFFFF"/>
+            <stop offset="100%" stop-color="#F5F3FF"/>
+          </linearGradient>
         </defs>
-        <g fill="#FFFFFF">
-          <g clip-path="url(#aalhero-top)" class="aal-half-top">${heroLetters}</g>
-          <g clip-path="url(#aalhero-bot)" class="aal-half-bot">${heroLetters}</g>
+        <g fill="url(#aalhf-face)">
+          <g clip-path="url(#aalhf-top)" class="aal-half-top">${heroLetters}</g>
+          <g clip-path="url(#aalhf-bot)" class="aal-half-bot">${heroLetters}</g>
         </g>
+        <path class="aal-blade-glint" d="${heroBladePath}" fill="url(#aalhf-blade)"/>
       </svg>
     </div>
-    <!-- Z = +14px: Floating Front Orbital Arc, 2 Circular Satellite Dots & 2 Four-Point Sparkle Stars -->
+    <!-- Z = +16px: Floating Front Orbital Arc, 2 Specular-Lit Satellite Orbs & 2 Curved 4-Point Stars -->
     <div class="hero-layer hero-z-float" aria-hidden="true">
-      <svg width="360" height="190" viewBox="0 0 360 190" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path class="aal-orbit-front" d="M36 144 C56 184, 294 148, 326 44" stroke="#B794F4" stroke-width="2.8" stroke-linecap="round"/>
-        <circle class="aal-sat-glide aal-sat-1" cx="76" cy="166" r="6.8" fill="#C4B5FD"/>
-        <circle class="aal-sat-glide aal-sat-2" cx="268" cy="36" r="6.8" fill="#C4B5FD"/>
-        <path class="aal-star aal-star-1" d="${heroStarTL}" fill="#A78BFA"/>
-        <path class="aal-star aal-star-2" d="${heroStarBR}" fill="#A78BFA"/>
+      <svg width="436" height="233" viewBox="30 78 396 212" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="aalhf-orbit" x1="44" y1="243" x2="409" y2="116" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.72"/>
+            <stop offset="50%" stop-color="#C4B5FD"/>
+            <stop offset="100%" stop-color="#DDD6FE"/>
+          </linearGradient>
+          <radialGradient id="aalhf-orb" cx="35%" cy="32%" r="68%">
+            <stop offset="0%" stop-color="#F5F3FF"/>
+            <stop offset="48%" stop-color="#C4B5FD"/>
+            <stop offset="100%" stop-color="#7C3AED"/>
+          </radialGradient>
+        </defs>
+        <g transform="translate(226.5 181) rotate(-19.2)">
+          <path class="aal-orbit-front" d="${orbitFrontArc}" stroke="url(#aalhf-orbit)" stroke-width="4.2" stroke-linecap="round"/>
+        </g>
+        <g class="aal-sat-glide aal-sat-1">
+          <circle cx="102" cy="271" r="8.6" fill="url(#aalhf-orb)"/>
+        </g>
+        <g class="aal-sat-glide aal-sat-2">
+          <circle cx="351" cy="95" r="8.6" fill="url(#aalhf-orb)"/>
+        </g>
+        <path class="aal-star aal-star-1" d="${heroStarTL}" fill="#B794F4"/>
+        <path class="aal-star aal-star-2" d="${heroStarBR}" fill="#B794F4"/>
       </svg>
     </div>
   </div>
