@@ -102,16 +102,15 @@ a{color:var(--lilac);text-decoration:none;transition:color var(--ease-hover)}
 .card-3d{perspective:1000px;transform-style:preserve-3d;will-change:transform}
 [data-depth="1"]{transform:translateZ(14px)}
 [data-depth="2"]{transform:translateZ(26px)}
-/* 3D Extruded Orbital AAL Hero Stage */
-.hero-3d-stage{position:relative;perspective:1200px;width:290px;height:194px;margin:0 auto 22px;display:flex;align-items:center;justify-content:center}
-.hero-3d-assembly{position:relative;width:290px;height:184px;transform-style:preserve-3d;transition:transform 220ms var(--ease-out-expo);will-change:transform}
+/* 3D Floating Transparent Orbital AAL Hero Stage */
+.hero-3d-stage{position:relative;perspective:1200px;width:min(360px,92vw);height:194px;margin:0 auto 14px;display:flex;align-items:center;justify-content:center}
+.hero-3d-assembly{position:relative;width:100%;height:190px;transform-style:preserve-3d;transition:transform 220ms var(--ease-out-expo);will-change:transform}
 .hero-layer{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
-.hero-z-shadow{transform:translateZ(-14px)}
+.hero-layer svg{max-width:100%;height:auto}
+.hero-z-shadow{transform:translateZ(-8px) translate3d(2px,4px,0)}
 .hero-z-back-orbit{transform:translateZ(-10px)}
-.hero-z-bevel-2{transform:translateZ(-8px)}
-.hero-z-bevel-1{transform:translateZ(-4px)}
-.hero-z-front{transform:translateZ(0px);pointer-events:auto}
-.hero-z-float{transform:translateZ(14px);overflow:hidden;border-radius:18px}
+.hero-z-front{transform:translateZ(0px);pointer-events:auto;filter:drop-shadow(0 6px 20px rgba(5,4,10,0.82)) drop-shadow(0 0 18px rgba(168,85,247,0.34))}
+.hero-z-float{transform:translateZ(14px);overflow:visible}
 .hero-orbit-ring{position:absolute;left:50%;top:50%;width:296px;height:296px;margin:-148px 0 0 -148px;border-radius:50%;border:1.5px solid rgba(192,132,252,0.34);pointer-events:none}
 .hero-orbit-ring.ring-a{transform:rotateX(72deg) rotateZ(-12deg);animation:aalOrbRingA 14s linear infinite}
 .hero-orbit-ring.ring-b{width:336px;height:336px;margin:-168px 0 0 -168px;border-color:rgba(237,233,254,0.20);transform:rotateX(76deg) rotateZ(14deg);animation:aalOrbRingB 20s linear infinite reverse}
