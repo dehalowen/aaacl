@@ -138,9 +138,13 @@ vec4 renderBlackHole(vec2 fragCoord) {
     float k = rippleAge / 0.65;
     vec2 pUv = (uPulsePos - 0.5) * vec2(uResolution.x / min(uResolution.x, uResolution.y), uResolution.y / min(uResolution.x, uResolution.y));
     float d = length(uv - pUv);
-    float ringR = mix(0.03, 0.75, 1.0 - pow(1.0 - k, 3.0));
-    float wave = exp(-pow((d - ringR) * 28.0, 2.0)) * (1.0 - k);
-    uv += normalize(uv - pUv + 0.0001) * wave * 0.024;
+    float ringR = mix(0.03, 0.75, 1.0 - pow(max(1.0 - k, 0.0), 3.0));
+    float ringD = (d - ringR) * 28.0;
+    float wave = exp(-(ringD * ringD)) * (1.0 - k);
+    vec2 pDiff = uv - pUv;
+    float pLen = length(pDiff);
+    vec2 pDir = pLen > 1e-4 ? pDiff / pLen : vec2(1.0, 0.0);
+    uv += pDir * wave * 0.024;
   }
 
   // Interactive 3D camera: smooth yaw/pitch from mouse + scroll dive
@@ -206,9 +210,11 @@ vec4 renderBlackHole(vec2 fragCoord) {
       float rings = 0.62 + 0.38 * sin(r * 13.5 - uTime * 1.4 + turb * 5.2);
 
       // Relativistic Doppler beaming (approaching side glows incandescent white-violet)
-      vec3 tangent = normalize(vec3(-pos.z, 0.0, pos.x));
+      vec3 horiz = vec3(-pos.z, 0.0, pos.x);
+      float hLen = length(horiz);
+      vec3 tangent = hLen > 1e-4 ? horiz / hLen : vec3(1.0, 0.0, 0.0);
       float doppler = clamp(dot(tangent, -dir) * 0.5 + 0.5, 0.0, 1.0);
-      float beamBoost = mix(0.55, 1.95, pow(doppler, 1.65));
+      float beamBoost = mix(0.55, 1.95, pow(max(doppler, 0.0), 1.65));
 
       // Palette: white-violet inner core -> #A855F7 -> #6326F6 -> dark crimson-violet outer edge
       vec3 innerCol = vec3(0.97, 0.94, 1.0);
@@ -231,7 +237,8 @@ vec4 renderBlackHole(vec2 fragCoord) {
   }
 
   // Crisp glowing Einstein photon ring at critical lensing radius
-  float photonRing = exp(-pow((minR - rs * 1.13) * 14.5, 2.0));
+  float pRingDist = (minR - rs * 1.13) * 14.5;
+  float photonRing = exp(-(pRingDist * pRingDist));
   vec3 photonCol = vec3(0.97, 0.94, 1.0) * photonRing * (0.92 + uEnergy * 0.25);
 
   vec3 bg = hitHorizon ? vec3(0.008, 0.006, 0.015) : deepSpaceBackdrop(dir, uv, uTime, uScrollVel);
@@ -242,8 +249,9 @@ vec4 renderBlackHole(vec2 fragCoord) {
     float k = rippleAge / 0.65;
     vec2 pUv = (uPulsePos - 0.5) * vec2(uResolution.x / min(uResolution.x, uResolution.y), uResolution.y / min(uResolution.x, uResolution.y));
     float d = length(uv - pUv);
-    float ringR = mix(0.03, 0.75, 1.0 - pow(1.0 - k, 3.0));
-    float glow = exp(-pow((d - ringR) * 34.0, 2.0)) * (1.0 - k);
+    float ringR = mix(0.03, 0.75, 1.0 - pow(max(1.0 - k, 0.0), 3.0));
+    float gDist = (d - ringR) * 34.0;
+    float glow = exp(-(gDist * gDist)) * (1.0 - k);
     finalCol += vec3(0.75, 0.52, 0.99) * glow * 0.42;
   }
 
@@ -456,10 +464,35 @@ export function buildAalSpace3DScript(): string {
     gl.drawArrays(gl.TRIANGLES,0,3);
   }
 
+  function disposeWebGL(){
+    if(rafId){cancelAnimationFrame(rafId);rafId=0;}
+    if(gl){
+      try{
+        if(buf){gl.deleteBuffer(buf);buf=null;}
+        if(prog){gl.deleteProgram(prog);prog=null;}
+        var loseExt=gl.getExtension('WEBGL_lose_context');
+        if(loseExt)loseExt.loseContext();
+      }catch(e){}
+      gl=null;prog=null;buf=null;
+    }
+  }
+
+  function replaceCanvas(){
+    if(!canvas||!canvas.parentNode)return canvas;
+    canvas.removeEventListener('webglcontextlost',onContextLost);
+    var fresh=canvas.cloneNode(false);
+    canvas.parentNode.replaceChild(fresh,canvas);
+    canvas=fresh;
+    canvas.addEventListener('webglcontextlost',onContextLost,false);
+    return canvas;
+  }
+
   function onContextLost(ev){
     ev.preventDefault();
+    if(rafId){cancelAnimationFrame(rafId);rafId=0;}
     using2D=true;
     gl=null;prog=null;buf=null;
+    replaceCanvas();
     resizeCanvas();
     render2DFallback((performance.now()-startTime)*0.001);
   }
@@ -512,22 +545,20 @@ export function buildAalSpace3DScript(): string {
       syncToggleLabel();
       if(window.aalSparkBurst)window.aalSparkBurst(ev.clientX,ev.clientY);
       if(fxMode==='lite'){
+        disposeWebGL();
+        replaceCanvas();
         using2D=true;
         resizeCanvas();
         render2DFallback((performance.now()-startTime)*0.001);
       }else{
-        if(!gl&&canvas.parentNode){
-          var fresh=canvas.cloneNode(false);
-          canvas.removeEventListener('webglcontextlost',onContextLost);
-          canvas.parentNode.replaceChild(fresh,canvas);
-          canvas=fresh;
-          canvas.addEventListener('webglcontextlost',onContextLost,false);
-        }
+        disposeWebGL();
+        replaceCanvas();
         if(initWebGL()){
           resizeCanvas();
           if(reduced){drawGL(0.0);}
           else if(!paused&&!disposed&&!rafId){lastFrame=performance.now();rafId=requestAnimationFrame(tick);}
         }else{
+          replaceCanvas();
           using2D=true;
           resizeCanvas();
           render2DFallback((performance.now()-startTime)*0.001);
@@ -587,13 +618,7 @@ export function buildAalSpace3DScript(): string {
     window.removeEventListener('pointermove',onPointerMove);
     document.removeEventListener('click',onSpaceClick);
     canvas.removeEventListener('webglcontextlost',onContextLost);
-    if(gl){
-      try{
-        if(buf)gl.deleteBuffer(buf);
-        if(prog)gl.deleteProgram(prog);
-      }catch(e){}
-      gl=null;prog=null;buf=null;
-    }
+    disposeWebGL();
   }
   window.addEventListener('pagehide',dispose,{once:true});
 })();`;

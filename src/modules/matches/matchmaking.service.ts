@@ -1017,8 +1017,58 @@ export class MatchmakingService {
     }
 
     // Atomic single-transaction state claim + ELO update when Prisma atomic store is available
+    // P0.2: When requireModClipApproval is enabled, hold ELO until a Moderator clicks Verify Clip in #1v1-clips.
     let finalizedMatch: Match;
     let eloOutcome: ApplyRankedMatchOutcomeResult;
+
+    if (policy.requireModClipApproval) {
+      if (this.store.holdForModClipApproval) {
+        finalizedMatch = await this.store.holdForModClipApproval(
+          match.id,
+          params.confirmerDiscordId,
+          now,
+        );
+      } else {
+        const held = await this.store.claimConfirmTransition(
+          match.id,
+          params.confirmerDiscordId,
+          now,
+        );
+        if (!held.claimed) {
+          throw new ConflictError(
+            'this match was already confirmed',
+            'ALREADY_CONFIRMED',
+          );
+        }
+        finalizedMatch = held.match;
+      }
+      await this.scheduler.cancel(buildConfirmTimeoutDedupeKey(match.id));
+      const [pA, pB] = await Promise.all([
+        this.getPlayerCardStats(params.guildId, match.playerADiscordId, now),
+        this.getPlayerCardStats(params.guildId, match.playerBDiscordId, now),
+      ]);
+      eloOutcome = {
+        alreadyApplied: false,
+        matchId: match.id,
+        matchCode: match.matchCode,
+        playerADiscordId: match.playerADiscordId,
+        playerBDiscordId: match.playerBDiscordId,
+        eloBeforeA: pA.profile.elo,
+        eloAfterA: pA.profile.elo,
+        deltaA: 0,
+        burnedPenaltyA: 0,
+        eloBeforeB: pB.profile.elo,
+        eloAfterB: pB.profile.elo,
+        deltaB: 0,
+        burnedPenaltyB: 0,
+      };
+      return {
+        match: finalizedMatch,
+        playerA: pA,
+        playerB: pB,
+        eloOutcome,
+      };
+    }
 
     if (this.eloService.supportsAtomicMatchClaim()) {
       const atomicRes = await this.eloService.applyMatchOutcomeWithAtomicClaim({
@@ -1277,26 +1327,61 @@ export class MatchmakingService {
 
     await this.scheduler.cancel(buildConfirmTimeoutDedupeKey(match.id));
 
-    const eloOutcome = await this.eloService.applyRankedMatchOutcome({
-      guildId: match.guildId,
-      matchId: match.id,
-      matchCode: match.matchCode,
-      playerADiscordId: match.playerADiscordId,
-      playerBDiscordId: match.playerBDiscordId,
-      pointsA,
-      pointsB,
-      priorMatches24h: match.priorMatches24h,
-      forfeitOffenderDiscordId: offenderDiscordId,
-      note: queueBanReason,
-      now,
-    });
+    let finalizedMatch: Match;
+    let eloOutcome: ApplyRankedMatchOutcomeResult;
+    if (this.eloService.supportsAtomicMatchClaim()) {
+      const atomicRes = await this.eloService.applyMatchOutcomeWithAtomicClaim({
+        input: {
+          guildId: match.guildId,
+          matchId: match.id,
+          matchCode: match.matchCode,
+          playerADiscordId: match.playerADiscordId,
+          playerBDiscordId: match.playerBDiscordId,
+          pointsA,
+          pointsB,
+          priorMatches24h: match.priorMatches24h,
+          forfeitOffenderDiscordId: offenderDiscordId,
+          note: queueBanReason,
+          now,
+        },
+        expectedStatuses: ['FORFEITED'],
+        nextStatus: 'FORFEITED',
+        matchUpdate: {
+          pointsA,
+          pointsB,
+          winnerDiscordId,
+          resultSource,
+          confirmTimerPaused: false,
+          completedAt: now,
+        },
+      });
+      if (!atomicRes.claimed) {
+        return null;
+      }
+      finalizedMatch = atomicRes.match;
+      eloOutcome = atomicRes.eloOutcome;
+    } else {
+      eloOutcome = await this.eloService.applyRankedMatchOutcome({
+        guildId: match.guildId,
+        matchId: match.id,
+        matchCode: match.matchCode,
+        playerADiscordId: match.playerADiscordId,
+        playerBDiscordId: match.playerBDiscordId,
+        pointsA,
+        pointsB,
+        priorMatches24h: match.priorMatches24h,
+        forfeitOffenderDiscordId: offenderDiscordId,
+        note: queueBanReason,
+        now,
+      });
 
-    const finalizedMatch = await this.store.updateMatchFinalElo(match.id, {
-      playerAEloAfter: eloOutcome.eloAfterA,
-      playerBEloAfter: eloOutcome.eloAfterB,
-      playerAEloDelta: eloOutcome.deltaA,
-      playerBEloDelta: eloOutcome.deltaB,
-    });
+      finalizedMatch = await this.store.updateMatchFinalElo(match.id, {
+        playerAEloAfter: eloOutcome.eloAfterA,
+        playerBEloAfter: eloOutcome.eloAfterB,
+        playerAEloDelta: eloOutcome.deltaA,
+        playerBEloDelta: eloOutcome.deltaB,
+      });
+    }
 
     if (finalizedMatch.threadId) {
       await this.scheduler.schedule({
@@ -1893,24 +1978,58 @@ export class MatchmakingService {
       throw new ConflictError('this match was already finalized', 'ALREADY_FINALIZED');
     }
 
-    const eloOutcome = await this.eloService.applyRankedMatchOutcome({
-      guildId: params.guildId,
-      matchId: match.id,
-      matchCode: match.matchCode,
-      playerADiscordId: match.playerADiscordId,
-      playerBDiscordId: match.playerBDiscordId,
-      pointsA,
-      pointsB,
-      priorMatches24h: match.priorMatches24h,
-      now,
-    });
+    let eloOutcome: ApplyRankedMatchOutcomeResult;
+    let finalizedMatch: Match;
+    if (this.eloService.supportsAtomicMatchClaim()) {
+      const atomicRes = await this.eloService.applyMatchOutcomeWithAtomicClaim({
+        input: {
+          guildId: params.guildId,
+          matchId: match.id,
+          matchCode: match.matchCode,
+          playerADiscordId: match.playerADiscordId,
+          playerBDiscordId: match.playerBDiscordId,
+          pointsA,
+          pointsB,
+          priorMatches24h: match.priorMatches24h,
+          now,
+        },
+        expectedStatuses: ['COMPLETED'],
+        nextStatus: 'COMPLETED',
+        matchUpdate: {
+          submittedByDiscordId: params.submitterDiscordId,
+          pointsA,
+          pointsB,
+          winnerDiscordId,
+          resultSource: 'PLAYER_CONFIRMED',
+          confirmTimerPaused: false,
+          completedAt: now,
+        },
+      });
+      if (!atomicRes.claimed) {
+        throw new ConflictError('this match was already finalized', 'ALREADY_FINALIZED');
+      }
+      eloOutcome = atomicRes.eloOutcome;
+      finalizedMatch = atomicRes.match;
+    } else {
+      eloOutcome = await this.eloService.applyRankedMatchOutcome({
+        guildId: params.guildId,
+        matchId: match.id,
+        matchCode: match.matchCode,
+        playerADiscordId: match.playerADiscordId,
+        playerBDiscordId: match.playerBDiscordId,
+        pointsA,
+        pointsB,
+        priorMatches24h: match.priorMatches24h,
+        now,
+      });
 
-    const finalizedMatch = await this.store.updateMatchFinalElo(match.id, {
-      playerAEloAfter: eloOutcome.eloAfterA,
-      playerBEloAfter: eloOutcome.eloAfterB,
-      playerAEloDelta: eloOutcome.deltaA,
-      playerBEloDelta: eloOutcome.deltaB,
-    });
+      finalizedMatch = await this.store.updateMatchFinalElo(match.id, {
+        playerAEloAfter: eloOutcome.eloAfterA,
+        playerBEloAfter: eloOutcome.eloAfterB,
+        playerAEloDelta: eloOutcome.deltaA,
+        playerBEloDelta: eloOutcome.deltaB,
+      });
+    }
 
     if (finalizedMatch.threadId) {
       await this.scheduler.schedule({

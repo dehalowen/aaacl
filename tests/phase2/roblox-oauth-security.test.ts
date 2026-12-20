@@ -219,9 +219,11 @@ describe('Phase 2: Roblox OAuth 2.0 + OIDC RS256 JWKS + PKCE & Replay Defense', 
     nextNonceToSign = nonce;
 
     // 2. Hit /callback -> verifies RS256 id_token + nonce + userinfo + account age
+    const csrfCookie = String(startRes.headers['set-cookie'] ?? '').split(';')[0] ?? '';
     const callbackRes = await app.inject({
       method: 'GET',
       url: `/api/v1/oauth/roblox/callback?code=auth_code_abc&state=${encodeURIComponent(state)}`,
+      headers: { cookie: csrfCookie },
     });
     expect(callbackRes.statusCode).toBe(200);
     expect(callbackRes.body).toContain('VERIFIED OPERATOR');
@@ -275,9 +277,11 @@ describe('Phase 2: Roblox OAuth 2.0 + OIDC RS256 JWKS + PKCE & Replay Defense', 
     const state = authorizeUrl.searchParams.get('state')!;
     nextNonceToSign = 'tampered-evil-nonce';
 
+    const nonceCsrf = String(startRes.headers['set-cookie'] ?? '').split(';')[0] ?? '';
     const tamperedRes = await app.inject({
       method: 'GET',
       url: `/api/v1/oauth/roblox/callback?code=xyz&state=${encodeURIComponent(state)}`,
+      headers: { cookie: nonceCsrf },
     });
     expect(tamperedRes.statusCode).toBe(401);
     expect(tamperedRes.body).toContain('ROBLOX_NONCE_MISMATCH');
@@ -313,14 +317,17 @@ describe('Phase 2: Roblox OAuth 2.0 + OIDC RS256 JWKS + PKCE & Replay Defense', 
     const state = authorizeUrl.searchParams.get('state')!;
     nextNonceToSign = authorizeUrl.searchParams.get('nonce')!;
 
+    const replayCsrf = String(startRes.headers['set-cookie'] ?? '').split(';')[0] ?? '';
     const [resA, resB] = await Promise.all([
       app.inject({
         method: 'GET',
         url: `/api/v1/oauth/roblox/callback?code=same_code&state=${encodeURIComponent(state)}`,
+        headers: { cookie: replayCsrf },
       }),
       app.inject({
         method: 'GET',
         url: `/api/v1/oauth/roblox/callback?code=same_code&state=${encodeURIComponent(state)}`,
+        headers: { cookie: replayCsrf },
       }),
     ]);
 

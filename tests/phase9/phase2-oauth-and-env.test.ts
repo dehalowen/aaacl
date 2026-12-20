@@ -185,9 +185,11 @@ describe('Phase 2: Hardened Env, Roblox OAuth 2.0 Migration, XSS Escaping & Game
 
     // 2. Callback escapes XSS payload & persists avatarUrl
     nextRoleSyncWarning = 'Missing ManageRoles permission';
+    const csrfCookie = String(startRes.headers['set-cookie'] ?? '').split(';')[0] ?? '';
     const cbRes = await server.inject({
       method: 'GET',
       url: `/auth/roblox/callback?code=auth_code_1&state=${encodeURIComponent(loc.searchParams.get('state')!)}`,
+      headers: { cookie: csrfCookie },
     });
     expect(cbRes.statusCode).toBe(200);
     expect(cbRes.headers['content-type']).toContain('text/html');
@@ -215,9 +217,11 @@ describe('Phase 2: Hardened Env, Roblox OAuth 2.0 Migration, XSS Escaping & Game
       url: `/auth/roblox/start?state=${encodeURIComponent(sess2.sessionToken)}`,
     });
     const state2 = new URL(start2.headers.location as string).searchParams.get('state')!;
+    const csrf2 = String(start2.headers['set-cookie'] ?? '').split(';')[0] ?? '';
     const bannedRes = await server.inject({
       method: 'GET',
       url: `/auth/roblox/callback?code=auth_code_2&state=${encodeURIComponent(state2)}`,
+      headers: { cookie: csrf2 },
     });
     expect(bannedRes.statusCode).toBe(403);
     expect(bannedRes.body).toContain('Roblox Account Banned');

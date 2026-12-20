@@ -82,7 +82,7 @@ export function buildSearchPanelPayload(counts: {
         '• video clip (youtube or medal.tv) is required on every ranked 1v1',
       ].join('\n'),
     )
-    .setFooter({ text: 'Ability Arena League (AAL) • manual challenge still works via /1vs1-create' })
+    .setFooter({ text: 'Ability Arena League (AAL) • direct challenge via /1v1 @player' })
     .setTimestamp();
 
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(

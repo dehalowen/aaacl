@@ -225,7 +225,7 @@ const CMD_PALETTE_SCRIPT = `
     {label:'Live Match Center',sub:'Matches & Clips',href:'/matches',tag:'Page'},
     {label:'Ability Meta Intel',sub:'F2P & P2W Pool',href:'/meta',tag:'Page'},
     {label:'Compare & ELO Simulator',sub:'Tale of the Tape',href:'/compare',tag:'Page'},
-    {label:'Rank Pyramid (r1-r10)',sub:'ELO Calculator',href:'/ranks',tag:'Page'}
+    {label:'Rank Pyramid (r1-r10 & MAX)',sub:'ELO Calculator',href:'/ranks',tag:'Page'}
   ];
   function clearEl(el){while(el.firstChild)el.removeChild(el.firstChild);}
   function renderList(list,emptyMsg){

@@ -1,4 +1,24 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+
+const OAUTH_CSRF_COOKIE = 'aal_oauth_csrf';
+const OAUTH_CSRF_TTL_MS = 10 * 60 * 1000;
+const OAUTH_CSRF_MAX_ENTRIES = 1000;
+
+function hashCsrfToken(token: string): string {
+  return createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) return decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return null;
+}
 import { DomainError } from '../../shared/errors.js';
 import type {
   RobloxVerificationService,
@@ -204,6 +224,17 @@ export function registerRobloxOAuthRoutes(
     },
   );
 
+  // Bounded TTL map binding Roblox OAuth authorize redirects to the initiating browser cookie (P1.7)
+  const csrfByStateHash = new Map<string, { cookieHash: string; expiresAt: number }>();
+  const pruneCsrfMap = (nowMs: number) => {
+    if (csrfByStateHash.size <= OAUTH_CSRF_MAX_ENTRIES) return;
+    for (const [k, v] of csrfByStateHash.entries()) {
+      if (v.expiresAt <= nowMs || csrfByStateHash.size > OAUTH_CSRF_MAX_ENTRIES) {
+        csrfByStateHash.delete(k);
+      }
+    }
+  };
+
   const handleOAuthStart = async (
     request: FastifyRequest<{ Querystring: { state?: string; session?: string } }>,
     reply: FastifyReply,
@@ -213,6 +244,30 @@ export function registerRobloxOAuthRoutes(
     const token = request.query.state ?? request.query.session ?? '';
     try {
       const authorizeUrl = await verificationService.resolveStartRedirectUrl(token);
+      const csrfToken = randomBytes(24).toString('base64url');
+      const cookieHash = hashCsrfToken(csrfToken);
+      const nowMs = Date.now();
+      pruneCsrfMap(nowMs);
+      try {
+        const parsed = new URL(authorizeUrl);
+        const oauthState = parsed.searchParams.get('state');
+        if (oauthState) {
+          csrfByStateHash.set(hashCsrfToken(oauthState), {
+            cookieHash,
+            expiresAt: nowMs + OAUTH_CSRF_TTL_MS,
+          });
+        }
+      } catch {
+        // ignore URL parse edge cases
+      }
+      const isHttps =
+        request.protocol === 'https' ||
+        String(request.headers['x-forwarded-proto'] ?? '').includes('https') ||
+        (process.env.PUBLIC_BASE_URL ?? '').startsWith('https://');
+      reply.header(
+        'Set-Cookie',
+        `${OAUTH_CSRF_COOKIE}=${csrfToken}; HttpOnly; SameSite=Lax; Path=/auth/roblox; Max-Age=600${isHttps ? '; Secure' : ''}`,
+      );
       return reply.redirect(authorizeUrl, 302);
     } catch (err) {
       const statusCode = err instanceof DomainError ? err.statusCode : 500;
@@ -268,12 +323,53 @@ export function registerRobloxOAuthRoutes(
     const code = request.query.code ?? '';
     const state = request.query.state ?? '';
 
+    const clearCsrfCookie = () => {
+      reply.header(
+        'Set-Cookie',
+        `${OAUTH_CSRF_COOKIE}=; HttpOnly; SameSite=Lax; Path=/auth/roblox; Max-Age=0`,
+      );
+    };
+
+    let csrfKeyToDelete: string | null = null;
+    if (state) {
+      const sHash = hashCsrfToken(state);
+      const expected = csrfByStateHash.get(sHash);
+      if (expected) {
+        const providedCookie = parseCookieValue(request.headers.cookie, OAUTH_CSRF_COOKIE);
+        const matches =
+          expected.expiresAt > Date.now() &&
+          Boolean(providedCookie) &&
+          (() => {
+            const a = Buffer.from(hashCsrfToken(providedCookie!), 'hex');
+            const b = Buffer.from(expected.cookieHash, 'hex');
+            return a.length === b.length && timingSafeEqual(a, b);
+          })();
+        if (!matches) {
+          csrfByStateHash.delete(sHash);
+          clearCsrfCookie();
+          const rendered = renderer.renderError({
+            statusCode: 403,
+            code: 'OAUTH_CSRF_MISMATCH',
+            heading: 'Verification Session Mismatch',
+            message: 'Browser session check failed. Please run /verify in Discord and open the link in the same browser.',
+          });
+          setOAuthSecurityHeaders(reply, rendered.csp);
+          return reply
+            .status(403)
+            .type('text/html; charset=utf-8')
+            .send(rendered.html);
+        }
+        csrfKeyToDelete = sHash;
+      }
+    }
+
     try {
       const result = await verificationService.handleOAuthCallback({
         code,
         state,
       });
 
+      clearCsrfCookie();
       const rendered = renderer.renderSuccess(result);
       setOAuthSecurityHeaders(reply, rendered.csp);
       return reply
@@ -314,6 +410,10 @@ export function registerRobloxOAuthRoutes(
         .status(statusCode)
         .type('text/html; charset=utf-8')
         .send(rendered.html);
+    } finally {
+      if (csrfKeyToDelete) {
+        csrfByStateHash.delete(csrfKeyToDelete);
+      }
     }
   };
 

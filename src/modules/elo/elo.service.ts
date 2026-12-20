@@ -888,6 +888,8 @@ export class EloService {
     actorDiscordId: string;
     reason: string;
     now?: Date;
+    clipReviewStatus?: string;
+    clipVerifiedByDiscordId?: string;
   }): Promise<{
     match: Match;
     deltaA: number;
@@ -911,6 +913,8 @@ export class EloService {
       reason: params.reason,
       ranks,
       now,
+      clipReviewStatus: params.clipReviewStatus,
+      clipVerifiedByDiscordId: params.clipVerifiedByDiscordId,
     });
     if (!res.reversed) {
       throw new ConflictError(res.error, 'MATCH_REVERSAL_FAILED');

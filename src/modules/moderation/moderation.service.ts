@@ -108,6 +108,7 @@ export class ModerationService {
   async resolveMatch(params: {
     guildId: string;
     actor: ActorIdentity;
+    isGuildOwner?: boolean;
     matchCode: string;
     action: MatchResolveAction;
     reason: string;
@@ -115,15 +116,23 @@ export class ModerationService {
     winnerDiscordId?: string | null;
     queueBanHours?: number | null;
     now?: Date;
+    clipReviewStatus?: string;
+    clipVerifiedByDiscordId?: string;
   }): Promise<MatchResolvedResult> {
     const now = params.now ?? new Date();
     const policy = await this.loadPolicy(params.guildId);
-    const actorLevel = await this.rbacService.assertAccessLevel(
+    const resolvedLevel = this.rbacService.resolveRoleLevel(
       policy.rbacPolicy,
       params.actor,
-      'MODERATOR',
-      `match-resolve:${params.action}`,
     );
+    const actorLevel = params.isGuildOwner
+      ? 'FOUNDER'
+      : await this.rbacService.assertAccessLevel(
+          policy.rbacPolicy,
+          params.actor,
+          'MODERATOR',
+          `match-resolve:${params.action}`,
+        );
     const sanitizedReason = this.rbacService.assertMandatoryReason(params.reason);
 
     const match = await this.store.findMatchByCode(
@@ -134,12 +143,12 @@ export class ModerationService {
       throw new NotFoundError('couldnt find that match id', 'MATCH_NOT_FOUND');
     }
 
-    // Conflict-of-interest protection: non-Founder moderators cannot resolve their own matches
+    // Conflict-of-interest protection: non-Owner/non-Founder moderators cannot resolve their own matches
     const actorIsParticipant =
       params.actor.discordId === match.playerADiscordId ||
       (match.playerBDiscordId !== null &&
         params.actor.discordId === match.playerBDiscordId);
-    if (actorIsParticipant && actorLevel !== 'FOUNDER') {
+    if (actorIsParticipant && !params.isGuildOwner && resolvedLevel !== 'FOUNDER') {
       await this.auditService.record({
         guildId: params.guildId,
         actorDiscordId: params.actor.discordId,
@@ -178,6 +187,8 @@ export class ModerationService {
         actorDiscordId: params.actor.discordId,
         reason: sanitizedReason,
         now,
+        clipReviewStatus: params.clipReviewStatus,
+        clipVerifiedByDiscordId: params.clipVerifiedByDiscordId,
       });
 
       const ticketsClosed = await this.store.resolveOpenTicketsForMatch(

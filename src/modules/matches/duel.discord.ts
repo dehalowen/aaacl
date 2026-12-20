@@ -467,8 +467,21 @@ export async function handleDuelButtonInteraction(params: {
 
   const duel = duelManager.get(duelId);
   if (!duel) {
+    // P2.3: Cleanly disable buttons on stale/restarted duel cards before replying
+    if (interaction.message?.components?.length) {
+      const disabledRows = interaction.message.components.map((row) => {
+        const json = row.toJSON() as { type: number; components?: Array<Record<string, unknown>> };
+        return {
+          ...json,
+          components: (json.components ?? []).map((c) => ({ ...c, disabled: true })),
+        };
+      });
+      await interaction.message
+        .edit({ components: disabledRows as never })
+        .catch(() => undefined);
+    }
     await interaction.reply({
-      content: 'This duel challenge has expired or no longer exists.',
+      content: 'This duel offer has expired. Run /1v1 again.',
       flags: MessageFlags.Ephemeral,
     });
     return true;

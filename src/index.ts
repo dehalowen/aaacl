@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { EmbedBuilder, type TextBasedChannel } from 'discord.js';
+import { EmbedBuilder, MessageFlags, type TextBasedChannel } from 'discord.js';
 import { parseEnv, resolveRobloxRedirectUri } from './config/env.js';
 import {
   AuthorizationError,
@@ -8,7 +8,10 @@ import {
 } from './shared/errors.js';
 import { createLogger } from './shared/logger.js';
 import { disconnectPrisma, getPrismaClient } from './db/prisma.js';
-import { PrismaGuildConfigService } from './modules/guild/guild-config.service.js';
+import {
+  PrismaGuildConfigService,
+  resolveQuarantineRoleId,
+} from './modules/guild/guild-config.service.js';
 import {
   PrismaAuditLogStore,
   StaffAuditService,
@@ -622,7 +625,7 @@ async function bootstrap(): Promise<void> {
       founderIds,
       moderatorRoleIds: config.moderatorRoleIds,
       verifiedRoleId: config.verifiedRoleId,
-      quarantineRoleId: config.quarantineRoleId,
+      quarantineRoleId: resolveQuarantineRoleId(config),
       honeypotChannelId: config.honeypotChannelId,
       staffSecurityAlertsChannelId: config.staffSecurityAlertsChannelId,
       publicChannelIds,
@@ -865,7 +868,7 @@ async function bootstrap(): Promise<void> {
             modMaxPenaltiesPerHour: cfg.modMaxPenaltiesPerHour,
           },
           config: {
-            quarantinedRoleId: cfg.quarantinedRoleId,
+            quarantinedRoleId: resolveQuarantineRoleId(cfg),
             rulesChannelId: cfg.rulesChannelId,
             doNotTypeChannelId: cfg.doNotTypeChannelId,
           },
@@ -1005,6 +1008,7 @@ async function bootstrap(): Promise<void> {
           modMaxPenaltiesPerHour: config.modMaxPenaltiesPerHour,
         },
         staffChannelIds: guildConfigService.getStaffChannelIds(config),
+        quarantineRoleId: resolveQuarantineRoleId(config),
       };
     },
     isPlayerVerified: async (guildId, discordId) => {
@@ -1020,6 +1024,41 @@ async function bootstrap(): Promise<void> {
     router,
     logger,
     onComponentInteraction: async (interaction) => {
+      // Central Quarantine hard block across ALL buttons, select menus & modals (Owner & Founder exempt)
+      if (interaction.guildId) {
+        const cfg = await guildConfigService.findByGuildId(interaction.guildId);
+        const qRoleId = resolveQuarantineRoleId(cfg);
+        if (qRoleId && cfg) {
+          const memberRoles = interaction.member?.roles;
+          const rIds = Array.isArray(memberRoles)
+            ? memberRoles
+            : memberRoles
+              ? Array.from(memberRoles.cache.keys())
+              : [];
+          if (rIds.includes(qRoleId)) {
+            const isOwner = interaction.guild?.ownerId === interaction.user.id;
+            const lvl = rbacService.resolveRoleLevel(
+              {
+                founderIds: cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+                moderatorRoleIds: cfg.moderatorRoleIds,
+              },
+              { discordId: interaction.user.id, roleIds: rIds },
+            );
+            if (!isOwner && lvl !== 'FOUNDER') {
+              if (interaction.isRepliable()) {
+                await interaction
+                  .reply({
+                    content: 'You are quarantined and cannot use AAL commands or interactions.',
+                    flags: MessageFlags.Ephemeral,
+                  })
+                  .catch(() => undefined);
+              }
+              return;
+            }
+          }
+        }
+      }
+
       if (interaction.isModalSubmit()) {
         const handledVerifyModal = await handleVerificationModalSubmit(
           interaction,
@@ -1322,20 +1361,96 @@ async function bootstrap(): Promise<void> {
               if (!isOwner && lvl !== 'FOUNDER' && lvl !== 'MODERATOR') {
                 return { allowed: false, reason: 'Only Moderators can verify clips.' };
               }
-              await prisma.match.update({
-                where: { id: match.id },
+              const isParticipant =
+                match.playerADiscordId === btnInt.user.id ||
+                match.playerBDiscordId === btnInt.user.id;
+              if (isParticipant && !isOwner && lvl !== 'FOUNDER') {
+                return {
+                  allowed: false,
+                  reason: 'Conflict of Interest: you cannot verify the clip of a match you played in.',
+                };
+              }
+              if (
+                match.clipReviewStatus === 'VERIFIED' ||
+                match.clipReviewStatus === 'REJECTED' ||
+                match.status === 'CANCELLED'
+              ) {
+                return {
+                  allowed: false,
+                  reason: `Clip cannot be verified (current status: ${match.clipReviewStatus ?? match.status}).`,
+                };
+              }
+              // P0.2: If match was held awaiting mod clip approval, award ELO atomically now
+              if (
+                match.status === 'UNDER_REVIEW' &&
+                match.clipReviewStatus === 'PENDING_MOD_APPROVAL' &&
+                match.playerBDiscordId &&
+                match.pointsA !== null &&
+                match.pointsB !== null
+              ) {
+                await eloService.applyMatchOutcomeWithAtomicClaim({
+                  input: {
+                    guildId: match.guildId,
+                    matchId: match.id,
+                    matchCode: match.matchCode,
+                    playerADiscordId: match.playerADiscordId,
+                    playerBDiscordId: match.playerBDiscordId,
+                    pointsA: match.pointsA,
+                    pointsB: match.pointsB,
+                    priorMatches24h: match.priorMatches24h,
+                    actorDiscordId: btnInt.user.id,
+                    note: `Mod clip approved in #1v1-clips by ${btnInt.user.id}`,
+                  },
+                  expectedStatuses: ['UNDER_REVIEW'],
+                  nextStatus: 'COMPLETED',
+                  matchUpdate: {
+                    pointsA: match.pointsA,
+                    pointsB: match.pointsB,
+                    winnerDiscordId: match.winnerDiscordId,
+                    resultSource: 'PLAYER_CONFIRMED',
+                    confirmTimerPaused: false,
+                    completedAt: new Date(),
+                  },
+                });
+              }
+              const updated = await prisma.match.updateMany({
+                where: {
+                  id: match.id,
+                  NOT: { clipReviewStatus: { in: ['VERIFIED', 'REJECTED'] } },
+                },
                 data: { clipReviewStatus: 'VERIFIED', clipVerifiedByDiscordId: btnInt.user.id },
               });
+              if (updated.count === 0) {
+                return { allowed: false, reason: 'Clip was already reviewed by another moderator.' };
+              }
+              const [profA, profB] = await Promise.all([
+                prisma.playerProfile.findUnique({
+                  where: { guildId_discordId: { guildId: match.guildId, discordId: match.playerADiscordId } },
+                  select: { robloxUsername: true },
+                }),
+                match.playerBDiscordId
+                  ? prisma.playerProfile.findUnique({
+                      where: { guildId_discordId: { guildId: match.guildId, discordId: match.playerBDiscordId } },
+                      select: { robloxUsername: true },
+                    })
+                  : Promise.resolve(null),
+              ]);
               await auditService.record({
                 guildId: match.guildId,
                 actorDiscordId: btnInt.user.id,
-                actorRoleLevel: rbacService.toStaffRoleLevel(lvl),
+                actorRoleLevel: rbacService.toStaffRoleLevel(isOwner ? 'FOUNDER' : lvl),
                 action: 'clip-verify',
                 targetEntityId: match.matchCode,
                 reason: `Verified match clip in #1v1-clips`,
                 allowed: true,
               });
-              return { allowed: true };
+              return {
+                allowed: true,
+                playerALabel: `<@${match.playerADiscordId}> (@${profA?.robloxUsername ?? 'unlinked'})`,
+                playerBLabel: match.playerBDiscordId
+                  ? `<@${match.playerBDiscordId}> (@${profB?.robloxUsername ?? 'unlinked'})`
+                  : 'TBD',
+              };
             },
             onModRejectClipCheck: async ({ interaction: btnInt, match }) => {
               const cfg = await guildConfigService.ensureGuildConfig(match.guildId);
@@ -1374,18 +1489,27 @@ async function bootstrap(): Promise<void> {
                 : memberRoles
                   ? Array.from(memberRoles.cache.keys())
                   : [];
-              const action = match.status === 'COMPLETED' ? 'void_completed' : 'void';
+              const isOwner = btnInt.guild?.ownerId === btnInt.user.id;
+              const action =
+                match.status === 'COMPLETED' || match.status === 'FORFEITED'
+                  ? 'void_completed'
+                  : 'void';
               await moderationService.resolveMatch({
                 guildId: match.guildId,
                 actor: { discordId: btnInt.user.id, roleIds: rIds },
+                isGuildOwner: isOwner,
                 matchCode: match.matchCode,
                 action,
                 reason: `Clip rejected in #1v1-clips by <@${btnInt.user.id}> — ELO reversed/voided`,
+                clipReviewStatus: 'REJECTED',
+                clipVerifiedByDiscordId: btnInt.user.id,
               });
-              await prisma.match.update({
-                where: { id: match.id },
-                data: { clipReviewStatus: 'REJECTED', clipVerifiedByDiscordId: btnInt.user.id },
-              });
+              if (action === 'void') {
+                await prisma.match.update({
+                  where: { id: match.id },
+                  data: { clipReviewStatus: 'REJECTED', clipVerifiedByDiscordId: btnInt.user.id },
+                });
+              }
               return {
                 ok: true,
                 message: `Clip rejected for match \`${match.matchCode}\` — ELO reversed/voided.`,
@@ -1667,7 +1791,7 @@ async function bootstrap(): Promise<void> {
       const cfg = await guildConfigService.findByGuildId(guildId);
       if (!cfg) return null;
       return {
-        quarantinedRoleId: cfg.quarantinedRoleId,
+        quarantinedRoleId: resolveQuarantineRoleId(cfg),
         rulesChannelId: cfg.rulesChannelId,
         doNotTypeChannelId: cfg.doNotTypeChannelId,
       };

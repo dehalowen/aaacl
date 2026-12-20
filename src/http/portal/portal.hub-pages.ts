@@ -388,12 +388,21 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
 
   <div style="margin-top:26px;padding-top:22px;border-top:1px solid var(--border);">
     <span class="pill">⚡ Live ELO Outcome Simulator</span>
-    <p class="muted" style="margin:8px 0 0;font-size:13px;">Adjust ratings below to simulate exact 3-round stakes (Placement K=48 for &lt;10 matches, Standard K=32 otherwise).</p>
+    <p class="muted" style="margin:8px 0 0;font-size:13px;">Adjust ratings below to simulate exact 3-round stakes (AAL League Scale K=20 with 24h same-opponent decay).</p>
     <div class="manual-inputs">
-      <div><label for="sim-elo-a">Player A ELO</label><input id="sim-elo-a" type="number" min="0" max="4000" value="${simSeedA}" /></div>
-      <div><label for="sim-elo-b">Player B ELO</label><input id="sim-elo-b" type="number" min="0" max="4000" value="${simSeedB}" /></div>
+      <div><label for="sim-elo-a">Player A ELO</label><input id="sim-elo-a" type="number" min="0" max="99999" value="${simSeedA}" /></div>
+      <div><label for="sim-elo-b">Player B ELO</label><input id="sim-elo-b" type="number" min="0" max="99999" value="${simSeedB}" /></div>
       <div><label for="sim-mp-a">A Matches Played</label><input id="sim-mp-a" type="number" min="0" max="999" value="${simMatchesA}" /></div>
       <div><label for="sim-mp-b">B Matches Played</label><input id="sim-mp-b" type="number" min="0" max="999" value="${simMatchesB}" /></div>
+      <div>
+        <label for="sim-prior">Prior Matches (24h)</label>
+        <select id="sim-prior">
+          <option value="0" selected>0–1 matches (100%)</option>
+          <option value="2">2 matches (50%)</option>
+          <option value="3">3 matches (25%)</option>
+          <option value="4">4+ matches (0%)</option>
+        </select>
+      </div>
     </div>
     <div class="sim-grid" id="sim-grid"></div>
   </div>
@@ -463,10 +472,28 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
   var eB=document.getElementById('sim-elo-b');
   var mA=document.getElementById('sim-mp-a');
   var mB=document.getElementById('sim-mp-b');
+  var pEl=document.getElementById('sim-prior');
   var grid=document.getElementById('sim-grid');
+  function parseElo(el){
+    var raw=el?el.value.trim():'';
+    if(raw==='')return 1000;
+    var n=Number(raw);
+    if(!Number.isFinite(n))return 1000;
+    return Math.max(0,Math.min(99999,Math.round(n)));
+  }
+  function sameOppMult(prior){
+    if(prior<2)return 1.0;
+    if(prior===2)return 0.5;
+    if(prior===3)return 0.25;
+    return 0;
+  }
   function calc(){
     if(!eA||!eB||!grid)return;
-    var a=Number(eA.value)||1000,b=Number(eB.value)||1000;
+    var a=parseElo(eA),b=parseElo(eB);
+    var mpA=Math.max(0,Math.floor(Number(mA&&mA.value)||0));
+    var mpB=Math.max(0,Math.floor(Number(mB&&mB.value)||0));
+    var prior=Math.max(0,Math.floor(Number(pEl&&pEl.value)||0));
+    var mult24=sameOppMult(prior);
     var K=20;
     var expA=1/(1+Math.pow(10,(b-a)/400));
     var expB=1-expA;
@@ -480,25 +507,27 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
     while(grid.firstChild)grid.removeChild(grid.firstChild);
     outs.forEach(function(o){
       var dA=0,dB=0;
-      if(o.pA===o.pB){
-        dA=Math.round(K*(0.5-expA));
-        dB=-dA;
-      }else{
-        var aWon=o.pA>o.pB;
-        var m=0.5+Math.abs(o.pA-o.pB)/6;
-        var expW=aWon?expA:expB;
-        var dw=Math.max(1,Math.round(K*(1-expW)*m));
-        dA=aWon?dw:-dw;
-        dB=-dA;
+      if(mult24>0){
+        if(o.pA===o.pB){
+          dA=Math.round(K*(0.5-expA)*mult24);
+          dB=-dA;
+        }else{
+          var aWon=o.pA>o.pB;
+          var m=0.5+Math.abs(o.pA-o.pB)/6;
+          var expW=aWon?expA:expB;
+          var dw=Math.max(1,Math.round(K*(1-expW)*m*mult24));
+          dA=aWon?dw:-dw;
+          dB=-dA;
+        }
       }
       var cell=document.createElement('div');cell.className='sim-cell';
-      var t=document.createElement('div');t.style.fontSize='11px';t.style.color='var(--muted)';t.textContent=o.l;
+      var t=document.createElement('div');t.style.fontSize='11px';t.style.color='var(--muted)';t.textContent=o.l+(mpA<10||mpB<10?' (K=20)':'');
       var vA=document.createElement('div');vA.className='mono';vA.style.fontWeight='900';vA.style.marginTop='4px';vA.style.color=dA>=0?'#86EFAC':'#FCA5A5';vA.textContent='A: '+(dA>=0?'+'+dA:dA);
       var vB=document.createElement('div');vB.className='mono';vB.style.fontSize='12px';vB.style.color=dB>=0?'#86EFAC':'#FCA5A5';vB.textContent='B: '+(dB>=0?'+'+dB:dB);
       cell.appendChild(t);cell.appendChild(vA);cell.appendChild(vB);grid.appendChild(cell);
     });
   }
-  [eA,eB,mA,mB].forEach(function(el){if(el)el.addEventListener('input',calc);});
+  [eA,eB,mA,mB,pEl].forEach(function(el){if(el){el.addEventListener('input',calc);el.addEventListener('change',calc);}});
   calc();
 })();
 `;
@@ -550,16 +579,18 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
     })
     .join('');
 
+  const maxCount = data.maxPlayerCount ?? 0;
+  const maxPct = data.maxSharePercent ?? 0;
   const maxApexRow = `<div class="tier-row card-3d t-max energy-ring">
     <div><span class="rank-badge" style="border-color:rgba(253,224,71,0.8);color:#FEF08A;background:linear-gradient(135deg,rgba(250,204,21,0.26),rgba(168,85,247,0.34));">👑 MAX Lv.1+</span></div>
     <div>
       <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px;">
         <span class="mono" style="color:#FEF08A;font-weight:800;">2200+ ELO • Uncapped (+1 Lv every 100 ELO)</span>
-        <span class="muted">Prestige Apex</span>
+        <span class="muted">${maxPct}% of ladder</span>
       </div>
-      <div class="tier-bar"><div class="tier-fill" style="width:100%;background:linear-gradient(90deg,#FACC15,#C084FC,#A855F7)"></div></div>
+      <div class="tier-bar"><div class="tier-fill" style="width:${Math.max(maxCount > 0 ? 4 : 0, maxPct)}%;background:linear-gradient(90deg,#FACC15,#C084FC,#A855F7)"></div></div>
     </div>
-    <div class="mono" style="text-align:right;font-weight:800;color:#FEF08A;">∞ Infinite</div>
+    <div class="mono" style="text-align:right;font-weight:800;color:#FEF08A;">${maxCount} operator${maxCount === 1 ? '' : 's'}</div>
   </div>`;
 
   const bodyHtml = `
@@ -571,8 +602,8 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
   <div style="padding-top:20px;border-top:1px solid var(--border);">
     <span class="pill">🧮 Standalone ELO Calculator</span>
     <div class="calc-inputs">
-      <div><label for="rc-a">Your ELO</label><input id="rc-a" type="number" min="0" max="4000" value="1000" /></div>
-      <div><label for="rc-b">Opponent ELO</label><input id="rc-b" type="number" min="0" max="4000" value="1000" /></div>
+      <div><label for="rc-a">Your ELO</label><input id="rc-a" type="number" min="0" max="99999" value="1000" /></div>
+      <div><label for="rc-b">Opponent ELO</label><input id="rc-b" type="number" min="0" max="99999" value="1000" /></div>
       <div>
         <label for="rc-score">Match Score</label>
         <select id="rc-score">
@@ -581,6 +612,15 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
           <option value="1.5-1.5">1.5 - 1.5 Draw (0 equal)</option>
           <option value="1-2">1 - 2 Loss (-7 equal)</option>
           <option value="0-3">0 - 3 Loss (-10 equal)</option>
+        </select>
+      </div>
+      <div>
+        <label for="rc-prior">Prior Matches (24h)</label>
+        <select id="rc-prior">
+          <option value="0" selected>0–1 matches (100%)</option>
+          <option value="2">2 matches (50%)</option>
+          <option value="3">3 matches (25%)</option>
+          <option value="4">4+ matches (0%)</option>
         </select>
       </div>
       <div>
@@ -596,27 +636,44 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
 
   const extraScript = `
 (function(){
-  var a=document.getElementById('rc-a'),b=document.getElementById('rc-b'),s=document.getElementById('rc-score'),k=document.getElementById('rc-k'),out=document.getElementById('rc-out');
+  var a=document.getElementById('rc-a'),b=document.getElementById('rc-b'),s=document.getElementById('rc-score'),pEl=document.getElementById('rc-prior'),k=document.getElementById('rc-k'),out=document.getElementById('rc-out');
+  function parseElo(el){
+    var raw=el?el.value.trim():'';
+    if(raw==='')return 1000;
+    var n=Number(raw);
+    if(!Number.isFinite(n))return 1000;
+    return Math.max(0,Math.min(99999,Math.round(n)));
+  }
+  function sameOppMult(prior){
+    if(prior<2)return 1.0;
+    if(prior===2)return 0.5;
+    if(prior===3)return 0.25;
+    return 0;
+  }
   function upd(){
     if(!a||!b||!s||!k||!out)return;
-    var ea=Number(a.value)||1000,eb=Number(b.value)||1000,kf=Number(k.value)||20;
+    var ea=parseElo(a),eb=parseElo(b),kf=Number(k.value)||20;
+    var prior=Math.max(0,Math.floor(Number(pEl&&pEl.value)||0));
+    var mult24=sameOppMult(prior);
     var exp=1/(1+Math.pow(10,(eb-ea)/400));
     var map={'3-0':[3,0],'2-1':[2,1],'1.5-1.5':[1.5,1.5],'1-2':[1,2],'0-3':[0,3]};
     var pair=map[s.value]||[1.5,1.5];
     var delta=0;
-    if(pair[0]===pair[1]){delta=Math.round(kf*(0.5-exp));}
-    else{
-      var won=pair[0]>pair[1];
-      var m=0.5+Math.abs(pair[0]-pair[1])/6;
-      var expW=won?exp:(1-exp);
-      var dw=Math.max(1,Math.round(kf*(1-expW)*m));
-      delta=won?dw:-dw;
+    if(mult24>0){
+      if(pair[0]===pair[1]){delta=Math.round(kf*(0.5-exp)*mult24);}
+      else{
+        var won=pair[0]>pair[1];
+        var m=0.5+Math.abs(pair[0]-pair[1])/6;
+        var expW=won?exp:(1-exp);
+        var dw=Math.max(1,Math.round(kf*(1-expW)*m*mult24));
+        delta=won?dw:-dw;
+      }
     }
     var after=Math.max(0,ea+delta);
     out.style.color=delta>=0?'#86EFAC':'#FCA5A5';
     out.textContent='Estimated change: '+(delta>=0?'+'+delta:delta)+' ELO  →  '+after+' ELO';
   }
-  [a,b,s,k].forEach(function(el){if(el)el.addEventListener('input',upd);if(el)el.addEventListener('change',upd);});
+  [a,b,s,pEl,k].forEach(function(el){if(el)el.addEventListener('input',upd);if(el)el.addEventListener('change',upd);});
   upd();
 })();
 `;

@@ -362,6 +362,7 @@ model OAuthVerificationState {
   nonceHash             String                  @unique
   codeVerifierEncrypted String?
   statePayloadEncrypted String?
+  csrfTokenHash         String?
   guildId               String
   discordId             String
   status                VerificationStateStatus @default(PENDING)

@@ -82,7 +82,7 @@ export const AACL_CHANNEL_SPECS: readonly StaffSetupChannelSpec[] = [
     slug: '1vs1-search',
     category: '⚔️ COMPETITIVE 1V1',
     visibility: 'VERIFIED_ONLY',
-    topic: 'post or join 1v1 matches with /1vs1-create (verified players only)',
+    topic: 'challenge players with /1v1 @player (verified players only)',
   },
   {
     key: 'resultsChannelId',
@@ -342,12 +342,13 @@ export class AdminService {
     }
 
     // Bind or create Quarantined role (zero destructive perms)
-    if (config.quarantineRoleId) {
+    if (config.quarantineRoleId || config.quarantinedRoleId) {
+      const resolvedQ = config.quarantinedRoleId ?? config.quarantineRoleId;
       items.push({
         kind: 'SYSTEM_ROLE',
         name: 'Quarantined',
         action: 'ALREADY_BOUND',
-        id: config.quarantineRoleId,
+        id: resolvedQ ?? undefined,
       });
     } else {
       const existingQuarantine = await this.provisioning.findRoleByName(
@@ -364,6 +365,7 @@ export class AdminService {
           });
         } else {
           configPatch.quarantineRoleId = existingQuarantine.id;
+          configPatch.quarantinedRoleId = existingQuarantine.id;
           items.push({
             kind: 'SYSTEM_ROLE',
             name: 'Quarantined',
@@ -384,6 +386,7 @@ export class AdminService {
           colorHex: '#607D8B',
         });
         configPatch.quarantineRoleId = createdQ.id;
+        configPatch.quarantinedRoleId = createdQ.id;
         items.push({
           kind: 'SYSTEM_ROLE',
           name: 'Quarantined',
@@ -759,7 +762,10 @@ export class AdminService {
     checkRole(u.modRoleId, 'mod role', (id) => {
       patch.moderatorRoleIds = Array.from(new Set([...config.moderatorRoleIds, id]));
     });
-    checkRole(u.quarantineRoleId, 'quarantine role', (id) => (patch.quarantineRoleId = id));
+    checkRole(u.quarantineRoleId, 'quarantine role', (id) => {
+      patch.quarantineRoleId = id;
+      patch.quarantinedRoleId = id;
+    });
 
     // Rules
     checkInt(u.minRobloxAccountAgeDays, 'min roblox age', 0, 3650, (n) => (patch.minRobloxAccountAgeDays = n), 'd');

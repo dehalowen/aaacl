@@ -278,6 +278,8 @@ export interface PortalRankTierSummary {
 export interface PortalRanksOverview {
   season: number;
   totalVerified: number;
+  maxPlayerCount?: number;
+  maxSharePercent?: number;
   tiers: PortalRankTierSummary[];
 }
 
@@ -1536,6 +1538,8 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
           return {
             season: 1,
             totalVerified: 0,
+            maxPlayerCount: 0,
+            maxSharePercent: 0,
             tiers: ranks.map((r) => ({
               rankNumber: r.rankNumber,
               code: r.code,
@@ -1567,6 +1571,9 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
         }
 
         const totalVerified = profiles.length;
+        const maxPlayerCount = profiles.filter((p) => p.elo >= 2200).length;
+        const maxSharePercent =
+          totalVerified > 0 ? Math.round((maxPlayerCount / totalVerified) * 100) : 0;
         const tiers: PortalRankTierSummary[] = ranks.map((r) => {
           const playerCount = counts.get(r.rankNumber) ?? 0;
           return {
@@ -1585,6 +1592,8 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
         return {
           season: cfg?.currentSeasonNumber ?? 1,
           totalVerified,
+          maxPlayerCount,
+          maxSharePercent,
           tiers,
         };
       },

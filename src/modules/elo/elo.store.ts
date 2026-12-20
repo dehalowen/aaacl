@@ -168,6 +168,8 @@ export interface EloStore {
     reason: string;
     ranks: readonly RankTierDefinition[];
     now: Date;
+    clipReviewStatus?: string;
+    clipVerifiedByDiscordId?: string;
   }): Promise<
     | { reversed: false; error: string }
     | {
@@ -894,6 +896,8 @@ export class PrismaEloStore implements EloStore {
     reason: string;
     ranks: readonly RankTierDefinition[];
     now: Date;
+    clipReviewStatus?: string;
+    clipVerifiedByDiscordId?: string;
   }): Promise<
     | { reversed: false; error: string }
     | {
@@ -926,6 +930,10 @@ export class PrismaEloStore implements EloStore {
           status: 'CANCELLED',
           resultSource: null,
           confirmTimerPaused: false,
+          ...(params.clipReviewStatus ? { clipReviewStatus: params.clipReviewStatus } : {}),
+          ...(params.clipVerifiedByDiscordId
+            ? { clipVerifiedByDiscordId: params.clipVerifiedByDiscordId }
+            : {}),
         },
       });
       if (claimed.count !== 1) {
@@ -977,6 +985,98 @@ export class PrismaEloStore implements EloStore {
       const rankBeforeB = resolveRankForElo(profB.elo, params.ranks);
       const rankAfterB = resolveRankForElo(eloAfterB, params.ranks);
 
+      // P1.2: Recompute peakElo, peakRankCode, currentWinStreak, bestWinStreak, and kingslayerCount
+      // from remaining non-reversed matches & ledger history inside the same locked transaction.
+      const recomputePlayerStats = async (
+        discordId: string,
+        fallbackElo: number,
+        origLedgerMatchId: string,
+      ) => {
+        const [remainingMatches, ledgerRows] = await Promise.all([
+          tx.match.findMany({
+            where: {
+              guildId: params.guildId,
+              seasonNumber: match.seasonNumber,
+              status: { in: ['COMPLETED', 'FORFEITED'] },
+              OR: [{ playerADiscordId: discordId }, { playerBDiscordId: discordId }],
+            },
+            orderBy: [{ completedAt: 'asc' }, { createdAt: 'asc' }],
+            select: {
+              id: true,
+              playerADiscordId: true,
+              playerBDiscordId: true,
+              winnerDiscordId: true,
+            },
+          }),
+          tx.eloLedger.findMany({
+            where: {
+              guildId: params.guildId,
+              seasonNumber: match.seasonNumber,
+              discordId,
+              NOT: { matchId: origLedgerMatchId },
+            },
+            orderBy: { createdAt: 'asc' },
+            select: { eloAfter: true, reason: true },
+          }),
+        ]);
+
+        let peakElo = Math.max(1000, fallbackElo);
+        for (const row of ledgerRows) {
+          if (row.reason !== 'MATCH_VOID_REVERSAL' && row.eloAfter > peakElo) {
+            peakElo = row.eloAfter;
+          }
+        }
+        const peakRank = resolveRankForElo(peakElo, params.ranks);
+
+        let curStreak = 0;
+        let bestStreak = 0;
+        let wins = 0;
+        let losses = 0;
+        let draws = 0;
+        const opponentStreaks = new Map<string, number>();
+        let kingslayerCount = 0;
+
+        for (const m of remainingMatches) {
+          const isA = m.playerADiscordId === discordId;
+          const oppId = isA ? m.playerBDiscordId : m.playerADiscordId;
+          if (m.winnerDiscordId === null) {
+            draws += 1;
+          } else if (m.winnerDiscordId === discordId) {
+            wins += 1;
+            curStreak += 1;
+            if (curStreak > bestStreak) bestStreak = curStreak;
+            if (oppId) {
+              const oppPrev = opponentStreaks.get(oppId) ?? 0;
+              if (oppPrev >= 3) kingslayerCount += 1;
+              opponentStreaks.set(oppId, 0);
+            }
+          } else {
+            losses += 1;
+            curStreak = 0;
+            if (oppId) {
+              opponentStreaks.set(oppId, (opponentStreaks.get(oppId) ?? 0) + 1);
+            }
+          }
+        }
+
+        return {
+          peakElo,
+          peakRankCode: peakRank.code,
+          currentWinStreak: curStreak,
+          bestWinStreak: bestStreak,
+          wins,
+          losses,
+          draws,
+          rankedMatchesPlayed: remainingMatches.length,
+          kingslayerCount,
+        };
+      };
+
+      const [recompA, recompB] = await Promise.all([
+        recomputePlayerStats(match.playerADiscordId, eloAfterA, match.id),
+        recomputePlayerStats(match.playerBDiscordId, eloAfterB, match.id),
+      ]);
+
       await Promise.all([
         tx.playerProfile.update({
           where: {
@@ -988,13 +1088,15 @@ export class PrismaEloStore implements EloStore {
           data: {
             elo: eloAfterA,
             currentRankCode: rankAfterA.code,
-            rankedMatchesPlayed: Math.max(0, profA.rankedMatchesPlayed - 1),
-            wins: Math.max(0, profA.wins - (aWon ? 1 : 0)),
-            losses: Math.max(0, profA.losses - (bWon ? 1 : 0)),
-            draws: Math.max(0, profA.draws - (isDraw ? 1 : 0)),
-            currentWinStreak: aWon
-              ? Math.max(0, profA.currentWinStreak - 1)
-              : profA.currentWinStreak,
+            peakElo: recompA.peakElo,
+            peakRankCode: recompA.peakRankCode,
+            rankedMatchesPlayed: recompA.rankedMatchesPlayed,
+            wins: recompA.wins,
+            losses: recompA.losses,
+            draws: recompA.draws,
+            currentWinStreak: recompA.currentWinStreak,
+            bestWinStreak: recompA.bestWinStreak,
+            kingslayerCount: recompA.kingslayerCount,
           },
         }),
         tx.playerProfile.update({
@@ -1007,13 +1109,15 @@ export class PrismaEloStore implements EloStore {
           data: {
             elo: eloAfterB,
             currentRankCode: rankAfterB.code,
-            rankedMatchesPlayed: Math.max(0, profB.rankedMatchesPlayed - 1),
-            wins: Math.max(0, profB.wins - (bWon ? 1 : 0)),
-            losses: Math.max(0, profB.losses - (aWon ? 1 : 0)),
-            draws: Math.max(0, profB.draws - (isDraw ? 1 : 0)),
-            currentWinStreak: bWon
-              ? Math.max(0, profB.currentWinStreak - 1)
-              : profB.currentWinStreak,
+            peakElo: recompB.peakElo,
+            peakRankCode: recompB.peakRankCode,
+            rankedMatchesPlayed: recompB.rankedMatchesPlayed,
+            wins: recompB.wins,
+            losses: recompB.losses,
+            draws: recompB.draws,
+            currentWinStreak: recompB.currentWinStreak,
+            bestWinStreak: recompB.bestWinStreak,
+            kingslayerCount: recompB.kingslayerCount,
           },
         }),
       ]);

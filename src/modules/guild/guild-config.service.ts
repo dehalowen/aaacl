@@ -75,6 +75,24 @@ export interface GuildConfigRepository {
   getCachedPrefix?(guildId: string): string | undefined;
 }
 
+/**
+ * Single source of truth resolving the guild's Quarantine role ID across
+ * legacy `quarantineRoleId` and `quarantinedRoleId` columns.
+ */
+export function resolveQuarantineRoleId(
+  config:
+    | { quarantinedRoleId?: string | null; quarantineRoleId?: string | null }
+    | null
+    | undefined,
+): string | null {
+  if (!config) return null;
+  const q1 = config.quarantinedRoleId?.trim();
+  if (q1) return q1;
+  const q2 = config.quarantineRoleId?.trim();
+  if (q2) return q2;
+  return null;
+}
+
 const DEFAULT_CONFIG_CACHE_TTL_MS = 45_000;
 const MAX_CONFIG_CACHE_ENTRIES = 500;
 

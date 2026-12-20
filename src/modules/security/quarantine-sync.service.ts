@@ -15,6 +15,7 @@ import type {
 
 export interface QuarantineIsolationConfig {
   quarantinedRoleId: string | null;
+  quarantineRoleId?: string | null;
   rulesChannelId: string | null;
   doNotTypeChannelId: string | null;
 }
@@ -161,6 +162,7 @@ export function createQuarantineSyncCommand(deps: {
       const patch: Partial<QuarantineIsolationConfig> = {};
       if (typeof ctx.args.quarantined_role === 'string' && ctx.args.quarantined_role) {
         patch.quarantinedRoleId = ctx.args.quarantined_role;
+        patch.quarantineRoleId = ctx.args.quarantined_role;
       }
       if (typeof ctx.args.rules_channel === 'string' && ctx.args.rules_channel) {
         patch.rulesChannelId = ctx.args.rules_channel;

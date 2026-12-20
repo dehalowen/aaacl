@@ -69,6 +69,7 @@ export class InMemoryVerificationStore implements VerificationStore {
       nonceHash: input.nonceHash,
       codeVerifierEncrypted: input.codeVerifierEncrypted,
       statePayloadEncrypted: input.statePayloadEncrypted,
+      csrfTokenHash: null,
       guildId: input.guildId,
       discordId: input.discordId,
       status: 'PENDING',

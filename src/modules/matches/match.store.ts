@@ -195,6 +195,11 @@ export interface MatchStore {
     confirmerDiscordId: string,
     now: Date,
   ): Promise<{ claimed: true; match: Match } | { claimed: false }>;
+  holdForModClipApproval?(
+    matchId: string,
+    confirmerDiscordId: string,
+    now: Date,
+  ): Promise<Match>;
   updateMatchFinalElo(
     matchId: string,
     data: {
@@ -678,6 +683,22 @@ export class PrismaMatchStore implements MatchStore {
 
       const match = await tx.match.findUniqueOrThrow({ where: { id: matchId } });
       return { claimed: true, match };
+    });
+  }
+
+  async holdForModClipApproval(
+    matchId: string,
+    confirmerDiscordId: string,
+    _now: Date,
+  ): Promise<Match> {
+    return this.prisma.match.update({
+      where: { id: matchId },
+      data: {
+        status: 'UNDER_REVIEW',
+        confirmedByDiscordId: confirmerDiscordId,
+        confirmTimerPaused: true,
+        clipReviewStatus: 'PENDING_MOD_APPROVAL',
+      },
     });
   }
 

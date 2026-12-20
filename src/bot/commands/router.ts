@@ -29,6 +29,7 @@ export interface RouterGuildContext {
   commandPrefix: string;
   rbacPolicy: RbacGuildPolicy;
   staffChannelIds: ReadonlySet<string>;
+  quarantineRoleId?: string | null;
 }
 
 export interface HybridRouterDependencies {
@@ -122,6 +123,22 @@ export class HybridCommandRouter {
         executed: false,
         blockedReason: 'SENSITIVE_STAFF_PREFIX_PUBLIC_CHANNEL_BLOCKED',
       };
+    }
+
+    // Central Quarantine hard block (Owner & Founder exempt)
+    if (guildCtx.quarantineRoleId && input.actorRoleIds.includes(guildCtx.quarantineRoleId)) {
+      const isOwner = Boolean(input.guildOwnerId && input.actorDiscordId === input.guildOwnerId);
+      const lvl = this.deps.rbacService.resolveRoleLevel(guildCtx.rbacPolicy, {
+        discordId: input.actorDiscordId,
+        roleIds: input.actorRoleIds,
+      });
+      if (!isOwner && lvl !== 'FOUNDER') {
+        await input.reply({
+          content: 'You are quarantined and cannot use AAL commands or interactions.',
+          ephemeral: true,
+        });
+        return { executed: false, blockedReason: 'QUARANTINED_MEMBER' };
+      }
     }
 
     const actionName = subcommandName

@@ -664,7 +664,7 @@ export function buildClipArchiveEmbed(params: {
   deltaA?: number | null;
   deltaB?: number | null;
   publicBaseUrl?: string;
-  reviewStatus?: 'PENDING_MOD' | 'VERIFIED' | 'REJECTED';
+  reviewStatus?: 'PENDING_MOD' | 'PENDING_MOD_APPROVAL' | 'VERIFIED' | 'REJECTED';
   reviewedByDiscordId?: string | null;
 }): EmbedBuilder {
   const { match, reviewStatus = 'PENDING_MOD' } = params;
@@ -700,14 +700,18 @@ export function buildClipArchiveEmbed(params: {
       ? `✅ Mod Verified${params.reviewedByDiscordId ? ` by <@${params.reviewedByDiscordId}>` : ''}`
       : reviewStatus === 'REJECTED'
         ? `🚫 Rejected & Voided${params.reviewedByDiscordId ? ` by <@${params.reviewedByDiscordId}>` : ''}`
-        : '⏳ Pending Mod Check';
+        : reviewStatus === 'PENDING_MOD_APPROVAL'
+          ? '⏳ Pending Mod Approval (ELO Held until Verified)'
+          : '⏳ Pending Mod Check';
 
   const color =
     reviewStatus === 'VERIFIED'
       ? 0x22c55e
       : reviewStatus === 'REJECTED'
         ? 0xef4444
-        : 0x7c3aed;
+        : reviewStatus === 'PENDING_MOD_APPROVAL'
+          ? 0xf59e0b
+          : 0x7c3aed;
 
   const deltaText =
     params.deltaA !== null && params.deltaA !== undefined &&

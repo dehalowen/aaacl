@@ -483,14 +483,19 @@ export class TicketLogService {
       return { posted: false, messageId: null, channelId: null };
     }
 
+    const safeVerdict =
+      params.verdict.length > 1024
+        ? `${params.verdict.slice(0, 1021)}...`
+        : params.verdict;
+
     const embed = new EmbedBuilder()
       .setTitle(`📜 Ticket Transcript • ${params.code}`)
       .setColor(0x7c3aed)
       .addFields(
-        { name: 'Category', value: params.category, inline: true },
+        { name: 'Category', value: params.category.slice(0, 256), inline: true },
         { name: 'Opener', value: `<@${params.openerDiscordId}>`, inline: true },
         { name: 'Closed By', value: `<@${params.closerDiscordId}>`, inline: true },
-        { name: 'Verdict', value: params.verdict, inline: false },
+        { name: 'Verdict', value: safeVerdict || 'Closed', inline: false },
         { name: 'Messages Captured', value: `\`${transcript.totalMessages}\``, inline: true },
         {
           name: 'Deleted Preserved',
@@ -500,7 +505,22 @@ export class TicketLogService {
       )
       .setTimestamp();
 
-    const attachment = new AttachmentBuilder(Buffer.from(transcript.html, 'utf8'), {
+    // P1.4: Guard Discord 8 MiB attachment limit (cap safely at 7.5 MiB)
+    const MAX_TRANSCRIPT_BYTES = Math.floor(7.5 * 1024 * 1024);
+    let htmlPayload = transcript.html;
+    if (Buffer.byteLength(htmlPayload, 'utf8') > MAX_TRANSCRIPT_BYTES) {
+      const notice =
+        '<div style="padding:12px;margin:12px 0;border:1px solid #f59e0b;border-radius:8px;background:#1e1408;color:#fde68a;font-weight:700;">[TRUNCATED FOR DISCORD 8MB LIMIT — Older/middle transcript content omitted to preserve upload]</div>';
+      const headKeep = Math.floor(MAX_TRANSCRIPT_BYTES * 0.35);
+      const tailKeep = Math.floor(MAX_TRANSCRIPT_BYTES * 0.6);
+      const rawBuf = Buffer.from(htmlPayload, 'utf8');
+      htmlPayload =
+        rawBuf.subarray(0, headKeep).toString('utf8') +
+        notice +
+        rawBuf.subarray(rawBuf.length - tailKeep).toString('utf8');
+    }
+
+    const attachment = new AttachmentBuilder(Buffer.from(htmlPayload, 'utf8'), {
       name: transcript.filename,
     });
 

@@ -235,7 +235,7 @@ export async function postClipArchiveCardSafe(params: {
   deltaB?: number | null;
   publicBaseUrl?: string;
   logger: Logger;
-  reviewStatus?: 'PENDING_MOD' | 'VERIFIED' | 'REJECTED';
+  reviewStatus?: 'PENDING_MOD' | 'PENDING_MOD_APPROVAL' | 'VERIFIED' | 'REJECTED';
 }): Promise<string | null> {
   try {
     if (!params.match.playerAVideoUrl && !params.match.playerBVideoUrl) {
@@ -301,7 +301,13 @@ export async function handleMatchButtonInteraction(params: {
   onModVerifyClip?: (params: {
     interaction: ButtonInteraction;
     match: Match;
-  }) => Promise<{ allowed: boolean; reason?: string; statusText?: string }>;
+  }) => Promise<{
+    allowed: boolean;
+    reason?: string;
+    statusText?: string;
+    playerALabel?: string;
+    playerBLabel?: string;
+  }>;
   onModRejectClipCheck?: (params: {
     interaction: ButtonInteraction;
     match: Match;
@@ -566,18 +572,21 @@ export async function handleMatchButtonInteraction(params: {
         statusNote: `✅ match \`${matchCode}\` confirmed & finalized`,
       });
       const policy = await loadGuildPolicy(interaction.guildId);
+      const heldForApproval = Boolean(policy.requireModClipApproval);
       await postClipArchiveCardSafe({
         client,
         guildId: interaction.guildId,
         configuredClipsChannelId: policy.clipsChannelId,
         match: confirmed.match,
-        playerALabel: confirmed.playerA.profile.robloxUsername ?? confirmed.match.playerADiscordId,
-        playerBLabel: confirmed.playerB.profile.robloxUsername ?? confirmed.match.playerBDiscordId ?? 'TBD',
+        playerALabel: `<@${confirmed.match.playerADiscordId}> (@${confirmed.playerA.profile.robloxUsername ?? 'unlinked'})`,
+        playerBLabel: confirmed.match.playerBDiscordId
+          ? `<@${confirmed.match.playerBDiscordId}> (@${confirmed.playerB.profile.robloxUsername ?? 'unlinked'})`
+          : 'TBD',
         deltaA: confirmed.eloOutcome.deltaA,
         deltaB: confirmed.eloOutcome.deltaB,
         publicBaseUrl,
         logger,
-        reviewStatus: 'PENDING_MOD',
+        reviewStatus: heldForApproval ? 'PENDING_MOD_APPROVAL' : 'PENDING_MOD',
       });
 
       if (confirmed.match.threadId) {
@@ -902,6 +911,8 @@ export async function handleMatchButtonInteraction(params: {
         await interaction.followUp({ content: `Match \`${matchCode}\` not found.`, flags: MessageFlags.Ephemeral });
         return true;
       }
+      let resolvedLabelA = `<@${match.playerADiscordId}>`;
+      let resolvedLabelB = match.playerBDiscordId ? `<@${match.playerBDiscordId}>` : 'TBD';
       if (onModVerifyClip) {
         const res = await onModVerifyClip({ interaction, match });
         if (!res.allowed) {
@@ -911,13 +922,19 @@ export async function handleMatchButtonInteraction(params: {
           });
           return true;
         }
+        if ('playerALabel' in res && typeof res.playerALabel === 'string') {
+          resolvedLabelA = res.playerALabel;
+        }
+        if ('playerBLabel' in res && typeof res.playerBLabel === 'string') {
+          resolvedLabelB = res.playerBLabel;
+        }
       }
       await interaction.editReply({
         embeds: [
           buildClipArchiveEmbed({
             match,
-            playerALabel: match.playerADiscordId.slice(-4),
-            playerBLabel: match.playerBDiscordId?.slice(-4) ?? 'TBD',
+            playerALabel: resolvedLabelA,
+            playerBLabel: resolvedLabelB,
             publicBaseUrl,
             reviewStatus: 'VERIFIED',
             reviewedByDiscordId: interaction.user.id,
@@ -1229,18 +1246,21 @@ export async function handleMatchClipModalSubmit(params: {
         await archiveMatchThreadSafe(client, res.match.threadId, logger);
       }
 
+      const policy2 = await loadGuildPolicy(interaction.guildId);
       await postClipArchiveCardSafe({
         client,
         guildId: interaction.guildId,
-        configuredClipsChannelId: policy.clipsChannelId,
+        configuredClipsChannelId: policy2.clipsChannelId,
         match: res.confirmed.match,
-        playerALabel: res.confirmed.playerA.profile.robloxUsername ?? res.confirmed.match.playerADiscordId,
-        playerBLabel: res.confirmed.playerB.profile.robloxUsername ?? res.confirmed.match.playerBDiscordId ?? 'TBD',
+        playerALabel: `<@${res.confirmed.match.playerADiscordId}> (@${res.confirmed.playerA.profile.robloxUsername ?? 'unlinked'})`,
+        playerBLabel: res.confirmed.match.playerBDiscordId
+          ? `<@${res.confirmed.match.playerBDiscordId}> (@${res.confirmed.playerB.profile.robloxUsername ?? 'unlinked'})`
+          : 'TBD',
         deltaA: res.confirmed.eloOutcome.deltaA,
         deltaB: res.confirmed.eloOutcome.deltaB,
         publicBaseUrl,
         logger,
-        reviewStatus: 'PENDING_MOD',
+        reviewStatus: policy2.requireModClipApproval ? 'PENDING_MOD_APPROVAL' : 'PENDING_MOD',
       });
 
       await interaction.editReply({
