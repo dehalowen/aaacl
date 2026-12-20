@@ -4,6 +4,9 @@ import type { Logger } from 'pino';
 import { DomainError } from '../shared/errors.js';
 import type { RobloxVerificationService } from '../modules/verification/verification.service.js';
 import { registerRobloxOAuthRoutes } from './routes/roblox-oauth.routes.js';
+import { registerPortalRoutes } from './routes/portal.routes.js';
+import type { PortalDataProvider } from './portal/portal.data.js';
+import { sngOAuthCallbackRenderer } from './portal/portal.pages.js';
 
 export interface HealthCheckProvider {
   checkDatabase(): Promise<'ok' | 'degraded' | 'unavailable'>;
@@ -17,6 +20,7 @@ export interface CreateHttpServerOptions {
   rateLimitWindowMs: number;
   healthProvider?: HealthCheckProvider;
   verificationService?: RobloxVerificationService;
+  portalData?: PortalDataProvider;
 }
 
 export async function createHttpServer(
@@ -28,6 +32,7 @@ export async function createHttpServer(
     rateLimitWindowMs,
     healthProvider,
     verificationService,
+    portalData,
   } = options;
 
   const app = Fastify({
@@ -103,17 +108,11 @@ export async function createHttpServer(
     });
   });
 
-  app.get('/', async (_request, reply) => {
-    return reply.status(200).send({
-      service: 'aacl-bot',
-      league: 'AACL / ACL (Ability Arena Competitive League)',
-      status: 'online',
-      health: '/health',
-    });
-  });
+  // Public SINGULARITY (SNG) Web Portal (/, /leaderboard, /player/:id, /match/:code, /privacy, /terms)
+  registerPortalRoutes(app, portalData);
 
   if (verificationService) {
-    registerRobloxOAuthRoutes(app, verificationService);
+    registerRobloxOAuthRoutes(app, verificationService, sngOAuthCallbackRenderer);
   }
 
   return app;

@@ -70,10 +70,10 @@ export function buildSearchRequestEmbed(params: {
   const { match, creator, statusLabel } = params;
   const isOpen = match.status === 'OPEN';
   const color = isOpen
-    ? 0x2ecc71
+    ? 0x7c3aed
     : match.status === 'CANCELLED'
-      ? 0x95a5a6
-      : 0x3498db;
+      ? 0x64748b
+      : 0x9333ea;
 
   const modeLabel = formatMatchModeLabel(match.matchMode);
   const title = statusLabel
@@ -160,8 +160,8 @@ export function buildMatchBriefingEmbed(params: {
     : `**Mode:** **${modeLabel}**${queueTag} | **Mirror Ability:** **${match.abilityName}** (both players use this for all 3 rounds, even at 2-0)`;
 
   return new EmbedBuilder()
-    .setTitle(`match ${match.matchCode} (${modeLabel})`)
-    .setColor(0x3498db)
+    .setTitle(`⚔️ SINGULARITY Match ${match.matchCode} (${modeLabel})`)
+    .setColor(0x7c3aed)
     .setDescription(
       [
         `**Match ID:** \`${match.matchCode}\``,
@@ -260,10 +260,10 @@ export function buildMatchResultEmbed(params: {
 
   const color =
     state === 'CONFIRMED'
-      ? 0x2ecc71
+      ? 0x22c55e
       : state === 'DISPUTED' || state === 'FORFEITED'
-        ? 0xe74c3c
-        : 0xf1c40f;
+        ? 0xef4444
+        : 0x7c3aed;
 
   const statusLine =
     state === 'PENDING'
@@ -382,21 +382,37 @@ export function buildMatchResultEmbed(params: {
 export function buildMatchResultButtons(
   matchCode: string,
   disabled = false,
+  publicBaseUrl?: string,
 ): ActionRowBuilder<MessageActionRowComponentBuilder>[] {
-  return [
-    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+  const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${MATCH_CONFIRM_BUTTON_PREFIX}${matchCode}`)
+      .setLabel('Confirm Results')
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId(`${MATCH_REPORT_BUTTON_PREFIX}${matchCode}`)
+      .setLabel('Report')
+      .setStyle(ButtonStyle.Danger)
+      .setDisabled(disabled),
+  );
+
+  const cleanBase = publicBaseUrl?.trim().replace(/\/+$/, '');
+  if (
+    cleanBase &&
+    /^https?:\/\/.+/i.test(cleanBase) &&
+    !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(cleanBase)
+  ) {
+    row.addComponents(
       new ButtonBuilder()
-        .setCustomId(`${MATCH_CONFIRM_BUTTON_PREFIX}${matchCode}`)
-        .setLabel('Confirm Results')
-        .setStyle(ButtonStyle.Success)
-        .setDisabled(disabled),
-      new ButtonBuilder()
-        .setCustomId(`${MATCH_REPORT_BUTTON_PREFIX}${matchCode}`)
-        .setLabel('Report')
-        .setStyle(ButtonStyle.Danger)
-        .setDisabled(disabled),
-    ),
-  ];
+        .setLabel('Match Card')
+        .setStyle(ButtonStyle.Link)
+        .setURL(`${cleanBase}/match/${encodeURIComponent(matchCode)}`)
+        .setEmoji('📊'),
+    );
+  }
+
+  return [row];
 }
 
 function formatRoundOutcomeLabel(

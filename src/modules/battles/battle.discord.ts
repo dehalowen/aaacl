@@ -45,17 +45,17 @@ export function buildBattleLobbyEmbed(
   const p2wLabel = battle.allowP2W ? 'P2W Allowed' : 'F2P Only';
 
   const embed = new EmbedBuilder()
-    .setTitle(`⚔️ organized ${modeLabel} battle (${battle.battleCode})`)
+    .setTitle(`⚔️ SINGULARITY ${modeLabel} Battle (${battle.battleCode})`)
     .setColor(
       battle.status === 'OPEN'
-        ? 0x2ecc71
+        ? 0x7c3aed
         : battle.status === 'DRAFTING'
-          ? 0xf39c12
+          ? 0xf59e0b
           : battle.status === 'IN_PROGRESS'
-            ? 0x3498db
+            ? 0x9333ea
             : battle.status === 'COMPLETED'
-              ? 0x9b59b6
-              : 0x95a5a6,
+              ? 0x22c55e
+              : 0x64748b,
     )
     .setDescription(
       [

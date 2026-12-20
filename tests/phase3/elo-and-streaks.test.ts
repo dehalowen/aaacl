@@ -646,13 +646,13 @@ describe('Phase 3: Transactional EloLedger, 10-Rank Sync, #streaks & Dual Comman
         source: 'prefix',
         name: 'lb',
         prefixTokens: [],
-        expectText: 'AACL Competitive 1v1 Elo Leaderboard',
+        expectText: 'SINGULARITY (SNG) • Competitive 1v1 Leaderboard',
       },
       {
         source: 'prefix',
         name: 'p',
         prefixTokens: ['<@111111111111111111>'],
-        expectText: 'AACL Competitive Player Profile',
+        expectText: 'SINGULARITY (SNG) • Operator Profile',
       },
     ];
 

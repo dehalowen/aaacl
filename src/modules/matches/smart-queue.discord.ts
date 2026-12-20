@@ -70,8 +70,8 @@ export function buildSearchPanelPayload(counts: {
   components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
 } {
   const embed = new EmbedBuilder()
-    .setTitle('⚔️ 1v1 matchmaking')
-    .setColor(0x2ecc71)
+    .setTitle('⚔️ SINGULARITY (SNG) • 1v1 Matchmaking')
+    .setColor(0x7c3aed)
     .setDescription(
       [
         `searching: **${counts.searching}** | active matches: **${counts.activeMatches}**`,
@@ -82,7 +82,7 @@ export function buildSearchPanelPayload(counts: {
         '• video clip (youtube or medal.tv) is required on every ranked 1v1',
       ].join('\n'),
     )
-    .setFooter({ text: 'manual challenge still works via /1vs1-create' })
+    .setFooter({ text: 'SINGULARITY (SNG) • manual challenge still works via /1vs1-create' })
     .setTimestamp();
 
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(

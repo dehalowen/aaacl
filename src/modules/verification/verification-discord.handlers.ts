@@ -343,22 +343,24 @@ export function buildWelcomeEmbed(params: {
     : '`#rules`';
 
   const embed = new EmbedBuilder()
-    .setTitle('welcome to aacl')
-    .setColor(0x3498db)
+    .setTitle('🌌 Welcome to SINGULARITY (SNG)')
+    .setColor(0x7c3aed)
     .setDescription(
       [
-        `yo <@${params.memberId}>, to play ranked 1v1s:`,
-        `1. check ${rulesChannelMention}`,
-        `2. run \`/verify\` in ${verifyChannelMention} or hit the button below`,
-        '3. u start at 1000 elo (r4), good luck',
+        `Welcome <@${params.memberId}> — **The Next AA Competitive Clan**.`,
+        '',
+        `1. Check ${rulesChannelMention}`,
+        `2. Run \`/verify\` in ${verifyChannelMention} or click **Connect Roblox Account** below`,
+        '3. Start at **1000 Elo (r4)** and climb to **r10**',
       ].join('\n'),
     )
+    .setFooter({ text: 'SINGULARITY (SNG) • Official Competitive League' })
     .setTimestamp();
 
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(VERIFY_START_BUTTON_ID)
-      .setLabel('Verify Roblox Account')
+      .setLabel('Connect Roblox Account')
       .setStyle(ButtonStyle.Primary)
       .setEmoji('🔗'),
   );

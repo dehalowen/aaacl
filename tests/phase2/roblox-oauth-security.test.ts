@@ -224,7 +224,7 @@ describe('Phase 2: Roblox OAuth 2.0 + OIDC RS256 JWKS + PKCE & Replay Defense', 
       url: `/api/v1/oauth/roblox/callback?code=auth_code_abc&state=${encodeURIComponent(state)}`,
     });
     expect(callbackRes.statusCode).toBe(200);
-    expect(callbackRes.body).toContain('Roblox Account Verified!');
+    expect(callbackRes.body).toContain('VERIFIED OPERATOR');
     expect(callbackRes.body).toContain('@AbilityChamp');
 
     // 3. Tokens MUST be revoked immediately and NEVER stored

@@ -24,11 +24,22 @@ import {
 
 export const LEADERBOARD_PAGE_BUTTON_PREFIX = 'aacl:lb:page:';
 
+const SNG_COLOR_VIOLET = 0x7c3aed;
+
+function normalizePublicBaseUrl(raw?: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/.+/i.test(trimmed)) return null;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed)) return null;
+  return trimmed;
+}
+
 export async function buildLeaderboardMessagePayload(
   eloService: EloService,
   guildId: string,
   page: number,
   pageSize = 10,
+  publicBaseUrl?: string,
 ): Promise<{
   embeds: EmbedBuilder[];
   components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
@@ -57,11 +68,11 @@ export async function buildLeaderboardMessagePayload(
         });
 
   const embed = new EmbedBuilder()
-    .setTitle('🏆 AACL Competitive 1v1 Elo Leaderboard')
-    .setColor(0xf1c40f)
+    .setTitle('🏆 SINGULARITY (SNG) • Competitive 1v1 Leaderboard')
+    .setColor(SNG_COLOR_VIOLET)
     .setDescription(lines.join('\n'))
     .setFooter({
-      text: `Page ${data.page} of ${data.totalPages} • ${data.total} verified player(s)`,
+      text: `SINGULARITY (SNG) • Page ${data.page} of ${data.totalPages} • ${data.total} verified operator(s)`,
     })
     .setTimestamp();
 
@@ -80,12 +91,24 @@ export async function buildLeaderboardMessagePayload(
       .setDisabled(data.page >= data.totalPages),
   );
 
+  const safeBase = normalizePublicBaseUrl(publicBaseUrl);
+  if (safeBase) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setLabel('Live Leaderboard')
+        .setStyle(ButtonStyle.Link)
+        .setURL(`${safeBase}/leaderboard`)
+        .setEmoji('🏆'),
+    );
+  }
+
   return { embeds: [embed], components: [row] };
 }
 
 export async function handleLeaderboardButtonInteraction(
   interaction: ButtonInteraction,
   eloService: EloService,
+  publicBaseUrl?: string,
 ): Promise<boolean> {
   if (!interaction.customId.startsWith(LEADERBOARD_PAGE_BUTTON_PREFIX)) {
     return false;
@@ -102,6 +125,8 @@ export async function handleLeaderboardButtonInteraction(
     eloService,
     interaction.guildId,
     targetPage,
+    10,
+    publicBaseUrl,
   );
   await interaction.editReply(payload);
   return true;
@@ -109,7 +134,9 @@ export async function handleLeaderboardButtonInteraction(
 
 export function createEloCommands(
   eloService: EloService,
+  options?: { publicBaseUrl?: string },
 ): HybridCommandDefinition[] {
+  const safeBaseUrl = normalizePublicBaseUrl(options?.publicBaseUrl);
   const eloCommand: HybridCommandDefinition = {
     name: 'elo',
     aliases: ['rank'],
@@ -150,8 +177,8 @@ export function createEloCommands(
               .join('\n');
 
       const embed = new EmbedBuilder()
-        .setTitle('📊 AACL Competitive Elo')
-        .setColor(0x3498db)
+        .setTitle('📊 SINGULARITY (SNG) • Competitive Elo')
+        .setColor(SNG_COLOR_VIOLET)
         .setDescription(
           `<@${targetId}>${p.robloxUsername ? ` • Roblox: **\`@${p.robloxUsername}\`**` : ''}`,
         )
@@ -400,6 +427,8 @@ export function createEloCommands(
         eloService,
         ctx.guildId,
         page,
+        10,
+        safeBaseUrl ?? undefined,
       );
       await ctx.reply(payload);
     },
@@ -447,8 +476,8 @@ export function createEloCommands(
               .join('\n');
 
       const embed = new EmbedBuilder()
-        .setTitle('⚔️ AACL Competitive Player Profile')
-        .setColor(0x2ecc71)
+        .setTitle('⚔️ SINGULARITY (SNG) • Operator Profile')
+        .setColor(SNG_COLOR_VIOLET)
         .setDescription(`<@${targetId}>`)
         .addFields(
           { name: 'Verified Roblox', value: robloxSection, inline: false },
@@ -484,9 +513,35 @@ export function createEloCommands(
           },
           { name: 'Recent Elo Activity', value: recentLines, inline: false },
         )
+        .setFooter({ text: 'SINGULARITY (SNG) • The Next AA Competitive Clan' })
         .setTimestamp();
 
-      await ctx.reply({ embeds: [embed] });
+      if (p.robloxAvatarUrl && p.robloxAvatarUrl.startsWith('https://')) {
+        embed.setThumbnail(p.robloxAvatarUrl);
+      }
+
+      const components: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [];
+      if (safeBaseUrl) {
+        components.push(
+          new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+            new ButtonBuilder()
+              .setLabel('View Live Profile')
+              .setStyle(ButtonStyle.Link)
+              .setURL(`${safeBaseUrl}/player/${encodeURIComponent(p.robloxUserId ?? targetId)}`)
+              .setEmoji('🌐'),
+            new ButtonBuilder()
+              .setLabel('Live Leaderboard')
+              .setStyle(ButtonStyle.Link)
+              .setURL(`${safeBaseUrl}/leaderboard`)
+              .setEmoji('🏆'),
+          ),
+        );
+      }
+
+      await ctx.reply({
+        embeds: [embed],
+        ...(components.length > 0 ? { components } : {}),
+      });
     },
   };
 

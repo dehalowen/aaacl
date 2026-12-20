@@ -129,6 +129,7 @@ import {
   createHttpServer,
   type HealthCheckProvider,
 } from './http/server.js';
+import { PrismaPortalDataProvider } from './http/portal/portal.data.js';
 import { KeepAliveService } from './http/keep-alive.js';
 
 async function bootstrap(): Promise<void> {
@@ -613,7 +614,7 @@ async function bootstrap(): Promise<void> {
         return cfg?.verificationChannelId ?? null;
       },
     }),
-    ...createEloCommands(eloService),
+    ...createEloCommands(eloService, { publicBaseUrl: env.PUBLIC_BASE_URL }),
     ...createMatchCommands(matchmakingService, {
       onMatchJoined: async (joined, channelId) => {
         if (!discordClient) return null;
@@ -728,6 +729,7 @@ async function bootstrap(): Promise<void> {
             matchmakingService,
             loadGuildPolicy: loadMatchGuildPolicy,
             logger,
+            publicBaseUrl: env.PUBLIC_BASE_URL,
           });
           if (handledClipModal) return;
         }
@@ -760,6 +762,7 @@ async function bootstrap(): Promise<void> {
         const handledLb = await handleLeaderboardButtonInteraction(
           interaction,
           eloService,
+          env.PUBLIC_BASE_URL,
         );
         if (handledLb) return;
 
@@ -788,6 +791,7 @@ async function bootstrap(): Promise<void> {
             matchmakingService,
             loadGuildPolicy: loadMatchGuildPolicy,
             logger,
+            publicBaseUrl: env.PUBLIC_BASE_URL,
           });
           if (handledMatch) return;
 
@@ -990,13 +994,18 @@ async function bootstrap(): Promise<void> {
     logger,
   );
 
-  // Start HTTP Server (Render keep-alive + Roblox OAuth 2.0 routes)
+  // Start HTTP Server (Render keep-alive + SINGULARITY Web Portal + Roblox OAuth 2.0 routes)
+  const portalData = new PrismaPortalDataProvider(
+    prisma,
+    env.DISCORD_GUILD_ID || undefined,
+  );
   const httpServer = await createHttpServer({
     logger,
     rateLimitMax: env.HTTP_RATE_LIMIT_MAX,
     rateLimitWindowMs: env.HTTP_RATE_LIMIT_WINDOW_MS,
     healthProvider,
     verificationService,
+    portalData,
   });
 
   const listenPort = Number(process.env.PORT) || env.PORT || env.API_PORT;

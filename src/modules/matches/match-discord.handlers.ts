@@ -179,9 +179,16 @@ export async function handleMatchButtonInteraction(params: {
   matchmakingService: MatchmakingService;
   loadGuildPolicy: (guildId: string) => Promise<MatchGuildPolicy>;
   logger: Logger;
+  publicBaseUrl?: string;
 }): Promise<boolean> {
-  const { interaction, client, matchmakingService, loadGuildPolicy, logger } =
-    params;
+  const {
+    interaction,
+    client,
+    matchmakingService,
+    loadGuildPolicy,
+    logger,
+    publicBaseUrl,
+  } = params;
   const customId = interaction.customId;
 
   const isMatchButton =
@@ -285,7 +292,7 @@ export async function handleMatchButtonInteraction(params: {
             state: 'CONFIRMED',
           }),
         ],
-        components: buildMatchResultButtons(matchCode, true),
+        components: buildMatchResultButtons(matchCode, true, publicBaseUrl),
       });
 
       await disableRoundTrackerMessageSafe({
@@ -307,7 +314,7 @@ export async function handleMatchButtonInteraction(params: {
       });
 
       await interaction.editReply({
-        components: buildMatchResultButtons(matchCode, true),
+        components: buildMatchResultButtons(matchCode, true, publicBaseUrl),
       });
       await disableRoundTrackerMessageSafe({
         client,
@@ -477,9 +484,16 @@ export async function handleMatchClipModalSubmit(params: {
   matchmakingService: MatchmakingService;
   loadGuildPolicy: (guildId: string) => Promise<MatchGuildPolicy>;
   logger: Logger;
+  publicBaseUrl?: string;
 }): Promise<boolean> {
-  const { interaction, client, matchmakingService, loadGuildPolicy, logger } =
-    params;
+  const {
+    interaction,
+    client,
+    matchmakingService,
+    loadGuildPolicy,
+    logger,
+    publicBaseUrl,
+  } = params;
   if (!interaction.customId.startsWith(MATCH_CLIP_MODAL_SUBMIT_PREFIX)) {
     return false;
   }
@@ -530,7 +544,7 @@ export async function handleMatchClipModalSubmit(params: {
         confirmDeadlineAt: pending.confirmDeadlineAt,
         opponentDiscordId: pending.opponentDiscordId,
       });
-      const pendingButtons = buildMatchResultButtons(matchCode, false);
+      const pendingButtons = buildMatchResultButtons(matchCode, false, publicBaseUrl);
 
       const targetChannelId = policy.resultsChannelId ?? res.match.threadId;
       if (targetChannelId && client.isReady()) {
@@ -571,13 +585,17 @@ export async function handleMatchClipModalSubmit(params: {
         state: 'CONFIRMED',
       });
 
-      // Post 2-column Win / Lost card straight into #1v1-results
+      // Post 2-column Win / Lost card straight into #1v1-results with Match Card button
+      const finalButtons = buildMatchResultButtons(matchCode, true, publicBaseUrl);
       if (policy.resultsChannelId && client.isReady()) {
         const resCh = await client.channels
           .fetch(policy.resultsChannelId)
           .catch(() => null);
         if (resCh && resCh.isTextBased() && 'send' in resCh) {
-          await (resCh as TextChannel).send({ embeds: [resultEmbed] });
+          await (resCh as TextChannel).send({
+            embeds: [resultEmbed],
+            components: finalButtons,
+          });
         }
       }
 
