@@ -33,13 +33,16 @@ const fallbackPortalData: PortalDataProvider = {
     return {
       verifiedPlayers: 0,
       completedMatches: 0,
+      activeLiveMatches: 0,
       currentSeason: 1,
       topElo: 1000,
       topPlayerName: null,
+      recentPulse: [],
+      recentClips: [],
     };
   },
   async getLeaderboard() {
-    return { season: 1, totalVerified: 0, entries: [] };
+    return { season: 1, totalVerified: 0, completedMatches: 0, entries: [] };
   },
   async getPlayerProfile() {
     return null;
@@ -58,9 +61,12 @@ export function registerPortalRoutes(
     const stats = await dataProvider.getOverview().catch(() => ({
       verifiedPlayers: 0,
       completedMatches: 0,
+      activeLiveMatches: 0,
       currentSeason: 1,
       topElo: 1000,
       topPlayerName: null,
+      recentPulse: [],
+      recentClips: [],
     }));
     return sendPortalPage(reply, renderHomePage(stats), 200, 'public, max-age=30');
   });
@@ -70,6 +76,7 @@ export function registerPortalRoutes(
     const board = await dataProvider.getLeaderboard(50).catch(() => ({
       season: 1,
       totalVerified: 0,
+      completedMatches: 0,
       entries: [],
     }));
     return sendPortalPage(reply, renderLeaderboardPage(board), 200, 'public, max-age=30');

@@ -2,16 +2,51 @@ import type { MatchMode, MatchStatus, PrismaClient, RoundOutcome } from '@prisma
 import {
   formatRankDisplay,
   getDefaultRankDefinitions,
+  getNextRankProgress,
   resolveRankForElo,
   type RankTierDefinition,
 } from '../../modules/elo/rank-sync.service.js';
+import {
+  SEASON_PIONEER_LIMIT,
+  computeRivalriesFromMatches,
+  computeSeasonBadges,
+  formatPromotionTension,
+  isBountyActive,
+  type NextTargetRival,
+  type PrestigeBadge,
+  type RivalryStat,
+} from '../../modules/elo/hype.utils.js';
+
+export interface ArenaPulseMatchItem {
+  matchCode: string;
+  winnerName: string;
+  loserName: string;
+  scoreLabel: string;
+  eloGain: number;
+  isDraw: boolean;
+  abilityName: string;
+}
+
+export interface HallOfClipsItem {
+  matchCode: string;
+  playerAName: string;
+  playerBName: string;
+  scoreLabel: string;
+  eloSwing: number;
+  abilityName: string;
+  videoUrl: string;
+  hostLabel: 'Medal.tv' | 'YouTube';
+}
 
 export interface PortalOverviewStats {
   verifiedPlayers: number;
   completedMatches: number;
+  activeLiveMatches: number;
   currentSeason: number;
   topElo: number;
   topPlayerName: string | null;
+  recentPulse: ArenaPulseMatchItem[];
+  recentClips: HallOfClipsItem[];
 }
 
 export interface PortalLeaderboardEntry {
@@ -32,6 +67,9 @@ export interface PortalLeaderboardEntry {
   winRate: number;
   currentWinStreak: number;
   bestWinStreak: number;
+  kingslayerCount: number;
+  isBounty: boolean;
+  badges: PrestigeBadge[];
 }
 
 export interface PortalPlayerMatchSummary {
@@ -57,6 +95,17 @@ export interface PortalPlayerProfile {
   rankNumber: number;
   rankName: string;
   peakRankName: string;
+  nextRankName: string | null;
+  eloToNextRank: number | null;
+  progressPercent: number;
+  promotionTension: string;
+  rankPosition: number | null;
+  nextTarget: NextTargetRival | null;
+  nemesis: RivalryStat | null;
+  favoriteTarget: RivalryStat | null;
+  kingslayerCount: number;
+  isBounty: boolean;
+  badges: PrestigeBadge[];
   wins: number;
   losses: number;
   draws: number;
@@ -105,6 +154,7 @@ export interface PortalDataProvider {
   getLeaderboard(limit?: number): Promise<{
     season: number;
     totalVerified: number;
+    completedMatches: number;
     entries: PortalLeaderboardEntry[];
   }>;
   getPlayerProfile(identifier: string): Promise<PortalPlayerProfile | null>;
@@ -117,6 +167,7 @@ interface CacheEntry<T> {
 }
 
 const DEFAULT_CACHE_TTL_MS = 45_000;
+const OVERVIEW_CACHE_TTL_MS = 30_000;
 const MAX_CACHE_ENTRIES = 200;
 
 export function sanitizeExternalHttpsUrl(raw: string | null | undefined): string | null {
@@ -125,6 +176,30 @@ export function sanitizeExternalHttpsUrl(raw: string | null | undefined): string
     const u = new URL(raw.trim());
     if (u.protocol !== 'https:') return null;
     return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function classifyVerifiedClipUrl(
+  raw: string | null | undefined,
+): { url: string; hostLabel: 'Medal.tv' | 'YouTube' } | null {
+  const safe = sanitizeExternalHttpsUrl(raw);
+  if (!safe) return null;
+  try {
+    const host = new URL(safe).hostname.toLowerCase().replace(/^www\./, '');
+    if (host === 'medal.tv' || host.endsWith('.medal.tv')) {
+      return { url: safe, hostLabel: 'Medal.tv' };
+    }
+    if (
+      host === 'youtube.com' ||
+      host === 'youtu.be' ||
+      host === 'm.youtube.com' ||
+      host.endsWith('.youtube.com')
+    ) {
+      return { url: safe, hostLabel: 'YouTube' };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -148,7 +223,11 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
     this.ttlMs = ttlMs;
   }
 
-  private async cached<T>(key: string, loader: () => Promise<T>): Promise<T> {
+  private async cached<T>(
+    key: string,
+    loader: () => Promise<T>,
+    customTtlMs?: number,
+  ): Promise<T> {
     const now = Date.now();
     const hit = this.cache.get(key) as CacheEntry<T> | undefined;
     if (hit && hit.expiresAt > now) {
@@ -157,7 +236,6 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
 
     const value = await loader();
     if (this.cache.size >= MAX_CACHE_ENTRIES) {
-      // Prune expired first, then evict oldest
       for (const [k, v] of this.cache.entries()) {
         if (v.expiresAt <= now) this.cache.delete(k);
       }
@@ -167,7 +245,7 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
         this.cache.delete(oldest);
       }
     }
-    this.cache.set(key, { value, expiresAt: now + this.ttlMs });
+    this.cache.set(key, { value, expiresAt: now + (customTtlMs ?? this.ttlMs) });
     return value;
   }
 
@@ -200,44 +278,183 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
     }));
   }
 
+  private async loadSeasonPrestigeIds(
+    guildId: string | null,
+    seasonNumber: number,
+  ): Promise<{ pioneerIds: Set<string>; firstBloodDiscordId: string | null }> {
+    const guildWhere = guildId ? { guildId } : {};
+    const [pioneers, firstMatch] = await Promise.all([
+      this.prisma.playerProfile.findMany({
+        where: { ...guildWhere, isVerified: true, underageFlagged: false, verifiedAt: { not: null } },
+        orderBy: { verifiedAt: 'asc' },
+        take: SEASON_PIONEER_LIMIT,
+        select: { discordId: true },
+      }),
+      this.prisma.match.findFirst({
+        where: {
+          ...guildWhere,
+          seasonNumber,
+          status: { in: ['COMPLETED', 'FORFEITED'] },
+          winnerDiscordId: { not: null },
+        },
+        orderBy: { completedAt: 'asc' },
+        select: { winnerDiscordId: true },
+      }),
+    ]);
+
+    return {
+      pioneerIds: new Set(pioneers.map((p) => p.discordId)),
+      firstBloodDiscordId: firstMatch?.winnerDiscordId ?? null,
+    };
+  }
+
   async getOverview(): Promise<PortalOverviewStats> {
-    return this.cached('overview', async () => {
-      const guildId = await this.resolvePrimaryGuildId();
-      const guildWhere = guildId ? { guildId } : {};
+    return this.cached(
+      'overview',
+      async () => {
+        const guildId = await this.resolvePrimaryGuildId();
+        const guildWhere = guildId ? { guildId } : {};
 
-      const [cfg, verifiedPlayers, completedMatches, topPlayer] = await Promise.all([
-        guildId
-          ? this.prisma.guildConfig.findUnique({
-              where: { guildId },
-              select: { currentSeasonNumber: true },
-            })
-          : Promise.resolve(null),
-        this.prisma.playerProfile.count({
-          where: { ...guildWhere, isVerified: true, underageFlagged: false },
-        }),
-        this.prisma.match.count({
-          where: { ...guildWhere, status: { in: ['COMPLETED', 'FORFEITED'] } },
-        }),
-        this.prisma.playerProfile.findFirst({
-          where: { ...guildWhere, isVerified: true, underageFlagged: false },
-          orderBy: [{ elo: 'desc' }, { wins: 'desc' }],
-          select: { elo: true, robloxUsername: true },
-        }),
-      ]);
+        const [
+          cfg,
+          verifiedPlayers,
+          completedMatches,
+          activeLiveMatches,
+          topPlayer,
+          recentMatches,
+        ] = await Promise.all([
+          guildId
+            ? this.prisma.guildConfig.findUnique({
+                where: { guildId },
+                select: { currentSeasonNumber: true },
+              })
+            : Promise.resolve(null),
+          this.prisma.playerProfile.count({
+            where: { ...guildWhere, isVerified: true, underageFlagged: false },
+          }),
+          this.prisma.match.count({
+            where: { ...guildWhere, status: { in: ['COMPLETED', 'FORFEITED'] } },
+          }),
+          this.prisma.match.count({
+            where: {
+              ...guildWhere,
+              status: { in: ['IN_PROGRESS', 'PENDING_CONFIRMATION'] },
+            },
+          }),
+          this.prisma.playerProfile.findFirst({
+            where: { ...guildWhere, isVerified: true, underageFlagged: false },
+            orderBy: [{ elo: 'desc' }, { wins: 'desc' }],
+            select: { elo: true, robloxUsername: true },
+          }),
+          this.prisma.match.findMany({
+            where: {
+              ...guildWhere,
+              status: { in: ['COMPLETED', 'FORFEITED'] },
+              playerBDiscordId: { not: null },
+            },
+            orderBy: { completedAt: 'desc' },
+            take: 12,
+            select: {
+              matchCode: true,
+              playerADiscordId: true,
+              playerBDiscordId: true,
+              pointsA: true,
+              pointsB: true,
+              playerAEloDelta: true,
+              playerBEloDelta: true,
+              abilityName: true,
+              playerAVideoUrl: true,
+              playerBVideoUrl: true,
+            },
+          }),
+        ]);
 
-      return {
-        verifiedPlayers,
-        completedMatches,
-        currentSeason: cfg?.currentSeasonNumber ?? 1,
-        topElo: topPlayer?.elo ?? 1000,
-        topPlayerName: topPlayer?.robloxUsername ?? null,
-      };
-    });
+        const involvedIds = Array.from(
+          new Set(
+            recentMatches
+              .flatMap((m) => [m.playerADiscordId, m.playerBDiscordId])
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+        const profiles =
+          involvedIds.length > 0
+            ? await this.prisma.playerProfile.findMany({
+                where: { ...guildWhere, discordId: { in: involvedIds } },
+                select: { discordId: true, robloxUsername: true },
+              })
+            : [];
+        const nameMap = new Map(
+          profiles.map((p) => [
+            p.discordId,
+            p.robloxUsername ?? `Operator_${p.discordId.slice(-4)}`,
+          ]),
+        );
+
+        const recentPulse: ArenaPulseMatchItem[] = recentMatches.slice(0, 8).map((m) => {
+          const nameA = nameMap.get(m.playerADiscordId) ?? `Operator_${m.playerADiscordId.slice(-4)}`;
+          const nameB = m.playerBDiscordId
+            ? (nameMap.get(m.playerBDiscordId) ?? `Operator_${m.playerBDiscordId.slice(-4)}`)
+            : 'Opponent';
+          const pA = m.pointsA ?? 0;
+          const pB = m.pointsB ?? 0;
+          const isDraw = pA === pB;
+          const aWon = pA >= pB;
+          return {
+            matchCode: m.matchCode,
+            winnerName: aWon ? nameA : nameB,
+            loserName: aWon ? nameB : nameA,
+            scoreLabel: aWon ? `${pA}-${pB}` : `${pB}-${pA}`,
+            eloGain: Math.max(0, aWon ? (m.playerAEloDelta ?? 0) : (m.playerBEloDelta ?? 0)),
+            isDraw,
+            abilityName: m.abilityName,
+          };
+        });
+
+        const recentClips: HallOfClipsItem[] = [];
+        for (const m of recentMatches) {
+          if (recentClips.length >= 6) break;
+          const clip =
+            classifyVerifiedClipUrl(m.playerAVideoUrl) ??
+            classifyVerifiedClipUrl(m.playerBVideoUrl);
+          if (!clip) continue;
+          const nameA = nameMap.get(m.playerADiscordId) ?? `Operator_${m.playerADiscordId.slice(-4)}`;
+          const nameB = m.playerBDiscordId
+            ? (nameMap.get(m.playerBDiscordId) ?? `Operator_${m.playerBDiscordId.slice(-4)}`)
+            : 'Opponent';
+          recentClips.push({
+            matchCode: m.matchCode,
+            playerAName: nameA,
+            playerBName: nameB,
+            scoreLabel: `${m.pointsA ?? 0}-${m.pointsB ?? 0}`,
+            eloSwing: Math.max(
+              Math.abs(m.playerAEloDelta ?? 0),
+              Math.abs(m.playerBEloDelta ?? 0),
+            ),
+            abilityName: m.abilityName,
+            videoUrl: clip.url,
+            hostLabel: clip.hostLabel,
+          });
+        }
+
+        return {
+          verifiedPlayers,
+          completedMatches,
+          activeLiveMatches,
+          currentSeason: cfg?.currentSeasonNumber ?? 1,
+          topElo: topPlayer?.elo ?? 1000,
+          topPlayerName: topPlayer?.robloxUsername ?? null,
+          recentPulse,
+          recentClips,
+        };
+      },
+      Math.min(this.ttlMs, OVERVIEW_CACHE_TTL_MS),
+    );
   }
 
   async getLeaderboard(limit = 50): Promise<{
     season: number;
     totalVerified: number;
+    completedMatches: number;
     entries: PortalLeaderboardEntry[];
   }> {
     const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
@@ -245,7 +462,7 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
       const guildId = await this.resolvePrimaryGuildId();
       const guildWhere = guildId ? { guildId } : {};
 
-      const [cfg, ranks, totalVerified, rows] = await Promise.all([
+      const [cfg, ranks, totalVerified, completedMatches, rows] = await Promise.all([
         guildId
           ? this.prisma.guildConfig.findUnique({
               where: { guildId },
@@ -256,6 +473,9 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
         this.prisma.playerProfile.count({
           where: { ...guildWhere, isVerified: true, underageFlagged: false },
         }),
+        this.prisma.match.count({
+          where: { ...guildWhere, status: { in: ['COMPLETED', 'FORFEITED'] } },
+        }),
         this.prisma.playerProfile.findMany({
           where: { ...guildWhere, isVerified: true, underageFlagged: false },
           orderBy: [{ elo: 'desc' }, { wins: 'desc' }, { updatedAt: 'asc' }],
@@ -263,8 +483,17 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
         }),
       ]);
 
+      const season = cfg?.currentSeasonNumber ?? 1;
+      const prestige = await this.loadSeasonPrestigeIds(guildId, season);
+
       const entries: PortalLeaderboardEntry[] = rows.map((p, idx) => {
         const tier = resolveRankForElo(p.elo, ranks);
+        const badges = computeSeasonBadges({
+          currentWinStreak: p.currentWinStreak,
+          kingslayerCount: p.kingslayerCount,
+          isSeasonPioneer: prestige.pioneerIds.has(p.discordId),
+          isFirstBlood: prestige.firstBloodDiscordId === p.discordId,
+        });
         return {
           rankPosition: idx + 1,
           id: p.robloxUserId ?? p.discordId,
@@ -284,12 +513,16 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
           winRate: calcWinRate(p.wins, p.losses),
           currentWinStreak: p.currentWinStreak,
           bestWinStreak: p.bestWinStreak,
+          kingslayerCount: p.kingslayerCount,
+          isBounty: isBountyActive(p.currentWinStreak),
+          badges,
         };
       });
 
       return {
-        season: cfg?.currentSeasonNumber ?? 1,
+        season,
         totalVerified,
+        completedMatches,
         entries,
       };
     });
@@ -317,7 +550,11 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
       });
       if (!profile) return null;
 
-      const [ranks, matches] = await Promise.all([
+      const [cfg, ranks, allMatches, aheadCount] = await Promise.all([
+        this.prisma.guildConfig.findUnique({
+          where: { guildId: profile.guildId },
+          select: { currentSeasonNumber: true },
+        }),
         this.loadRanks(profile.guildId),
         this.prisma.match.findMany({
           where: {
@@ -329,13 +566,71 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
             ],
           },
           orderBy: { completedAt: 'desc' },
-          take: 10,
+          take: 150,
+        }),
+        this.prisma.playerProfile.count({
+          where: {
+            guildId: profile.guildId,
+            isVerified: true,
+            underageFlagged: false,
+            OR: [
+              { elo: { gt: profile.elo } },
+              { elo: profile.elo, wins: { gt: profile.wins } },
+              {
+                elo: profile.elo,
+                wins: profile.wins,
+                discordId: { lt: profile.discordId },
+              },
+            ],
+          },
         }),
       ]);
 
+      const season = cfg?.currentSeasonNumber ?? 1;
+      const prestige = await this.loadSeasonPrestigeIds(profile.guildId, season);
+
+      let nextTarget: NextTargetRival | null = null;
+      if (aheadCount > 0) {
+        const target = await this.prisma.playerProfile.findFirst({
+          where: {
+            guildId: profile.guildId,
+            isVerified: true,
+            underageFlagged: false,
+            discordId: { not: profile.discordId },
+            OR: [
+              { elo: { gt: profile.elo } },
+              { elo: profile.elo, wins: { gt: profile.wins } },
+              {
+                elo: profile.elo,
+                wins: profile.wins,
+                discordId: { lt: profile.discordId },
+              },
+            ],
+          },
+          orderBy: [{ elo: 'asc' }, { wins: 'asc' }, { discordId: 'desc' }],
+          select: {
+            discordId: true,
+            robloxUserId: true,
+            robloxUsername: true,
+            elo: true,
+          },
+        });
+        if (target) {
+          nextTarget = {
+            rankPosition: aheadCount,
+            discordId: target.discordId,
+            profileId: target.robloxUserId ?? target.discordId,
+            robloxUsername:
+              target.robloxUsername ?? `Operator_${target.discordId.slice(-4)}`,
+            elo: target.elo,
+            eloAhead: Math.max(0, target.elo - profile.elo),
+          };
+        }
+      }
+
       const opponentIds = Array.from(
         new Set(
-          matches
+          allMatches
             .map((m) =>
               m.playerADiscordId === profile.discordId
                 ? m.playerBDiscordId
@@ -353,11 +648,32 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
             })
           : [];
       const oppMap = new Map(oppProfiles.map((o) => [o.discordId, o]));
+      const rivalryOppMap = new Map(
+        oppProfiles.map((o) => [
+          o.discordId,
+          {
+            username: o.robloxUsername ?? `Operator_${o.discordId.slice(-4)}`,
+            profileId: o.robloxUserId ?? o.discordId,
+          },
+        ]),
+      );
 
-      const currentRank = resolveRankForElo(profile.elo, ranks);
+      const { nemesis, favoriteTarget } = computeRivalriesFromMatches(
+        profile.discordId,
+        allMatches,
+        rivalryOppMap,
+      );
+
+      const progress = getNextRankProgress(profile.elo, ranks);
       const peakRank = resolveRankForElo(profile.peakElo, ranks);
+      const badges = computeSeasonBadges({
+        currentWinStreak: profile.currentWinStreak,
+        kingslayerCount: profile.kingslayerCount,
+        isSeasonPioneer: prestige.pioneerIds.has(profile.discordId),
+        isFirstBlood: prestige.firstBloodDiscordId === profile.discordId,
+      });
 
-      const recentMatches: PortalPlayerMatchSummary[] = matches.map((m) => {
+      const recentMatches: PortalPlayerMatchSummary[] = allMatches.slice(0, 10).map((m) => {
         const isA = m.playerADiscordId === profile.discordId;
         const oppDiscordId = (isA ? m.playerBDiscordId : m.playerADiscordId) ?? '';
         const opp = oppMap.get(oppDiscordId);
@@ -389,9 +705,23 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
         robloxAvatarUrl: sanitizeExternalHttpsUrl(profile.robloxAvatarUrl),
         elo: profile.elo,
         peakElo: profile.peakElo,
-        rankNumber: currentRank.rankNumber,
-        rankName: formatRankDisplay(currentRank),
+        rankNumber: progress.currentRank.rankNumber,
+        rankName: formatRankDisplay(progress.currentRank),
         peakRankName: formatRankDisplay(peakRank),
+        nextRankName: progress.nextRank ? formatRankDisplay(progress.nextRank) : null,
+        eloToNextRank: progress.eloToNextRank,
+        progressPercent: progress.progressPercent,
+        promotionTension: formatPromotionTension({
+          nextRank: progress.nextRank,
+          eloToNextRank: progress.eloToNextRank ?? 0,
+        }),
+        rankPosition: aheadCount + 1,
+        nextTarget,
+        nemesis,
+        favoriteTarget,
+        kingslayerCount: profile.kingslayerCount,
+        isBounty: isBountyActive(profile.currentWinStreak),
+        badges,
         wins: profile.wins,
         losses: profile.losses,
         draws: profile.draws,

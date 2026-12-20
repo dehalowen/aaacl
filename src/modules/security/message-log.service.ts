@@ -20,6 +20,98 @@ interface CachedMessageRecord {
 }
 
 const MAX_CACHE_SIZE = 5000;
+const MAX_SUPPRESSED_DELETE_IDS = 5000;
+const suppressedDeletedMessageIds = new Map<string, number>();
+
+/**
+ * Registers message IDs about to be bulk-deleted by `/clear` so individual
+ * `messageDelete` / `messageDeleteBulk` events do not spam `#message-logs`.
+ */
+export function suppressBulkDeletedMessageIds(
+  ids: readonly string[],
+  ttlMs = 30_000,
+): void {
+  const now = Date.now();
+  const expiresAt = now + ttlMs;
+  if (suppressedDeletedMessageIds.size >= MAX_SUPPRESSED_DELETE_IDS) {
+    for (const [k, exp] of suppressedDeletedMessageIds.entries()) {
+      if (exp <= now) suppressedDeletedMessageIds.delete(k);
+    }
+    while (suppressedDeletedMessageIds.size + ids.length > MAX_SUPPRESSED_DELETE_IDS) {
+      const oldest = suppressedDeletedMessageIds.keys().next().value;
+      if (!oldest) break;
+      suppressedDeletedMessageIds.delete(oldest);
+    }
+  }
+  for (const id of ids) {
+    suppressedDeletedMessageIds.set(id, expiresAt);
+  }
+}
+
+export function isSuppressedDeletedMessage(
+  id: string,
+  nowMs = Date.now(),
+): boolean {
+  const exp = suppressedDeletedMessageIds.get(id);
+  if (exp === undefined) return false;
+  if (exp <= nowMs) {
+    suppressedDeletedMessageIds.delete(id);
+    return false;
+  }
+  return true;
+}
+
+export async function sendClearSummaryToMessageLog(params: {
+  client: Client;
+  logChannelId: string | null;
+  guildId: string;
+  actorDiscordId: string;
+  channelId: string;
+  channelName: string;
+  deletedCount: number;
+  skippedPinnedCount: number;
+  stoppedByAgeLimit: boolean;
+  filtersSummary: string;
+  logger: Logger;
+}): Promise<void> {
+  if (!params.logChannelId || !params.client.isReady()) return;
+  try {
+    const ch = await params.client.channels.fetch(params.logChannelId);
+    if (!ch || !ch.isTextBased() || !('send' in ch)) return;
+
+    const now = new Date();
+    const embed = new EmbedBuilder()
+      .setTitle(`🧹 Bulk Clear Executed (${params.deletedCount} messages)`)
+      .setColor(0x7c3aed)
+      .addFields(
+        { name: 'Executor', value: `<@${params.actorDiscordId}> (\`${params.actorDiscordId}\`)`, inline: true },
+        { name: 'Channel', value: `<#${params.channelId}> (\`${params.channelName}\`)`, inline: true },
+        { name: 'Deleted', value: `**${params.deletedCount}**`, inline: true },
+        { name: 'Skipped Pinned', value: `\`${params.skippedPinnedCount}\``, inline: true },
+        { name: '14-Day Limit Hit', value: params.stoppedByAgeLimit ? '`Yes`' : '`No`', inline: true },
+        { name: 'Filters', value: params.filtersSummary, inline: false },
+      )
+      .setFooter({ text: `SINGULARITY (SNG) • Bulk Clear Summary` })
+      .setTimestamp(now);
+
+    await (
+      ch as TextBasedChannel & {
+        send: (opts: {
+          embeds: EmbedBuilder[];
+          allowedMentions: { parse: never[]; users: never[]; roles: never[] };
+        }) => Promise<unknown>;
+      }
+    ).send({
+      embeds: [embed],
+      allowedMentions: { parse: [], users: [], roles: [] },
+    });
+  } catch (err) {
+    params.logger.warn(
+      { err, guildId: params.guildId, logChannelId: params.logChannelId },
+      'Failed to send /clear summary to #message-logs',
+    );
+  }
+}
 
 function sanitizeNoPing(text: string): string {
   return text
@@ -185,6 +277,10 @@ export function bindSilentMessageLogger(
 
   // 2. Deleted message (uses local cache fallback so content/author is never lost)
   client.on('messageDelete', async (message) => {
+    if (isSuppressedDeletedMessage(message.id)) {
+      cache.delete(message.id);
+      return;
+    }
     const cached = cache.get(message.id);
     const guildId = message.guildId ?? cached?.guildId;
     if (!guildId) return;
@@ -235,9 +331,18 @@ export function bindSilentMessageLogger(
     const logChannelId = await resolveLogChannelId(guildId).catch(() => null);
     if (!logChannelId || channel.id === logChannelId) return;
 
+    const unsuppressed = Array.from(messages.values()).filter((m) => {
+      if (isSuppressedDeletedMessage(m.id)) {
+        cache.delete(m.id);
+        return false;
+      }
+      return true;
+    });
+    if (unsuppressed.length === 0) return;
+
     const now = new Date();
     const lines: string[] = [];
-    for (const msg of messages.values()) {
+    for (const msg of unsuppressed) {
       const cached = cache.get(msg.id);
       const authorTag = msg.author?.tag ?? cached?.authorTag ?? 'unknown';
       const authorId = msg.author?.id ?? cached?.authorId ?? '?';
@@ -247,7 +352,7 @@ export function bindSilentMessageLogger(
     }
 
     const embed = new EmbedBuilder()
-      .setTitle(`🗑️ Bulk Messages Deleted (${messages.size})`)
+      .setTitle(`🗑️ Bulk Messages Deleted (${unsuppressed.length})`)
       .setColor(0xc0392b)
       .setDescription(lines.join('\n').slice(0, 4000) || '(no text)')
       .addFields(

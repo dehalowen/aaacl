@@ -17,6 +17,12 @@ import {
   resolveRankForElo,
   type RankTierDefinition,
 } from './rank-sync.service.js';
+import {
+  SEASON_PIONEER_LIMIT,
+  computeRivalriesFromMatches,
+  computeSeasonBadges,
+  type PlayerHypeSnapshot,
+} from './hype.utils.js';
 
 export interface PlayerEloUpdateMutation {
   discordId: string;
@@ -32,6 +38,7 @@ export interface PlayerEloUpdateMutation {
   bestWinStreak: number;
   streakStartedAt: Date | null;
   lastStreakBrokenByDiscordId: string | null;
+  incrementKingslayer?: boolean;
   lastMatchAt: Date;
 }
 
@@ -193,6 +200,11 @@ export interface EloStore {
     limit: number,
   ): Promise<PlayerProfile[]>;
   listBestStreaks(guildId: string, limit: number): Promise<PlayerProfile[]>;
+  getPlayerHypeSnapshot?(
+    guildId: string,
+    discordId: string,
+    seasonNumber: number,
+  ): Promise<PlayerHypeSnapshot>;
 }
 
 function mapDefaultSeeds(seeds: readonly DefaultRankSeed[]): RankTierDefinition[] {
@@ -341,6 +353,9 @@ export class PrismaEloStore implements EloStore {
             streakStartedAt: params.playerAMutation.streakStartedAt,
             lastStreakBrokenByDiscordId:
               params.playerAMutation.lastStreakBrokenByDiscordId,
+            ...(params.playerAMutation.incrementKingslayer
+              ? { kingslayerCount: 1, lastKingslayerAt: params.playerAMutation.lastMatchAt }
+              : {}),
             lastMatchAt: params.playerAMutation.lastMatchAt,
           },
           update: {
@@ -357,6 +372,12 @@ export class PrismaEloStore implements EloStore {
             streakStartedAt: params.playerAMutation.streakStartedAt,
             lastStreakBrokenByDiscordId:
               params.playerAMutation.lastStreakBrokenByDiscordId,
+            ...(params.playerAMutation.incrementKingslayer
+              ? {
+                  kingslayerCount: { increment: 1 },
+                  lastKingslayerAt: params.playerAMutation.lastMatchAt,
+                }
+              : {}),
             lastMatchAt: params.playerAMutation.lastMatchAt,
           },
         }),
@@ -383,6 +404,9 @@ export class PrismaEloStore implements EloStore {
             streakStartedAt: params.playerBMutation.streakStartedAt,
             lastStreakBrokenByDiscordId:
               params.playerBMutation.lastStreakBrokenByDiscordId,
+            ...(params.playerBMutation.incrementKingslayer
+              ? { kingslayerCount: 1, lastKingslayerAt: params.playerBMutation.lastMatchAt }
+              : {}),
             lastMatchAt: params.playerBMutation.lastMatchAt,
           },
           update: {
@@ -399,6 +423,12 @@ export class PrismaEloStore implements EloStore {
             streakStartedAt: params.playerBMutation.streakStartedAt,
             lastStreakBrokenByDiscordId:
               params.playerBMutation.lastStreakBrokenByDiscordId,
+            ...(params.playerBMutation.incrementKingslayer
+              ? {
+                  kingslayerCount: { increment: 1 },
+                  lastKingslayerAt: params.playerBMutation.lastMatchAt,
+                }
+              : {}),
             lastMatchAt: params.playerBMutation.lastMatchAt,
           },
         }),
@@ -716,6 +746,12 @@ export class PrismaEloStore implements EloStore {
             streakStartedAt: computed.playerAMutation.streakStartedAt,
             lastStreakBrokenByDiscordId:
               computed.playerAMutation.lastStreakBrokenByDiscordId,
+            ...(computed.playerAMutation.incrementKingslayer
+              ? {
+                  kingslayerCount: { increment: 1 },
+                  lastKingslayerAt: computed.playerAMutation.lastMatchAt,
+                }
+              : {}),
             lastMatchAt: computed.playerAMutation.lastMatchAt,
           },
         }),
@@ -740,6 +776,12 @@ export class PrismaEloStore implements EloStore {
             streakStartedAt: computed.playerBMutation.streakStartedAt,
             lastStreakBrokenByDiscordId:
               computed.playerBMutation.lastStreakBrokenByDiscordId,
+            ...(computed.playerBMutation.incrementKingslayer
+              ? {
+                  kingslayerCount: { increment: 1 },
+                  lastKingslayerAt: computed.playerBMutation.lastMatchAt,
+                }
+              : {}),
             lastMatchAt: computed.playerBMutation.lastMatchAt,
           },
         }),
@@ -1104,6 +1146,161 @@ export class PrismaEloStore implements EloStore {
       orderBy: [{ bestWinStreak: 'desc' }, { elo: 'desc' }],
       take: limit,
     });
+  }
+
+  async getPlayerHypeSnapshot(
+    guildId: string,
+    discordId: string,
+    seasonNumber: number,
+  ): Promise<PlayerHypeSnapshot> {
+    const [player, pioneers, firstSeasonMatch, matches] = await Promise.all([
+      this.prisma.playerProfile.findUnique({
+        where: { guildId_discordId: { guildId, discordId } },
+      }),
+      this.prisma.playerProfile.findMany({
+        where: { guildId, isVerified: true, underageFlagged: false, verifiedAt: { not: null } },
+        orderBy: { verifiedAt: 'asc' },
+        take: SEASON_PIONEER_LIMIT,
+        select: { discordId: true },
+      }),
+      this.prisma.match.findFirst({
+        where: {
+          guildId,
+          seasonNumber,
+          status: { in: ['COMPLETED', 'FORFEITED'] },
+          winnerDiscordId: { not: null },
+        },
+        orderBy: { completedAt: 'asc' },
+        select: { winnerDiscordId: true },
+      }),
+      this.prisma.match.findMany({
+        where: {
+          guildId,
+          status: { in: ['COMPLETED', 'FORFEITED'] },
+          OR: [{ playerADiscordId: discordId }, { playerBDiscordId: discordId }],
+        },
+        select: {
+          playerADiscordId: true,
+          playerBDiscordId: true,
+          pointsA: true,
+          pointsB: true,
+        },
+        take: 200,
+        orderBy: { completedAt: 'desc' },
+      }),
+    ]);
+
+    let rankPosition: number | null = null;
+    let nextTarget: PlayerHypeSnapshot['nextTarget'] = null;
+
+    if (player && player.isVerified && !player.underageFlagged) {
+      const aheadCount = await this.prisma.playerProfile.count({
+        where: {
+          guildId,
+          isVerified: true,
+          underageFlagged: false,
+          OR: [
+            { elo: { gt: player.elo } },
+            { elo: player.elo, wins: { gt: player.wins } },
+            {
+              elo: player.elo,
+              wins: player.wins,
+              discordId: { lt: player.discordId },
+            },
+          ],
+        },
+      });
+      rankPosition = aheadCount + 1;
+
+      if (aheadCount > 0) {
+        const target = await this.prisma.playerProfile.findFirst({
+          where: {
+            guildId,
+            isVerified: true,
+            underageFlagged: false,
+            discordId: { not: player.discordId },
+            OR: [
+              { elo: { gt: player.elo } },
+              { elo: player.elo, wins: { gt: player.wins } },
+              {
+                elo: player.elo,
+                wins: player.wins,
+                discordId: { lt: player.discordId },
+              },
+            ],
+          },
+          orderBy: [{ elo: 'asc' }, { wins: 'asc' }, { discordId: 'desc' }],
+          select: {
+            discordId: true,
+            robloxUserId: true,
+            robloxUsername: true,
+            elo: true,
+          },
+        });
+        if (target) {
+          nextTarget = {
+            rankPosition: aheadCount,
+            discordId: target.discordId,
+            profileId: target.robloxUserId ?? target.discordId,
+            robloxUsername:
+              target.robloxUsername ?? `Operator_${target.discordId.slice(-4)}`,
+            elo: target.elo,
+            eloAhead: Math.max(0, target.elo - player.elo),
+          };
+        }
+      }
+    }
+
+    const oppIds = Array.from(
+      new Set(
+        matches
+          .map((m) =>
+            m.playerADiscordId === discordId ? m.playerBDiscordId : m.playerADiscordId,
+          )
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const oppProfiles =
+      oppIds.length > 0
+        ? await this.prisma.playerProfile.findMany({
+            where: { guildId, discordId: { in: oppIds } },
+            select: { discordId: true, robloxUserId: true, robloxUsername: true },
+          })
+        : [];
+    const oppMap = new Map(
+      oppProfiles.map((o) => [
+        o.discordId,
+        {
+          username: o.robloxUsername ?? `Operator_${o.discordId.slice(-4)}`,
+          profileId: o.robloxUserId ?? o.discordId,
+        },
+      ]),
+    );
+
+    const { nemesis, favoriteTarget } = computeRivalriesFromMatches(
+      discordId,
+      matches,
+      oppMap,
+    );
+
+    const isSeasonPioneer = pioneers.some((p) => p.discordId === discordId);
+    const isFirstBlood = firstSeasonMatch?.winnerDiscordId === discordId;
+    const badges = computeSeasonBadges({
+      currentWinStreak: player?.currentWinStreak ?? 0,
+      kingslayerCount: player?.kingslayerCount ?? 0,
+      isSeasonPioneer,
+      isFirstBlood,
+    });
+
+    return {
+      rankPosition,
+      nextTarget,
+      nemesis,
+      favoriteTarget,
+      isSeasonPioneer,
+      isFirstBlood,
+      badges,
+    };
   }
 }
 

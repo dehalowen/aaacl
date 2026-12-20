@@ -234,6 +234,11 @@ export function buildMatchResultEmbed(params: {
   state: 'PENDING' | 'CONFIRMED' | 'DISPUTED' | 'FORFEITED';
   confirmDeadlineAt?: Date | null;
   opponentDiscordId?: string;
+  kingslayer?: {
+    winnerDiscordId: string;
+    loserDiscordId: string;
+    brokenStreakCount: number;
+  } | null;
 }): EmbedBuilder {
   const {
     match,
@@ -248,6 +253,7 @@ export function buildMatchResultEmbed(params: {
     state,
     confirmDeadlineAt,
     opponentDiscordId,
+    kingslayer,
   } = params;
 
   const pointsA = match.pointsA ?? 0;
@@ -374,6 +380,14 @@ export function buildMatchResultEmbed(params: {
         inline: true,
       },
     );
+  }
+
+  if (state === 'CONFIRMED' && kingslayer) {
+    embed.addFields({
+      name: '👑 KINGSLAYER • BOUNTY CLAIMED',
+      value: `👑 **KINGSLAYER** — <@${kingslayer.winnerDiscordId}> ended <@${kingslayer.loserDiscordId}>'s **${kingslayer.brokenStreakCount}-win streak**!`,
+      inline: false,
+    });
   }
 
   return embed;

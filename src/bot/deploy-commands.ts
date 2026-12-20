@@ -15,6 +15,10 @@ import { createPhase5Commands } from './commands/moderation/moderation.commands.
 import { createPhase6Commands } from './commands/admin/admin.commands.js';
 import { createSearchPanelCommand } from '../modules/matches/smart-queue.discord.js';
 import { createBattleCommands } from '../modules/battles/battle.discord.js';
+import {
+  createClearCommand,
+  type ClearMessagesService,
+} from '../modules/moderation/clear.service.js';
 import type { SmartQueueService } from '../modules/matches/smart-queue.service.js';
 import type { BattleService } from '../modules/battles/battle.service.js';
 import type { RobloxVerificationService } from '../modules/verification/verification.service.js';
@@ -88,6 +92,10 @@ async function runCli(): Promise<void> {
     }),
     ...createBattleCommands({
       battleService: {} as BattleService,
+      getClient: () => null,
+    }),
+    createClearCommand({
+      clearService: {} as ClearMessagesService,
       getClient: () => null,
     }),
   ]);

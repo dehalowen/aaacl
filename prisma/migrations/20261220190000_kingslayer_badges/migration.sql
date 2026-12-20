@@ -1,0 +1,4 @@
+-- AlterTable
+ALTER TABLE "PlayerProfile"
+  ADD COLUMN IF NOT EXISTS "kingslayerCount" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "lastKingslayerAt" TIMESTAMP(3);

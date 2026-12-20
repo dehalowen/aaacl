@@ -31,6 +31,8 @@ export interface CommandOptionSpec {
    */
   rest?: boolean;
   autocomplete?: boolean;
+  minValue?: number;
+  maxValue?: number;
   choices?: ReadonlyArray<{ name: string; value: string }>;
 }
 

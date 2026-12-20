@@ -112,6 +112,11 @@ import {
 } from './modules/tickets/ticket-discord.handlers.js';
 import { PrismaModerationStore } from './modules/moderation/moderation.store.js';
 import { ModerationService } from './modules/moderation/moderation.service.js';
+import {
+  ClearMessagesService,
+  createClearCommand,
+  sendClearSummaryToMessageLog,
+} from './modules/moderation/clear.service.js';
 import { createPhase5Commands } from './bot/commands/moderation/moderation.commands.js';
 import { PrismaAdminStore } from './modules/admin/admin.store.js';
 import {
@@ -601,6 +606,46 @@ async function bootstrap(): Promise<void> {
     };
   };
 
+  const clearService = new ClearMessagesService(
+    rbacService,
+    auditService,
+    async (guildId) => {
+      const config = await guildConfigService.ensureGuildConfig(guildId);
+      return {
+        guildId,
+        founderIds: config.founderIds,
+        moderatorRoleIds: config.moderatorRoleIds,
+        modMaxPenaltiesPerHour: config.modMaxPenaltiesPerHour,
+      };
+    },
+    logger,
+    {
+      onBulkClearComplete: async ({
+        guildId,
+        actorDiscordId,
+        channelId,
+        channelName,
+        result,
+      }) => {
+        if (!discordClient?.isReady()) return;
+        const config = await guildConfigService.ensureGuildConfig(guildId);
+        await sendClearSummaryToMessageLog({
+          client: discordClient,
+          logChannelId: config.messageLogChannelId,
+          guildId,
+          actorDiscordId,
+          channelId,
+          channelName,
+          deletedCount: result.deletedCount,
+          skippedPinnedCount: result.skippedPinnedCount,
+          filtersSummary: result.filtersSummary,
+          stoppedByAgeLimit: result.stoppedByAgeLimit,
+          logger,
+        });
+      },
+    },
+  );
+
   registry.registerMany([
     createPingCommand(() =>
       discordClient?.isReady() ? Math.round(discordClient.ws.ping) : null,
@@ -663,6 +708,10 @@ async function bootstrap(): Promise<void> {
     }),
     ...createBattleCommands({
       battleService,
+      getClient: () => discordClient,
+    }),
+    createClearCommand({
+      clearService,
       getClient: () => discordClient,
     }),
   ]);

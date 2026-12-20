@@ -336,6 +336,7 @@ export function createMatchCommands(
             rankAfterA: confirmed.playerA.rank,
             rankAfterB: confirmed.playerB.rank,
             state: 'CONFIRMED',
+            kingslayer: confirmed.eloOutcome.kingslayerAwarded,
           }),
         ],
         components: buildMatchResultButtons(confirmed.match.matchCode, true),

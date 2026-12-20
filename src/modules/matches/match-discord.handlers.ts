@@ -290,6 +290,7 @@ export async function handleMatchButtonInteraction(params: {
             rankAfterA: confirmed.playerA.rank,
             rankAfterB: confirmed.playerB.rank,
             state: 'CONFIRMED',
+            kingslayer: confirmed.eloOutcome.kingslayerAwarded,
           }),
         ],
         components: buildMatchResultButtons(matchCode, true, publicBaseUrl),
@@ -583,6 +584,7 @@ export async function handleMatchClipModalSubmit(params: {
         rankAfterA: res.confirmed.playerA.rank,
         rankAfterB: res.confirmed.playerB.rank,
         state: 'CONFIRMED',
+        kingslayer: res.confirmed.eloOutcome.kingslayerAwarded,
       });
 
       // Post 2-column Win / Lost card straight into #1v1-results with Match Card button

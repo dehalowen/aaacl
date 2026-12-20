@@ -325,11 +325,13 @@ model PlayerProfile {
   battleWins                Int       @default(0)
   battleLosses              Int       @default(0)
 
-  // Streaks
+  // Streaks & Accolades
   currentWinStreak          Int       @default(0)
   bestWinStreak             Int       @default(0)
   streakStartedAt           DateTime?
   lastStreakBrokenByDiscordId String?
+  kingslayerCount           Int       @default(0)
+  lastKingslayerAt          DateTime?
   lastMatchAt               DateTime?
 
   createdAt                 DateTime  @default(now())

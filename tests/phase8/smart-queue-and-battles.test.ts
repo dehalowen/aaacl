@@ -97,6 +97,8 @@ function makeProfile(
     bestWinStreak: 0,
     streakStartedAt: null,
     lastStreakBrokenByDiscordId: null,
+    kingslayerCount: 0,
+    lastKingslayerAt: null,
     lastMatchAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),

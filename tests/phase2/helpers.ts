@@ -207,6 +207,8 @@ export class InMemoryVerificationStore implements VerificationStore {
       bestWinStreak: prev?.bestWinStreak ?? 0,
       streakStartedAt: prev?.streakStartedAt ?? null,
       lastStreakBrokenByDiscordId: prev?.lastStreakBrokenByDiscordId ?? null,
+      kingslayerCount: prev?.kingslayerCount ?? 0,
+      lastKingslayerAt: prev?.lastKingslayerAt ?? null,
       lastMatchAt: prev?.lastMatchAt ?? null,
       createdAt: prev?.createdAt ?? now,
       updatedAt: now,

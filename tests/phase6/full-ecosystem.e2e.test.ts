@@ -206,6 +206,8 @@ class FullEcosystemMemoryDb
       bestWinStreak: overrides.bestWinStreak ?? 0,
       streakStartedAt: null,
       lastStreakBrokenByDiscordId: null,
+      kingslayerCount: overrides.kingslayerCount ?? 0,
+      lastKingslayerAt: overrides.lastKingslayerAt ?? null,
       lastMatchAt: now,
       createdAt: now,
       updatedAt: now,

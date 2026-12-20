@@ -28,12 +28,37 @@ describe('Phase 3: SINGULARITY (SNG) Web Portal, CSP Security Headers & Discord 
           currentSeason: 2,
           topElo: 1785,
           topPlayerName: 'SNG_Apex<script>',
+          activeLiveMatches: 2,
+          recentPulse: [
+            {
+              matchCode: '1234567890',
+              winnerName: 'SNG_Apex<script>',
+              loserName: 'Rival_Two',
+              scoreLabel: '3-0',
+              eloGain: 18,
+              isDraw: false,
+              abilityName: 'Fire Ability',
+            },
+          ],
+          recentClips: [
+            {
+              matchCode: '1234567890',
+              playerAName: 'SNG_Apex<script>',
+              playerBName: 'Rival_Two',
+              abilityName: 'Fire Ability',
+              scoreLabel: '3-0',
+              eloSwing: 18,
+              videoUrl: 'https://medal.tv/games/roblox/clips/sng123',
+              hostLabel: 'Medal.tv',
+            },
+          ],
         };
       },
       async getLeaderboard() {
         return {
           season: 2,
           totalVerified: 142,
+          completedMatches: 889,
           entries: [
             {
               rankPosition: 1,
@@ -53,6 +78,11 @@ describe('Phase 3: SINGULARITY (SNG) Web Portal, CSP Security Headers & Discord 
               winRate: 84,
               currentWinStreak: 7,
               bestWinStreak: 11,
+              kingslayerCount: 2,
+              isBounty: true,
+              badges: [
+                { code: 'BOUNTY', label: 'BOUNTY • 🔥7W', emoji: '🔥', tone: 'flame' },
+              ],
             },
           ],
         };
@@ -70,6 +100,20 @@ describe('Phase 3: SINGULARITY (SNG) Web Portal, CSP Security Headers & Discord 
           rankNumber: 10,
           rankName: 'r10',
           peakRankName: 'r10',
+          nextRankName: null,
+          eloToNextRank: 0,
+          progressPercent: 100,
+          promotionTension: 'PEAK TIER r10 — SINGULARITY',
+          rankPosition: 1,
+          nextTarget: null,
+          nemesis: null,
+          favoriteTarget: null,
+          kingslayerCount: 2,
+          isBounty: true,
+          badges: [
+            { code: 'KINGSLAYER', label: 'KINGSLAYER ×2', emoji: '👑', tone: 'crimson' },
+            { code: 'BOUNTY', label: 'BOUNTY • 🔥7W', emoji: '🔥', tone: 'flame' },
+          ],
           wins: 48,
           losses: 9,
           draws: 1,

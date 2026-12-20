@@ -87,6 +87,8 @@ describe('Phase 6: Crash & Restart Recovery (Stale RUNNING Job Reclaim & Exactly
       bestWinStreak: 0,
       streakStartedAt: null,
       lastStreakBrokenByDiscordId: null,
+      kingslayerCount: 0,
+      lastKingslayerAt: null,
       lastMatchAt: tSubmit,
       createdAt: tSubmit,
       updatedAt: tSubmit,

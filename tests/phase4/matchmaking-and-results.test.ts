@@ -253,6 +253,8 @@ class InMemoryEloStore implements EloStore {
       bestWinStreak: overrides.bestWinStreak ?? 0,
       streakStartedAt: null,
       lastStreakBrokenByDiscordId: null,
+      kingslayerCount: overrides.kingslayerCount ?? 0,
+      lastKingslayerAt: overrides.lastKingslayerAt ?? null,
       lastMatchAt: null,
       createdAt: now,
       updatedAt: now,

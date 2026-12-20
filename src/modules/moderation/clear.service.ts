@@ -1,0 +1,468 @@
+import {
+  PermissionsBitField,
+  type Client,
+  type TextChannel,
+  type ThreadChannel,
+} from 'discord.js';
+import type { Logger } from 'pino';
+import {
+  AuthorizationError,
+  ValidationError,
+} from '../../shared/errors.js';
+import type { HybridCommandDefinition } from '../../bot/commands/types.js';
+import type { StaffAuditService } from '../security/audit.service.js';
+import type {
+  ActorIdentity,
+  RbacGuildPolicy,
+  RbacService,
+} from '../security/rbac.service.js';
+import {
+  sendClearSummaryToMessageLog,
+  suppressBulkDeletedMessageIds,
+} from '../security/message-log.service.js';
+
+export const MAX_CLEAR_AMOUNT = 1000;
+export const MAX_CLEAR_SCAN_MESSAGES = 2500;
+export const BULK_DELETE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000 - 60_000; // 14d minus 60s safety margin
+export const DEFAULT_CLEAR_BATCH_PAUSE_MS = 1_000;
+
+export interface ClearableMessageSnapshot {
+  id: string;
+  createdTimestamp: number;
+  pinned: boolean;
+  authorId: string;
+  authorIsBot: boolean;
+}
+
+export interface ClearableChannelAdapter {
+  channelId: string;
+  channelName: string;
+  checkBotPermissions(): Promise<{
+    hasManageMessages: boolean;
+    hasReadHistory: boolean;
+  }>;
+  checkActorManageMessages?(): Promise<boolean>;
+  fetchMessages(options: {
+    limit: number;
+    before?: string;
+  }): Promise<ClearableMessageSnapshot[]>;
+  bulkDeleteIds(ids: readonly string[]): Promise<number>;
+}
+
+export interface ClearMessagesInput {
+  guildId: string;
+  channelId: string;
+  actor: ActorIdentity;
+  amount: number;
+  targetUserId?: string | null;
+  botsOnly?: boolean;
+  includePinned?: boolean;
+  now?: Date;
+}
+
+export interface ClearMessagesResult {
+  deletedCount: number;
+  scannedCount: number;
+  skippedPinnedCount: number;
+  stoppedByAgeLimit: boolean;
+  stoppedByScanCap: boolean;
+  batchesExecuted: number;
+  filtersSummary: string;
+}
+
+export function createDiscordClearChannelAdapter(params: {
+  client: Client;
+  guildId: string;
+  channelId: string;
+  actorDiscordId: string;
+}): ClearableChannelAdapter {
+  const resolveChannel = async (): Promise<TextChannel | ThreadChannel> => {
+    if (!params.client.isReady()) {
+      throw new ValidationError('Discord client is not ready yet.');
+    }
+    const ch = await params.client.channels.fetch(params.channelId).catch(() => null);
+    if (!ch || !ch.isTextBased() || !('bulkDelete' in ch) || !('messages' in ch)) {
+      throw new ValidationError('`/clear` can only be used in a server text or thread channel.');
+    }
+    return ch as TextChannel | ThreadChannel;
+  };
+
+  return {
+    channelId: params.channelId,
+    channelName: `#${params.channelId}`,
+    async checkBotPermissions() {
+      const ch = await resolveChannel();
+      const guild = await params.client.guilds.fetch(params.guildId);
+      const me = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
+      if (!me) {
+        return { hasManageMessages: false, hasReadHistory: false };
+      }
+      const perms = ch.permissionsFor(me);
+      return {
+        hasManageMessages: Boolean(perms?.has(PermissionsBitField.Flags.ManageMessages)),
+        hasReadHistory: Boolean(perms?.has(PermissionsBitField.Flags.ReadMessageHistory)),
+      };
+    },
+    async checkActorManageMessages() {
+      const ch = await resolveChannel();
+      const guild = await params.client.guilds.fetch(params.guildId);
+      const member = await guild.members.fetch(params.actorDiscordId).catch(() => null);
+      if (!member) return false;
+      const perms = ch.permissionsFor(member);
+      return Boolean(perms?.has(PermissionsBitField.Flags.ManageMessages));
+    },
+    async fetchMessages({ limit, before }) {
+      const ch = await resolveChannel();
+      if ('name' in ch && typeof ch.name === 'string' && ch.name) {
+        this.channelName = `#${ch.name}`;
+      }
+      const fetched = await ch.messages.fetch({
+        limit: Math.min(100, Math.max(1, limit)),
+        ...(before ? { before } : {}),
+      });
+      return Array.from(fetched.values()).map((m) => ({
+        id: m.id,
+        createdTimestamp: m.createdTimestamp,
+        pinned: m.pinned,
+        authorId: m.author.id,
+        authorIsBot: m.author.bot,
+      }));
+    },
+    async bulkDeleteIds(ids) {
+      if (ids.length === 0) return 0;
+      const ch = await resolveChannel();
+      const deleted = await ch.bulkDelete([...ids], true);
+      return deleted.size;
+    },
+  };
+}
+
+export class ClearMessagesService {
+  private readonly batchPauseMs: number;
+  private readonly maxScanMessages: number;
+
+  constructor(
+    private readonly rbacService: RbacService,
+    private readonly auditService: StaffAuditService,
+    private readonly loadRbacPolicy: (guildId: string) => Promise<RbacGuildPolicy>,
+    private readonly logger: Logger,
+    options?: {
+      batchPauseMs?: number;
+      maxScanMessages?: number;
+      onBulkClearComplete?: (summary: {
+        guildId: string;
+        actorDiscordId: string;
+        channelId: string;
+        channelName: string;
+        result: ClearMessagesResult;
+      }) => Promise<void>;
+    },
+  ) {
+    this.batchPauseMs = options?.batchPauseMs ?? DEFAULT_CLEAR_BATCH_PAUSE_MS;
+    this.maxScanMessages = options?.maxScanMessages ?? MAX_CLEAR_SCAN_MESSAGES;
+    this.onBulkClearComplete = options?.onBulkClearComplete;
+  }
+
+  private readonly onBulkClearComplete?: (summary: {
+    guildId: string;
+    actorDiscordId: string;
+    channelId: string;
+    channelName: string;
+    result: ClearMessagesResult;
+  }) => Promise<void>;
+
+  async executeBulkClear(
+    input: ClearMessagesInput,
+    channel: ClearableChannelAdapter,
+  ): Promise<ClearMessagesResult> {
+    const now = input.now ?? new Date();
+    const policy = await this.loadRbacPolicy(input.guildId);
+    const actorLevel = await this.rbacService.assertAccessLevel(
+      policy,
+      input.actor,
+      'MODERATOR',
+      'clear',
+    );
+
+    if (
+      !Number.isInteger(input.amount) ||
+      input.amount < 1 ||
+      input.amount > MAX_CLEAR_AMOUNT
+    ) {
+      throw new ValidationError(
+        `amount must be a whole number between 1 and ${MAX_CLEAR_AMOUNT}.`,
+      );
+    }
+
+    // Verify actor has ManageMessages in the channel (Founders bypass Discord channel perm check if bot has perms)
+    if (actorLevel !== 'FOUNDER' && channel.checkActorManageMessages) {
+      const actorHasPerm = await channel.checkActorManageMessages();
+      if (!actorHasPerm) {
+        throw new AuthorizationError(
+          'You need the Manage Messages permission in this channel to use `/clear`.',
+          'MISSING_MANAGE_MESSAGES',
+        );
+      }
+    }
+
+    // Verify bot has ManageMessages + ReadMessageHistory before starting
+    const botPerms = await channel.checkBotPermissions();
+    if (!botPerms.hasManageMessages || !botPerms.hasReadHistory) {
+      throw new AuthorizationError(
+        'Bot is missing `Manage Messages` or `Read Message History` permission in this channel.',
+        'BOT_MISSING_PERMISSIONS',
+      );
+    }
+
+    const includePinned = input.includePinned ?? false;
+    const botsOnly = input.botsOnly ?? false;
+    const targetUserId = input.targetUserId?.trim() || null;
+    const cutoffTimestamp = now.getTime() - BULK_DELETE_MAX_AGE_MS;
+
+    let deletedCount = 0;
+    let scannedCount = 0;
+    let skippedPinnedCount = 0;
+    let stoppedByAgeLimit = false;
+    let stoppedByScanCap = false;
+    let batchesExecuted = 0;
+    let beforeCursor: string | undefined;
+
+    while (deletedCount < input.amount && scannedCount < this.maxScanMessages) {
+      const remainingToScan = this.maxScanMessages - scannedCount;
+      const fetchLimit = Math.min(100, remainingToScan);
+      const batch = await channel.fetchMessages({
+        limit: fetchLimit,
+        before: beforeCursor,
+      });
+
+      if (batch.length === 0) {
+        break;
+      }
+
+      // Advance cursor to the oldest message in this fetched page so we never infinite-loop
+      const oldestInBatch = batch[batch.length - 1]!;
+      if (beforeCursor === oldestInBatch.id) {
+        break;
+      }
+      beforeCursor = oldestInBatch.id;
+
+      const eligibleIds: string[] = [];
+      let sawOlderThan14Days = false;
+
+      for (const msg of batch) {
+        scannedCount += 1;
+
+        if (msg.createdTimestamp < cutoffTimestamp) {
+          sawOlderThan14Days = true;
+          continue;
+        }
+
+        if (msg.pinned && !includePinned) {
+          skippedPinnedCount += 1;
+          continue;
+        }
+
+        if (targetUserId && msg.authorId !== targetUserId) {
+          continue;
+        }
+
+        if (botsOnly && !msg.authorIsBot) {
+          continue;
+        }
+
+        eligibleIds.push(msg.id);
+        if (deletedCount + eligibleIds.length >= input.amount) {
+          break;
+        }
+      }
+
+      if (eligibleIds.length > 0) {
+        // Suppress per-message #message-logs spam BEFORE calling Discord bulkDelete
+        suppressBulkDeletedMessageIds(eligibleIds);
+        const removed = await channel.bulkDeleteIds(eligibleIds);
+        deletedCount += removed;
+        batchesExecuted += 1;
+      }
+
+      if (sawOlderThan14Days) {
+        stoppedByAgeLimit = true;
+        break;
+      }
+
+      if (deletedCount >= input.amount) {
+        break;
+      }
+
+      if (scannedCount >= this.maxScanMessages) {
+        stoppedByScanCap = true;
+        break;
+      }
+
+      if (batch.length < fetchLimit) {
+        break;
+      }
+
+      if (this.batchPauseMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.batchPauseMs));
+      }
+    }
+
+    const filterParts: string[] = [`amount=${input.amount}`];
+    if (targetUserId) filterParts.push(`user=<@${targetUserId}>`);
+    if (botsOnly) filterParts.push('bots_only=true');
+    filterParts.push(`include_pinned=${includePinned}`);
+    const filtersSummary = filterParts.join(' | ');
+
+    const result: ClearMessagesResult = {
+      deletedCount,
+      scannedCount,
+      skippedPinnedCount,
+      stoppedByAgeLimit,
+      stoppedByScanCap,
+      batchesExecuted,
+      filtersSummary,
+    };
+
+    await this.auditService.record({
+      guildId: input.guildId,
+      actorDiscordId: input.actor.discordId,
+      actorRoleLevel: this.rbacService.toStaffRoleLevel(actorLevel),
+      action: 'clear',
+      targetEntityId: input.channelId,
+      reason: `Cleared ${deletedCount} message(s) in ${channel.channelName} (${filtersSummary})`,
+      allowed: true,
+      metadata: {
+        channelId: input.channelId,
+        deletedCount,
+        scannedCount,
+        skippedPinnedCount,
+        stoppedByAgeLimit,
+        stoppedByScanCap,
+        targetUserId,
+        botsOnly,
+        includePinned,
+      },
+    });
+
+    if (this.onBulkClearComplete) {
+      await this.onBulkClearComplete({
+        guildId: input.guildId,
+        actorDiscordId: input.actor.discordId,
+        channelId: input.channelId,
+        channelName: channel.channelName,
+        result,
+      }).catch((err) => {
+        this.logger.warn({ err }, 'onBulkClearComplete hook failed');
+      });
+    }
+
+    return result;
+  }
+}
+
+export function createClearCommand(deps: {
+  clearService: ClearMessagesService;
+  getClient: () => Client | null;
+}): HybridCommandDefinition {
+  return {
+    name: 'clear',
+    aliases: ['purge'],
+    description: 'bulk delete up to 1000 recent messages (skips pinned by default)',
+    accessLevel: 'MODERATOR',
+    sensitiveStaffOnly: true,
+    options: [
+      {
+        name: 'amount',
+        description: 'number of messages to delete (1 to 1000)',
+        type: 'integer',
+        required: true,
+        minValue: 1,
+        maxValue: MAX_CLEAR_AMOUNT,
+      },
+      {
+        name: 'user',
+        description: 'optional: only delete messages from this user',
+        type: 'user',
+        required: false,
+      },
+      {
+        name: 'bots_only',
+        description: 'optional: only delete bot messages',
+        type: 'boolean',
+        required: false,
+      },
+      {
+        name: 'include_pinned',
+        description: 'optional: also delete pinned messages (default false)',
+        type: 'boolean',
+        required: false,
+      },
+    ],
+    async execute(ctx) {
+      const client = deps.getClient();
+      if (!client || !client.isReady()) {
+        await ctx.reply({
+          content: 'Discord client is not ready yet.',
+          ephemeral: true,
+        });
+        return;
+      }
+
+      const amount = Number(ctx.args.amount);
+      const targetUserId =
+        typeof ctx.args.user === 'string' && ctx.args.user.trim().length > 0
+          ? ctx.args.user.trim()
+          : null;
+      const botsOnly =
+        typeof ctx.args.bots_only === 'boolean' ? ctx.args.bots_only : false;
+      const includePinned =
+        typeof ctx.args.include_pinned === 'boolean' ? ctx.args.include_pinned : false;
+
+      const adapter = createDiscordClearChannelAdapter({
+        client,
+        guildId: ctx.guildId,
+        channelId: ctx.channelId,
+        actorDiscordId: ctx.actorDiscordId,
+      });
+
+      const res = await deps.clearService.executeBulkClear(
+        {
+          guildId: ctx.guildId,
+          channelId: ctx.channelId,
+          actor: {
+            discordId: ctx.actorDiscordId,
+            roleIds: ctx.actorRoleIds,
+          },
+          amount,
+          targetUserId,
+          botsOnly,
+          includePinned,
+        },
+        adapter,
+      );
+
+      const lines = [
+        `🧹 **Cleared ${res.deletedCount} message(s)** in <#${ctx.channelId}>`,
+        `• **Skipped Pinned:** \`${res.skippedPinnedCount}\``,
+        `• **Scanned:** \`${res.scannedCount}\` message(s) across \`${res.batchesExecuted}\` batch(es)`,
+      ];
+      if (res.stoppedByAgeLimit) {
+        lines.push(
+          '• ⏳ **Stopped at Discord\'s 14-day bulk-delete limit** (messages older than 14 days cannot be bulk deleted).',
+        );
+      }
+      if (res.stoppedByScanCap) {
+        lines.push(
+          `• 🛡️ **Reached scan cap (${MAX_CLEAR_SCAN_MESSAGES} messages)** while applying filters.`,
+        );
+      }
+
+      await ctx.reply({
+        content: lines.join('\n'),
+        ephemeral: true,
+      });
+    },
+  };
+}
+
+export { sendClearSummaryToMessageLog };

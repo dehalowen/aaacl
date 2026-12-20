@@ -16,6 +16,10 @@ import {
   renderProgressBar,
   resolveRankForElo,
 } from '../../../modules/elo/rank-sync.service.js';
+import {
+  formatPromotionTension,
+  isBountyActive,
+} from '../../../modules/elo/hype.utils.js';
 import type { EloService } from '../../../modules/elo/elo.service.js';
 import {
   buildRobloxProfileUrl,
@@ -62,9 +66,16 @@ export async function buildLeaderboardMessagePayload(
                   : `\`#${position}\``;
           const tier = resolveRankForElo(p.elo, data.ranks);
           const robloxTag = p.robloxUsername ? `(\`@${p.robloxUsername}\`)` : '';
-          const streakBadge =
-            p.currentWinStreak >= 2 ? ` • 🔥${p.currentWinStreak}` : '';
-          return `${medal} <@${p.discordId}> ${robloxTag} | **${p.elo} elo** | ${formatRankDisplay(tier)} | ${p.wins}W-${p.losses}L${p.draws > 0 ? `-${p.draws}D` : ''}${streakBadge}`;
+          const streakBadge = isBountyActive(p.currentWinStreak)
+            ? ` • 🔥 **BOUNTY (${p.currentWinStreak}W)**`
+            : p.currentWinStreak >= 2
+              ? ` • 🔥${p.currentWinStreak}`
+              : '';
+          const kingslayerBadge =
+            p.kingslayerCount > 0
+              ? ` • 👑${p.kingslayerCount > 1 ? `×${p.kingslayerCount}` : ''}`
+              : '';
+          return `${medal} <@${p.discordId}> ${robloxTag} | **${p.elo} elo** | ${formatRankDisplay(tier)} | ${p.wins}W-${p.losses}L${p.draws > 0 ? `-${p.draws}D` : ''}${streakBadge}${kingslayerBadge}`;
         });
 
   const embed = new EmbedBuilder()
@@ -475,10 +486,55 @@ export function createEloCommands(
               )
               .join('\n');
 
+      const hype = summary.hype;
+      const badgeLine =
+        hype && hype.badges.length > 0
+          ? hype.badges.map((b) => `\`${b.emoji} ${b.label}\``).join(' ')
+          : null;
+      const rankPosTag =
+        hype?.rankPosition !== null && hype?.rankPosition !== undefined
+          ? ` • **Rank #${hype.rankPosition}**`
+          : '';
+      const descriptionLines = [
+        `<@${targetId}>${rankPosTag}`,
+        badgeLine,
+      ].filter((line): line is string => Boolean(line));
+
+      const tensionLine = formatPromotionTension({
+        nextRank: summary.nextRank,
+        eloToNextRank: summary.eloToNextRank ?? 0,
+      });
+      const promoFieldValue = summary.nextRank
+        ? `${renderProgressBar(summary.progressPercent)}\n⚡ **${tensionLine}**`
+        : `👑 **${tensionLine}**`;
+
+      const nextTargetValue = hype?.nextTarget
+        ? `Target **#${hype.nextTarget.rankPosition}**: \`@${hype.nextTarget.robloxUsername}\` (**+${hype.nextTarget.eloAhead} ELO** ahead)`
+        : hype?.rankPosition === 1
+          ? '👑 **#1 APEX** — Holding the Throne'
+          : 'Climb the ladder to unlock targets';
+
+      const rivalryLines: string[] = [];
+      if (hype?.nemesis) {
+        rivalryLines.push(
+          `💀 **Biggest Nemesis:** \`@${hype.nemesis.opponentName}\` (${hype.nemesis.wins}W-${hype.nemesis.losses}L)`,
+        );
+      }
+      if (hype?.favoriteTarget) {
+        rivalryLines.push(
+          `⚔️ **Favorite Target:** \`@${hype.favoriteTarget.opponentName}\` (${hype.favoriteTarget.wins}W-${hype.favoriteTarget.losses}L)`,
+        );
+      }
+      if (p.kingslayerCount > 0) {
+        rivalryLines.push(
+          `👑 **Kingslayer Takedowns:** **${p.kingslayerCount}**`,
+        );
+      }
+
       const embed = new EmbedBuilder()
         .setTitle('⚔️ SINGULARITY (SNG) • Operator Profile')
-        .setColor(SNG_COLOR_VIOLET)
-        .setDescription(`<@${targetId}>`)
+        .setColor(isBountyActive(p.currentWinStreak) ? 0xf59e0b : SNG_COLOR_VIOLET)
+        .setDescription(descriptionLines.join('\n'))
         .addFields(
           { name: 'Verified Roblox', value: robloxSection, inline: false },
           { name: 'Elo', value: `**${p.elo}**`, inline: true },
@@ -501,7 +557,9 @@ export function createEloCommands(
           { name: 'W/L Ratio', value: `**${summary.winLossRatio}**`, inline: true },
           {
             name: 'Win Streak',
-            value: `🔥 **${p.currentWinStreak}** (Best: **${p.bestWinStreak}**)`,
+            value: isBountyActive(p.currentWinStreak)
+              ? `🔥 **${p.currentWinStreak} (BOUNTY)** • Best: **${p.bestWinStreak}**`
+              : `🔥 **${p.currentWinStreak}** (Best: **${p.bestWinStreak}**)`,
             inline: true,
           },
           {
@@ -511,6 +569,17 @@ export function createEloCommands(
               : `Standard (\`K=${summary.kFactor}\`)`,
             inline: true,
           },
+          { name: '⚡ Next Rank Promotion', value: promoFieldValue, inline: false },
+          { name: '🎯 Next Target', value: nextTargetValue, inline: false },
+          ...(rivalryLines.length > 0
+            ? [
+                {
+                  name: '⚔️ Head-to-Head Rivalries',
+                  value: rivalryLines.join('\n'),
+                  inline: false,
+                },
+              ]
+            : []),
           { name: 'Recent Elo Activity', value: recentLines, inline: false },
         )
         .setFooter({ text: 'SINGULARITY (SNG) • The Next AA Competitive Clan' })

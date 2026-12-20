@@ -36,6 +36,10 @@ import {
   type StreakService,
 } from '../streaks/streak.service.js';
 import type { EloStore } from './elo.store.js';
+import {
+  computeSeasonBadges,
+  type PlayerHypeSnapshot,
+} from './hype.utils.js';
 
 export interface EloGuildPolicy {
   guildId: string;
@@ -77,6 +81,11 @@ export interface ApplyRankedMatchOutcomeResult {
   rankSyncA?: RankSyncOutcome;
   rankSyncB?: RankSyncOutcome;
   streakAnnouncement?: { milestonePosted: boolean; breakerPosted: boolean };
+  kingslayerAwarded?: {
+    winnerDiscordId: string;
+    loserDiscordId: string;
+    brokenStreakCount: number;
+  };
 }
 
 export interface PlayerEloSummary {
@@ -91,6 +100,7 @@ export interface PlayerEloSummary {
   winLossRatio: string;
   eloEarnedToday: number;
   recentLedger: EloLedger[];
+  hype?: PlayerHypeSnapshot;
 }
 
 export function getStartOfUtcDay(now: Date): Date {
@@ -334,6 +344,8 @@ export class EloService {
         lastStreakBrokenByDiscordId:
           streakResultA.lastStreakBrokenByDiscordId ??
           profileA.lastStreakBrokenByDiscordId,
+        incrementKingslayer:
+          outcome === 'A_WIN' && streakResultB.kingslayerBrokenStreak !== null,
         lastMatchAt: now,
       },
       playerBMutation: {
@@ -352,6 +364,8 @@ export class EloService {
         lastStreakBrokenByDiscordId:
           streakResultB.lastStreakBrokenByDiscordId ??
           profileB.lastStreakBrokenByDiscordId,
+        incrementKingslayer:
+          outcome === 'B_WIN' && streakResultA.kingslayerBrokenStreak !== null,
         lastMatchAt: now,
       },
       ledgerA: {
@@ -426,6 +440,9 @@ export class EloService {
     let streakAnnouncement:
       | { milestonePosted: boolean; breakerPosted: boolean }
       | undefined;
+    let kingslayerAwarded:
+      | { winnerDiscordId: string; loserDiscordId: string; brokenStreakCount: number }
+      | undefined;
 
     if (outcome !== 'DRAW') {
       const aWon = outcome === 'A_WIN';
@@ -434,6 +451,14 @@ export class EloService {
       const winnerRank = aWon ? rankAfterA : rankAfterB;
       const winnerStreakResult = aWon ? streakResultA : streakResultB;
       const loserStreakResult = aWon ? streakResultB : streakResultA;
+
+      if (loserStreakResult.kingslayerBrokenStreak !== null) {
+        kingslayerAwarded = {
+          winnerDiscordId: winnerProfile.discordId,
+          loserDiscordId: loserProfile.discordId,
+          brokenStreakCount: loserStreakResult.kingslayerBrokenStreak,
+        };
+      }
 
       streakAnnouncement = await this.streakService.publishMatchStreakEvents({
         guildId: input.guildId,
@@ -451,7 +476,9 @@ export class EloService {
         loser: {
           discordId: loserProfile.discordId,
           robloxUsername: loserProfile.robloxUsername,
-          brokenStreakCount: loserStreakResult.brokenStreakCount,
+          brokenStreakCount:
+            loserStreakResult.brokenStreakCount ??
+            loserStreakResult.kingslayerBrokenStreak,
         },
         winnerMilestoneHit: winnerStreakResult.milestoneHit,
       });
@@ -474,6 +501,7 @@ export class EloService {
       rankSyncA,
       rankSyncB,
       streakAnnouncement,
+      ...(kingslayerAwarded ? { kingslayerAwarded } : {}),
     };
   }
 
@@ -663,6 +691,8 @@ export class EloService {
             lastStreakBrokenByDiscordId:
               streakResultA.lastStreakBrokenByDiscordId ??
               profileA.lastStreakBrokenByDiscordId,
+            incrementKingslayer:
+              outcome === 'A_WIN' && streakResultB.kingslayerBrokenStreak !== null,
             lastMatchAt: now,
           },
           playerBMutation: {
@@ -681,6 +711,8 @@ export class EloService {
             lastStreakBrokenByDiscordId:
               streakResultB.lastStreakBrokenByDiscordId ??
               profileB.lastStreakBrokenByDiscordId,
+            incrementKingslayer:
+              outcome === 'B_WIN' && streakResultA.kingslayerBrokenStreak !== null,
             lastMatchAt: now,
           },
           ledgerA: {
@@ -765,6 +797,9 @@ export class EloService {
     let streakAnnouncement:
       | { milestonePosted: boolean; breakerPosted: boolean }
       | undefined;
+    let kingslayerAwarded:
+      | { winnerDiscordId: string; loserDiscordId: string; brokenStreakCount: number }
+      | undefined;
 
     if (
       txRes.outcome !== 'DRAW' &&
@@ -779,6 +814,14 @@ export class EloService {
       const winnerRank = aWon ? captured.rankAfterA : captured.rankAfterB;
       const winnerStreakResult = aWon ? captured.streakA : captured.streakB;
       const loserStreakResult = aWon ? captured.streakB : captured.streakA;
+
+      if (loserStreakResult.kingslayerBrokenStreak !== null) {
+        kingslayerAwarded = {
+          winnerDiscordId: winnerProfile.discordId,
+          loserDiscordId: loserProfile.discordId,
+          brokenStreakCount: loserStreakResult.kingslayerBrokenStreak,
+        };
+      }
 
       streakAnnouncement = await this.streakService.publishMatchStreakEvents({
         guildId: input.guildId,
@@ -796,7 +839,9 @@ export class EloService {
         loser: {
           discordId: loserProfile.discordId,
           robloxUsername: loserProfile.robloxUsername,
-          brokenStreakCount: loserStreakResult.brokenStreakCount,
+          brokenStreakCount:
+            loserStreakResult.brokenStreakCount ??
+            loserStreakResult.kingslayerBrokenStreak,
         },
         winnerMilestoneHit: winnerStreakResult.milestoneHit,
       });
@@ -822,6 +867,7 @@ export class EloService {
         rankSyncA,
         rankSyncB,
         streakAnnouncement,
+        ...(kingslayerAwarded ? { kingslayerAwarded } : {}),
       },
     };
   }
@@ -1123,12 +1169,34 @@ export class EloService {
     discordId: string,
     now = new Date(),
   ): Promise<PlayerEloSummary> {
-    const [profile, ranks, eloEarnedToday, recent] = await Promise.all([
+    const [policy, profile, ranks, eloEarnedToday, recent] = await Promise.all([
+      this.loadGuildPolicy(guildId),
       this.store.findOrCreatePlayer(guildId, discordId),
       this.store.getRankDefinitions(guildId),
       this.getEloEarnedToday(guildId, discordId, now),
       this.store.listLedgerEntries(guildId, discordId, 0, 5),
     ]);
+
+    const hype: PlayerHypeSnapshot = this.store.getPlayerHypeSnapshot
+      ? await this.store.getPlayerHypeSnapshot(
+          guildId,
+          discordId,
+          policy.currentSeasonNumber,
+        )
+      : {
+          rankPosition: null,
+          nextTarget: null,
+          nemesis: null,
+          favoriteTarget: null,
+          isSeasonPioneer: false,
+          isFirstBlood: false,
+          badges: computeSeasonBadges({
+            currentWinStreak: profile.currentWinStreak,
+            kingslayerCount: profile.kingslayerCount ?? 0,
+            isSeasonPioneer: false,
+            isFirstBlood: false,
+          }),
+        };
 
     const progress = getNextRankProgress(profile.elo, ranks);
     const peakRank = resolveRankForElo(profile.peakElo, ranks);
@@ -1146,6 +1214,7 @@ export class EloService {
       winLossRatio: formatWinLossRatio(profile.wins, profile.losses),
       eloEarnedToday,
       recentLedger: recent.items,
+      hype,
     };
   }
 

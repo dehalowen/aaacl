@@ -1,5 +1,9 @@
 import type { VerificationCompletedResult } from '../../modules/verification/verification.service.js';
 import {
+  getTierAuraClass,
+  type PrestigeBadge,
+} from '../../modules/elo/hype.utils.js';
+import {
   escapeHtml,
   type OAuthCallbackHtmlRenderer,
 } from '../routes/roblox-oauth.routes.js';
@@ -33,16 +37,58 @@ function renderAvatar(url: string | null | undefined, label: string, size = 64):
   return `<div class="op-avatar op-avatar-fallback" style="width:${size}px;height:${size}px">${renderSngCrystalEmblem(Math.round(size * 0.62))}</div>`;
 }
 
+const BADGE_AND_AURA_CSS = `
+.pbadge{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
+.pbadge-gold{background:linear-gradient(135deg,rgba(250,204,21,0.28),rgba(245,158,11,0.18));border:1px solid rgba(250,204,21,0.6);color:#FEF08A;box-shadow:0 0 14px rgba(250,204,21,0.2)}
+.pbadge-violet{background:rgba(124,58,237,0.24);border:1px solid rgba(192,132,252,0.52);color:#E9D5FF}
+.pbadge-crimson{background:rgba(239,68,68,0.22);border:1px solid rgba(248,113,113,0.58);color:#FECACA;box-shadow:0 0 14px rgba(239,68,68,0.2)}
+.pbadge-flame{background:linear-gradient(135deg,rgba(249,115,22,0.32),rgba(239,68,68,0.22));border:1px solid rgba(251,146,60,0.72);color:#FED7AA;box-shadow:0 0 16px rgba(249,115,22,0.35);animation:bountyPulse 2.4s ease-in-out infinite}
+@keyframes bountyPulse{0%,100%{box-shadow:0 0 12px rgba(249,115,22,0.3)}50%{box-shadow:0 0 24px rgba(249,115,22,0.65)}}
+.aura-obsidian{border-color:rgba(139,92,246,0.32);box-shadow:0 24px 60px rgba(0,0,0,0.55),0 0 28px rgba(76,29,149,0.22)}
+.aura-plasma{border-color:rgba(168,85,247,0.5);box-shadow:0 24px 60px rgba(0,0,0,0.55),0 0 42px rgba(124,58,237,0.34)}
+.aura-amethyst{border-color:rgba(236,72,153,0.52);box-shadow:0 24px 60px rgba(0,0,0,0.55),0 0 48px rgba(190,24,93,0.32),0 0 24px rgba(147,51,234,0.3)}
+.aura-singularity{border-color:rgba(250,204,21,0.68);box-shadow:0 24px 60px rgba(0,0,0,0.6),0 0 55px rgba(250,204,21,0.24),0 0 38px rgba(147,51,234,0.45)}
+.fomo-banner{margin:20px 0 24px;padding:20px 24px;border-radius:18px;background:linear-gradient(135deg,rgba(124,58,237,0.24),rgba(239,68,68,0.16),rgba(245,158,11,0.14));border:1px solid rgba(250,204,21,0.52);box-shadow:0 0 38px rgba(124,58,237,0.24);display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.fomo-banner strong{color:#FEF08A;letter-spacing:.05em}
+`;
+
+function renderPrestigeBadges(badges: readonly PrestigeBadge[]): string {
+  if (!badges || badges.length === 0) return '';
+  return badges
+    .map(
+      (b) =>
+        `<span class="pbadge pbadge-${b.tone}">${escapeHtml(b.emoji)} ${escapeHtml(b.label)}</span>`,
+    )
+    .join('');
+}
+
+function renderFirstBloodFomoBanner(season: number): string {
+  return `<div class="fomo-banner" role="region" aria-label="Season First Blood Callout">
+    <div>
+      <span class="pbadge pbadge-gold" style="margin-bottom:8px;">🩸 SEASON ${season} • FIRST BLOOD UNCLAIMED</span>
+      <div style="font-size:17px;font-weight:800;color:#fff;margin-top:4px;">Be the first verified operator to log a ranked win and claim the permanent <strong>S${season} FIRST BLOOD</strong> badge!</div>
+      <div class="muted" style="font-size:13px;margin-top:4px;">Run <code class="mono">/verify</code> in Discord and jump into <code class="mono">#1vs1-search</code> to lock in the first official match of the season.</div>
+    </div>
+    <a class="btn btn-primary" href="/leaderboard">View Ladder</a>
+  </div>`;
+}
+
 export function renderHomePage(stats: PortalOverviewStats): RenderedPortalPage {
-  const extraStyles = `
-.hero{text-align:center;padding:34px 12px 26px;position:relative}
+  const extraStyles = `${BADGE_AND_AURA_CSS}
+.pulse-bar{display:flex;align-items:center;gap:14px;padding:11px 16px;border-radius:14px;background:rgba(14,12,24,0.82);border:1px solid var(--border);margin-bottom:18px;overflow-x:auto;scrollbar-width:thin}
+.pulse-live{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#86EFAC;white-space:nowrap;padding-right:12px;border-right:1px solid var(--border)}
+.pulse-dot{width:8px;height:8px;border-radius:50%;background:#22C55E;box-shadow:0 0 10px #22C55E}
+.pulse-items{display:flex;align-items:center;gap:10px;white-space:nowrap}
+.pulse-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;background:rgba(124,58,237,0.14);border:1px solid var(--border);font-size:12px;color:#E2E8F0}
+.pulse-chip:hover{border-color:var(--border-bright);color:#fff}
+.hero{text-align:center;padding:24px 12px 24px;position:relative}
 .hero-ring{width:136px;height:136px;margin:0 auto 22px;border-radius:50%;display:flex;align-items:center;justify-content:center;position:relative;background:radial-gradient(circle,rgba(124,58,237,0.22),rgba(5,5,10,0.88) 70%);box-shadow:0 0 55px rgba(124,58,237,0.45)}
 .hero-ring::before{content:"";position:absolute;inset:-4px;border-radius:50%;background:conic-gradient(from 0deg,#C084FC,#7C3AED,transparent 55%,#9333EA,#E9D5FF);-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 3px),#fff 0);mask:radial-gradient(farthest-side,transparent calc(100% - 3px),#fff 0);animation:sngSpin 9s linear infinite}
 @keyframes sngSpin{to{transform:rotate(360deg)}}
 .hero h1{margin:14px auto 12px;font-size:clamp(30px,5.2vw,54px);line-height:1.06;font-weight:900;letter-spacing:-.02em;max-width:780px;background:linear-gradient(180deg,#FFFFFF 0%,#E9D5FF 55%,#A855F7 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
 .hero-lead{max-width:640px;margin:0 auto 26px;font-size:16px;line-height:1.65;color:var(--muted)}
 .hero-actions{display:flex;justify-content:center;gap:12px;flex-wrap:wrap}
-.stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin:28px 0}
+.stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin:24px 0}
 .stat-box{background:var(--glass);border:1px solid var(--border);border-radius:16px;padding:18px 20px;backdrop-filter:blur(16px)}
 .stat-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.14em;color:var(--muted)}
 .stat-val{font-size:28px;font-weight:900;margin-top:6px;color:#fff}
@@ -56,22 +102,88 @@ export function renderHomePage(stats: PortalOverviewStats): RenderedPortalPage {
 .trust-strip{margin-top:26px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
 .trust-item{padding:14px 16px;border-radius:14px;background:rgba(124,58,237,0.08);border:1px solid var(--border);font-size:13px;color:var(--lilac-soft)}
 .trust-item strong{display:block;color:#fff;margin-bottom:3px}
+.clips-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:18px}
+.clip-card{display:flex;flex-direction:column;justify-content:space-between;gap:12px;padding:18px;border-radius:16px;background:rgba(10,8,20,0.8);border:1px solid var(--border);transition:transform .18s ease,border-color .18s ease}
+.clip-card:hover{transform:translateY(-3px);border-color:var(--border-bright)}
 `;
 
+  const pulseItemsHtml =
+    stats.recentPulse.length === 0
+      ? `<span class="muted" style="font-size:12px;">Arena standing by — Season ${stats.currentSeason} First Blood is up for grabs!</span>`
+      : stats.recentPulse
+          .map((item) => {
+            const deltaText = item.isDraw
+              ? 'DRAW'
+              : `+${item.eloGain} ELO`;
+            return `<a class="pulse-chip" href="/match/${encodeURIComponent(item.matchCode)}">
+              <strong>@${escapeHtml(item.winnerName)}</strong>
+              <span class="mono" style="color:var(--lilac-soft);">${escapeHtml(item.scoreLabel)}</span>
+              <span class="muted">@${escapeHtml(item.loserName)}</span>
+              <span class="mono" style="color:#86EFAC;font-weight:800;">• ${escapeHtml(deltaText)}</span>
+            </a>`;
+          })
+          .join('');
+
+  const fomoBannerHtml =
+    stats.completedMatches === 0
+      ? renderFirstBloodFomoBanner(stats.currentSeason)
+      : '';
+
+  const clipsSectionHtml =
+    stats.recentClips.length > 0
+      ? `<section class="glass-card" style="margin-top:24px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div>
+              <span class="pill">🎬 Hall of Clips</span>
+              <h2 style="margin:12px 0 4px;font-size:22px;">Recent Verified POV Clips</h2>
+              <p class="muted" style="margin:0;font-size:13px;">Every ranked SINGULARITY match is backed by verified YouTube or Medal.tv proof.</p>
+            </div>
+            <a class="btn btn-ghost" href="/leaderboard">Full Standings</a>
+          </div>
+          <div class="clips-grid">
+            ${stats.recentClips
+              .map(
+                (clip) => `<div class="clip-card">
+                  <div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                      <span class="pbadge pbadge-violet">${escapeHtml(clip.hostLabel)}</span>
+                      <span class="mono" style="font-size:12px;color:#86EFAC;font-weight:800;">±${clip.eloSwing} ELO</span>
+                    </div>
+                    <div style="font-size:15px;font-weight:800;color:#fff;">@${escapeHtml(clip.playerAName)} vs @${escapeHtml(clip.playerBName)}</div>
+                    <div class="muted" style="font-size:13px;margin-top:4px;">Score <strong class="mono" style="color:#fff;">${escapeHtml(clip.scoreLabel)}</strong> • ${escapeHtml(clip.abilityName)}</div>
+                  </div>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <a class="btn btn-primary" style="padding:8px 13px;font-size:12px;flex:1;" href="${escapeHtml(clip.videoUrl)}" target="_blank" rel="noopener noreferrer">Watch Clip ↗</a>
+                    <a class="btn btn-ghost" style="padding:8px 12px;font-size:12px;" href="/match/${encodeURIComponent(clip.matchCode)}">Card</a>
+                  </div>
+                </div>`,
+              )
+              .join('')}
+          </div>
+        </section>`
+      : '';
+
   const bodyHtml = `
+<div class="pulse-bar" aria-label="Arena Pulse">
+  <div class="pulse-live"><span class="pulse-dot"></span>ARENA PULSE • ${stats.activeLiveMatches} LIVE</div>
+  <div class="pulse-items">${pulseItemsHtml}</div>
+</div>
+
 <section class="hero">
   <div class="hero-ring">${renderSngCrystalEmblem(68)}</div>
   <span class="pill">Official Roblox OAuth 2.0 Portal</span>
   <h1>SINGULARITY (SNG)<br/>Competitive Arena Portal</h1>
   <p class="hero-lead">
     The Next AA Competitive Clan. Link your Discord and Roblox accounts 1:1 with zero passwords,
-    compete in verified 3-round 1v1 Elo ladders, and track live rankings from <strong>r1</strong> to <strong>r10</strong>.
+    compete in verified 3-round 1v1 Elo ladders, and climb from <strong>r1</strong> to <strong>r10</strong>.
   </p>
   <div class="hero-actions">
     <a class="btn btn-primary" href="/leaderboard">Explore Live Rankings</a>
     <a class="btn btn-ghost" href="/privacy">OAuth Privacy &amp; Security</a>
   </div>
 </section>
+
+${fomoBannerHtml}
 
 <section class="stats-grid" aria-label="League Statistics">
   <div class="stat-box">
@@ -82,7 +194,7 @@ export function renderHomePage(stats: PortalOverviewStats): RenderedPortalPage {
   <div class="stat-box">
     <div class="stat-label">Active Season</div>
     <div class="stat-val">Season ${stats.currentSeason}</div>
-    <div class="stat-sub">Pure 3-Round Elo Engine</div>
+    <div class="stat-sub">${stats.activeLiveMatches} Live Match(es) Now</div>
   </div>
   <div class="stat-box">
     <div class="stat-label">Ranked Matches Logged</div>
@@ -122,12 +234,14 @@ export function renderHomePage(stats: PortalOverviewStats): RenderedPortalPage {
     <div class="trust-item"><strong>Anti-Alt &amp; 30-Day Age Gate</strong>Strict 1:1 Discord ↔ Roblox binding protects ladder integrity from alt evasion.</div>
     <div class="trust-item"><strong>Full Control Anytime</strong>Use <code class="mono">/unlink</code> in Discord to disconnect your Roblox account whenever you choose.</div>
   </div>
-</section>`;
+</section>
+
+${clipsSectionHtml}`;
 
   return buildPortalLayout({
     title: 'Verification Portal',
     description:
-      'SINGULARITY (SNG) — The Next AA Competitive Clan. Official Roblox OAuth 2.0 verification portal, live Elo leaderboard, and competitive match cards.',
+      'SINGULARITY (SNG) — The Next AA Competitive Clan. Official Roblox OAuth 2.0 verification portal, live Elo leaderboard, Arena Pulse, and Hall of Clips.',
     activePath: '/',
     bodyHtml,
     extraStyles,
@@ -138,7 +252,7 @@ export function renderOAuthSuccessPage(
   result: VerificationCompletedResult,
 ): RenderedPortalPage {
   const hasWarning = Boolean(result.roleSyncWarning);
-  const extraStyles = `
+  const extraStyles = `${BADGE_AND_AURA_CSS}
 .cb-wrap{max-width:560px;margin:24px auto;text-align:center}
 .op-card{position:relative;margin:22px auto;padding:28px;border-radius:22px;background:linear-gradient(145deg,rgba(24,18,44,0.9),rgba(10,8,20,0.92));border:1px solid ${hasWarning ? 'rgba(245,158,11,0.5)' : 'rgba(192,132,252,0.45)'};box-shadow:0 30px 70px rgba(0,0,0,0.6),0 0 40px ${hasWarning ? 'rgba(245,158,11,0.18)' : 'rgba(124,58,237,0.3)'};transform-style:preserve-3d;transition:transform .16s ease;overflow:hidden}
 .op-card::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at var(--gx,50%) var(--gy,20%),rgba(233,213,255,0.2),transparent 58%);pointer-events:none}
@@ -152,6 +266,7 @@ export function renderOAuthSuccessPage(
 .meta-k{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--dim);font-weight:700}
 .meta-v{font-size:15px;font-weight:700;color:#fff;margin-top:4px}
 .warn-box{margin-top:18px;padding:14px 16px;border-radius:14px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#FDE68A;font-size:13px;line-height:1.5;text-align:left}
+.next-cta{margin-top:18px;padding:14px 16px;border-radius:14px;background:rgba(124,58,237,0.14);border:1px solid var(--border-bright);font-size:13px;color:#E9D5FF;line-height:1.55}
 `;
 
   const tiltScript = `
@@ -190,7 +305,7 @@ export function renderOAuthSuccessPage(
     }
   </p>
 
-  <div id="tilt-card" class="op-card">
+  <div id="tilt-card" class="op-card aura-plasma">
     <div class="op-head">
       ${renderAvatar(result.robloxAvatarUrl, result.robloxUsername, 72)}
       <div>
@@ -211,12 +326,15 @@ export function renderOAuthSuccessPage(
         ? `<div class="warn-box"><strong>Role Sync Notice:</strong> ${escapeHtml(result.roleSyncWarning)}</div>`
         : ''
     }
+    <div class="next-cta">
+      ⚔️ <strong>Ready to climb?</strong> Jump back into Discord and head to <code class="mono">#1vs1-search</code> to queue your first match and claim your Season 1 rank!
+    </div>
   </div>
 
   <p class="muted" style="font-size:13px;margin:16px 0 22px;">You can close this tab and return to Discord.</p>
   <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
-    <a class="btn btn-primary" href="/player/${encodeURIComponent(result.robloxUserId)}">View Operator Profile</a>
-    <a class="btn btn-ghost" href="/leaderboard">Open Leaderboard</a>
+    <a class="btn btn-primary" href="/leaderboard">🏆 Explore Live Leaderboard</a>
+    <a class="btn btn-ghost" href="/player/${encodeURIComponent(result.robloxUserId)}">View Operator Profile</a>
   </div>
 </div>`;
 
@@ -291,9 +409,10 @@ export const sngOAuthCallbackRenderer: OAuthCallbackHtmlRenderer = {
 export function renderLeaderboardPage(data: {
   season: number;
   totalVerified: number;
+  completedMatches?: number;
   entries: PortalLeaderboardEntry[];
 }): RenderedPortalPage {
-  const extraStyles = `
+  const extraStyles = `${BADGE_AND_AURA_CSS}
 .lb-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:24px}
 .podium{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:18px;margin-bottom:26px}
 .pod-card{position:relative;border-radius:20px;padding:22px;background:var(--glass);border:1px solid var(--border);backdrop-filter:blur(16px);text-align:center;transition:transform .2s ease}
@@ -323,6 +442,9 @@ tr.lb-row:hover{background:rgba(124,58,237,0.12)}
 .wr-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--violet),var(--lilac))}
 `;
 
+  const showFomo = (data.completedMatches ?? data.entries.length) === 0;
+  const fomoHtml = showFomo ? renderFirstBloodFomoBanner(data.season) : '';
+
   const podium = data.entries.slice(0, 3);
   const podiumHtml =
     podium.length > 0
@@ -338,7 +460,11 @@ tr.lb-row:hover{background:rgba(124,58,237,0.12)}
                 <span class="${rankClass(p.rankName)}">${escapeHtml(p.rankName)}</span>
                 <span class="muted" style="font-size:12px;">${p.wins}W-${p.losses}L (${p.winRate}%)</span>
               </div>
-              ${p.currentWinStreak >= 2 ? `<div style="margin-top:8px;font-size:12px;color:#FDBA74;font-weight:700;">🔥 ${p.currentWinStreak} Win Streak</div>` : ''}
+              ${
+                p.badges.length > 0
+                  ? `<div style="margin-top:10px;display:flex;justify-content:center;gap:6px;flex-wrap:wrap;">${renderPrestigeBadges(p.badges)}</div>`
+                  : ''
+              }
             </a>`;
           })
           .join('')}</section>`
@@ -346,7 +472,7 @@ tr.lb-row:hover{background:rgba(124,58,237,0.12)}
 
   const rowsHtml =
     data.entries.length === 0
-      ? `<tr><td colspan="6" style="text-align:center;padding:34px;color:var(--muted);">No verified ranked operators yet. Run <code class="mono">/verify</code> in Discord to enter Season ${data.season}.</td></tr>`
+      ? `<tr><td colspan="6" style="text-align:center;padding:34px;color:var(--muted);">No verified ranked operators yet. Run <code class="mono">/verify</code> in Discord to claim a <strong>S${data.season} PIONEER</strong> slot!</td></tr>`
       : data.entries
           .map(
             (p) => `<tr class="lb-row" data-name="${escapeHtml(p.robloxUsername.toLowerCase())}" data-rank="${p.rankNumber}" data-streak="${p.currentWinStreak}">
@@ -355,7 +481,10 @@ tr.lb-row:hover{background:rgba(124,58,237,0.12)}
                 <a class="op-cell" href="/player/${encodeURIComponent(p.id)}">
                   ${renderAvatar(p.robloxAvatarUrl, p.robloxUsername, 36)}
                   <div>
-                    <div style="font-weight:700;color:#fff;">@${escapeHtml(p.robloxUsername)}</div>
+                    <div style="font-weight:700;color:#fff;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <span>@${escapeHtml(p.robloxUsername)}</span>
+                      ${renderPrestigeBadges(p.badges)}
+                    </div>
                     <div style="font-size:12px;color:var(--dim);">Peak ${p.peakElo}</div>
                   </div>
                 </a>
@@ -366,7 +495,13 @@ tr.lb-row:hover{background:rgba(124,58,237,0.12)}
                 <span class="wr-bar"><span class="wr-fill" style="width:${p.winRate}%"></span></span>
                 <span class="mono" style="font-size:12px;color:var(--muted);">${p.wins}W-${p.losses}L (${p.winRate}%)</span>
               </td>
-              <td>${p.currentWinStreak >= 2 ? `<span style="color:#FDBA74;font-weight:800;">🔥 ${p.currentWinStreak}W</span>` : `<span class="muted">Best ${p.bestWinStreak}W</span>`}</td>
+              <td>${
+                p.isBounty
+                  ? `<span class="pbadge pbadge-flame">🔥 BOUNTY ${p.currentWinStreak}W</span>`
+                  : p.currentWinStreak >= 2
+                    ? `<span style="color:#FDBA74;font-weight:800;">🔥 ${p.currentWinStreak}W</span>`
+                    : `<span class="muted">Best ${p.bestWinStreak}W</span>`
+              }</td>
             </tr>`,
           )
           .join('');
@@ -385,7 +520,7 @@ tr.lb-row:hover{background:rgba(124,58,237,0.12)}
       var rn=Number(r.getAttribute('data-rank')||0);
       var st=Number(r.getAttribute('data-streak')||0);
       var okName=!term||name.indexOf(term)!==-1;
-      var okMode=mode==='all'||(mode==='r10'&&rn===10)||(mode==='r7plus'&&rn>=7)||(mode==='hot'&&st>=2);
+      var okMode=mode==='all'||(mode==='r10'&&rn===10)||(mode==='r7plus'&&rn>=7)||(mode==='hot'&&st>=3);
       r.style.display=(okName&&okMode)?'':'none';
     }
   }
@@ -410,6 +545,7 @@ tr.lb-row:hover{background:rgba(124,58,237,0.12)}
   </div>
   <a class="btn btn-ghost" href="/">How to Join</a>
 </div>
+${fomoHtml}
 ${podiumHtml}
 <section class="glass-card">
   <div class="controls">
@@ -418,13 +554,13 @@ ${podiumHtml}
       <button type="button" class="fpill active" data-filter="all">All</button>
       <button type="button" class="fpill" data-filter="r10">r10 Elite</button>
       <button type="button" class="fpill" data-filter="r7plus">r7+</button>
-      <button type="button" class="fpill" data-filter="hot">🔥 Hot Streaks</button>
+      <button type="button" class="fpill" data-filter="hot">🔥 Bounties (3+)</button>
     </div>
   </div>
   <div class="tbl-wrap">
     <table>
       <thead>
-        <tr><th>#</th><th>Operator</th><th>Tier</th><th>Elo</th><th>Record &amp; Win Rate</th><th>Streak</th></tr>
+        <tr><th>#</th><th>Operator</th><th>Tier</th><th>Elo</th><th>Record &amp; Win Rate</th><th>Bounty / Streak</th></tr>
       </thead>
       <tbody>${rowsHtml}</tbody>
     </table>
@@ -442,15 +578,23 @@ ${podiumHtml}
 }
 
 export function renderPlayerPage(player: PortalPlayerProfile): RenderedPortalPage {
-  const extraStyles = `
-.prof-hero{display:flex;align-items:center;justify-content:space-between;gap:22px;flex-wrap:wrap;margin-bottom:24px}
+  const auraClass = getTierAuraClass(player.rankNumber);
+  const extraStyles = `${BADGE_AND_AURA_CSS}
+.prof-hero{display:flex;align-items:center;justify-content:space-between;gap:22px;flex-wrap:wrap;margin-bottom:22px}
 .prof-id{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
 .op-avatar{border-radius:18px;border:2px solid var(--border-bright);object-fit:cover;background:rgba(124,58,237,0.18)}
 .op-avatar-fallback{display:flex;align-items:center;justify-content:center}
-.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin-bottom:24px}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin-bottom:22px}
 .kpi{background:rgba(5,5,10,0.52);border:1px solid var(--border);border-radius:14px;padding:14px 16px}
 .kpi-k{font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:var(--dim);font-weight:700}
 .kpi-v{font-size:24px;font-weight:900;margin-top:4px;color:#fff}
+.tension-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-bottom:22px}
+.tension-card{background:rgba(13,8,25,0.72);border:1px solid var(--border);border-radius:16px;padding:16px 18px}
+.prog-track{height:10px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;margin-top:10px}
+.prog-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--violet),var(--lilac),#F5D0FE)}
+.rivalry-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-bottom:24px}
+.rival-box{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-radius:14px;background:rgba(5,5,10,0.55);border:1px solid var(--border)}
+.rival-box:hover{border-color:var(--border-bright)}
 .m-list{display:flex;flex-direction:column;gap:10px}
 .m-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:13px 16px;border-radius:14px;background:rgba(5,5,10,0.5);border:1px solid var(--border);transition:border-color .15s ease,transform .15s ease}
 .m-row:hover{border-color:var(--border-bright);transform:translateX(3px)}
@@ -484,19 +628,59 @@ export function renderPlayerPage(player: PortalPlayerProfile): RenderedPortalPag
           })
           .join('')}</div>`;
 
+  const nextTargetHtml = player.nextTarget
+    ? `<a href="/player/${encodeURIComponent(player.nextTarget.profileId)}" style="display:block;color:inherit;">
+        <div class="kpi-k">🎯 Next Ladder Target</div>
+        <div style="font-size:18px;font-weight:900;color:#fff;margin-top:6px;">Target #${player.nextTarget.rankPosition}: @${escapeHtml(player.nextTarget.robloxUsername)}</div>
+        <div style="font-size:13px;color:var(--lilac);margin-top:4px;">+${player.nextTarget.eloAhead} ELO ahead (${player.nextTarget.elo} ELO)</div>
+      </a>`
+    : `<div class="kpi-k">👑 Ladder Position</div>
+       <div style="font-size:18px;font-weight:900;color:#FEF08A;margin-top:6px;">${player.rankPosition === 1 ? '#1 APEX — Holding the Throne' : 'Unranked Operator'}</div>
+       <div class="muted" style="font-size:13px;margin-top:4px;">${player.rankPosition === 1 ? 'Every challenger is hunting your crown.' : 'Play ranked 1v1s to climb the standings.'}</div>`;
+
+  const rivalryHtml =
+    player.nemesis || player.favoriteTarget
+      ? `<div class="rivalry-grid">
+          ${
+            player.nemesis
+              ? `<a class="rival-box" href="/player/${encodeURIComponent(player.nemesis.opponentProfileId)}">
+                  <div>
+                    <div class="kpi-k" style="color:#FCA5A5;">💀 Biggest Nemesis</div>
+                    <div style="font-size:16px;font-weight:800;color:#fff;margin-top:4px;">@${escapeHtml(player.nemesis.opponentName)}</div>
+                  </div>
+                  <div class="mono" style="font-size:15px;font-weight:800;color:#FCA5A5;">${player.nemesis.wins}W - ${player.nemesis.losses}L</div>
+                </a>`
+              : `<div class="rival-box"><div><div class="kpi-k">💀 Biggest Nemesis</div><div class="muted" style="font-size:13px;margin-top:4px;">Undefeated so far</div></div></div>`
+          }
+          ${
+            player.favoriteTarget
+              ? `<a class="rival-box" href="/player/${encodeURIComponent(player.favoriteTarget.opponentProfileId)}">
+                  <div>
+                    <div class="kpi-k" style="color:#86EFAC;">⚔️ Favorite Target</div>
+                    <div style="font-size:16px;font-weight:800;color:#fff;margin-top:4px;">@${escapeHtml(player.favoriteTarget.opponentName)}</div>
+                  </div>
+                  <div class="mono" style="font-size:15px;font-weight:800;color:#86EFAC;">${player.favoriteTarget.wins}W - ${player.favoriteTarget.losses}L</div>
+                </a>`
+              : `<div class="rival-box"><div><div class="kpi-k">⚔️ Favorite Target</div><div class="muted" style="font-size:13px;margin-top:4px;">No wins logged yet</div></div></div>`
+          }
+        </div>`
+      : '';
+
   const rbxLink = player.robloxUserId
     ? `<a class="btn btn-ghost" href="https://www.roblox.com/users/${encodeURIComponent(player.robloxUserId)}/profile" target="_blank" rel="noopener noreferrer">Roblox Profile ↗</a>`
     : '';
 
   const bodyHtml = `
-<section class="glass-card" style="margin-bottom:22px;">
+<section class="glass-card ${auraClass}" style="margin-bottom:22px;">
   <div class="prof-hero">
     <div class="prof-id">
       ${renderAvatar(player.robloxAvatarUrl, player.robloxUsername, 84)}
       <div>
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          ${player.rankPosition ? `<span class="pill" style="padding:3px 10px;font-size:11px;">#${player.rankPosition}</span>` : ''}
           <span class="${rankClass(player.rankName)}">${escapeHtml(player.rankName)}</span>
           <span class="pill pill-emerald" style="padding:3px 10px;font-size:11px;">VERIFIED</span>
+          ${renderPrestigeBadges(player.badges)}
         </div>
         <h1 style="margin:8px 0 4px;font-size:32px;font-weight:900;">@${escapeHtml(player.robloxUsername)}</h1>
         <div class="muted" style="font-size:13px;">${escapeHtml(player.robloxDisplayName)}${player.robloxUserId ? ` • Roblox ID <span class="mono">${escapeHtml(player.robloxUserId)}</span>` : ''}</div>
@@ -508,14 +692,28 @@ export function renderPlayerPage(player: PortalPlayerProfile): RenderedPortalPag
     </div>
   </div>
 
+  <div class="tension-grid">
+    <div class="tension-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span class="kpi-k">⚡ Next-Rank Promotion</span>
+        <span class="mono" style="font-size:12px;color:var(--lilac-soft);font-weight:700;">${player.progressPercent}%</span>
+      </div>
+      <div style="font-size:17px;font-weight:800;color:#fff;margin-top:6px;">${escapeHtml(player.promotionTension)}</div>
+      <div class="prog-track"><div class="prog-fill" style="width:${Math.max(4, Math.min(100, player.progressPercent))}%"></div></div>
+    </div>
+    <div class="tension-card">${nextTargetHtml}</div>
+  </div>
+
   <div class="kpi-grid">
     <div class="kpi"><div class="kpi-k">Current Elo</div><div class="kpi-v">${player.elo}</div></div>
     <div class="kpi"><div class="kpi-k">Peak Elo</div><div class="kpi-v">${player.peakElo} <span style="font-size:13px;color:var(--lilac);">${escapeHtml(player.peakRankName)}</span></div></div>
     <div class="kpi"><div class="kpi-k">1v1 Record</div><div class="kpi-v">${player.wins}W-${player.losses}L${player.draws > 0 ? `-${player.draws}D` : ''}</div></div>
     <div class="kpi"><div class="kpi-k">Win Rate</div><div class="kpi-v">${player.winRate}%</div></div>
     <div class="kpi"><div class="kpi-k">Win Streak</div><div class="kpi-v">${player.currentWinStreak >= 2 ? `🔥 ${player.currentWinStreak}` : player.currentWinStreak} <span style="font-size:12px;color:var(--muted);">/ Best ${player.bestWinStreak}</span></div></div>
-    <div class="kpi"><div class="kpi-k">Team Battles</div><div class="kpi-v">${player.battleWins}W-${player.battleLosses}L</div></div>
+    <div class="kpi"><div class="kpi-k">Kingslayer</div><div class="kpi-v">👑 ${player.kingslayerCount}</div></div>
   </div>
+
+  ${rivalryHtml}
 
   <h2 style="margin:0 0 14px;font-size:18px;">Recent Ranked Matches</h2>
   ${matchesHtml}

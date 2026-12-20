@@ -24,9 +24,12 @@ function applyOptionSpec(
       });
       break;
     case 'integer':
-      target.addIntegerOption((opt) =>
-        opt.setName(spec.name).setDescription(spec.description).setRequired(required),
-      );
+      target.addIntegerOption((opt) => {
+        opt.setName(spec.name).setDescription(spec.description).setRequired(required);
+        if (spec.minValue !== undefined) opt.setMinValue(spec.minValue);
+        if (spec.maxValue !== undefined) opt.setMaxValue(spec.maxValue);
+        return opt;
+      });
       break;
     case 'number':
       target.addNumberOption((opt) =>

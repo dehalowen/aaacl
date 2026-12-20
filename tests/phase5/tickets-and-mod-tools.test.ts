@@ -123,6 +123,8 @@ class SharedPhase5MemoryDb
       bestWinStreak: 3,
       streakStartedAt: null,
       lastStreakBrokenByDiscordId: null,
+      kingslayerCount: 0,
+      lastKingslayerAt: null,
       lastMatchAt: now,
       createdAt: now,
       updatedAt: now,

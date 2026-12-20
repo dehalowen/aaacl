@@ -29,6 +29,8 @@ export interface StreakUpdateResult {
   lastStreakBrokenByDiscordId: string | null;
   milestoneHit: number | null;
   brokenStreakCount: number | null;
+  /** Non-null whenever a >= 3 win streak was ended (awards KINGSLAYER accolade). */
+  kingslayerBrokenStreak: number | null;
 }
 
 export interface StreakChannelPublisher {
@@ -93,6 +95,7 @@ export function evaluateStreakTransition(params: {
       lastStreakBrokenByDiscordId: null,
       milestoneHit,
       brokenStreakCount: null,
+      kingslayerBrokenStreak: null,
     };
   }
 
@@ -105,6 +108,7 @@ export function evaluateStreakTransition(params: {
         lastStreakBrokenByDiscordId: null,
         milestoneHit: null,
         brokenStreakCount: null,
+        kingslayerBrokenStreak: null,
       };
     }
 
@@ -115,6 +119,7 @@ export function evaluateStreakTransition(params: {
       lastStreakBrokenByDiscordId: null,
       milestoneHit: null,
       brokenStreakCount: null,
+      kingslayerBrokenStreak: null,
     };
   }
 
@@ -123,6 +128,8 @@ export function evaluateStreakTransition(params: {
     previousCurrentStreak >= config.streakBreakerThreshold
       ? previousCurrentStreak
       : null;
+  const kingslayerBrokenStreak =
+    previousCurrentStreak >= 3 ? previousCurrentStreak : null;
 
   return {
     newCurrentWinStreak: 0,
@@ -132,6 +139,7 @@ export function evaluateStreakTransition(params: {
       previousCurrentStreak > 0 ? opponentDiscordId : null,
     milestoneHit: null,
     brokenStreakCount,
+    kingslayerBrokenStreak,
   };
 }
 
@@ -150,10 +158,10 @@ export function buildStreakMilestoneEmbed(params: {
     : `<@${params.defeatedDiscordId}>`;
 
   return new EmbedBuilder()
-    .setTitle(`🔥 ${params.streakCount} WIN STREAK!`)
-    .setColor(0xff6b35)
+    .setTitle(`🔥 BOUNTY ACTIVE • ${params.streakCount} WIN STREAK!`)
+    .setColor(0xf97316)
     .setDescription(
-      `${playerLabel} is on fire with **${params.streakCount} consecutive ranked 1v1 wins**!`,
+      `${playerLabel} is on fire with **${params.streakCount} consecutive ranked 1v1 wins**! Beat them to claim the **👑 KINGSLAYER** accolade.`,
     )
     .addFields(
       { name: 'Rank', value: params.player.rankDisplay, inline: true },
@@ -161,7 +169,7 @@ export function buildStreakMilestoneEmbed(params: {
       { name: 'Match ID', value: `\`${params.matchCode}\``, inline: true },
       { name: 'Latest Opponent Beaten', value: defeatedLabel, inline: false },
     )
-    .setFooter({ text: 'AACL Competitive Streaks' })
+    .setFooter({ text: 'SINGULARITY (SNG) • Competitive Bounty Engine' })
     .setTimestamp();
 }
 
@@ -180,17 +188,17 @@ export function buildStreakBreakerEmbed(params: {
     : `<@${params.victimDiscordId}>`;
 
   return new EmbedBuilder()
-    .setTitle(`💥 STREAK BROKEN! (${params.brokenStreakCount}-Win Run Ended)`)
-    .setColor(0xe74c3c)
+    .setTitle(`👑 KINGSLAYER • STREAK BROKEN! (${params.brokenStreakCount}-Win Run Ended)`)
+    .setColor(0xef4444)
     .setDescription(
-      `${breakerLabel} shut down ${victimLabel}'s **${params.brokenStreakCount}-win streak**!`,
+      `👑 **KINGSLAYER** — ${breakerLabel} ended ${victimLabel}'s **${params.brokenStreakCount}-win streak**!`,
     )
     .addFields(
-      { name: 'Streak Breaker', value: breakerLabel, inline: true },
-      { name: 'Breaker Rank & Elo', value: `${params.breaker.rankDisplay} (**${params.breaker.eloAfter}**)`, inline: true },
+      { name: 'Kingslayer', value: breakerLabel, inline: true },
+      { name: 'Rank & Elo', value: `${params.breaker.rankDisplay} (**${params.breaker.eloAfter}**)`, inline: true },
       { name: 'Match ID', value: `\`${params.matchCode}\``, inline: true },
     )
-    .setFooter({ text: 'AACL Competitive Streaks • Shutdown Bonus' })
+    .setFooter({ text: 'SINGULARITY (SNG) • Bounty Claimed' })
     .setTimestamp();
 }
 
