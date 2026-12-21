@@ -16,6 +16,13 @@ import { DomainError } from '../../shared/errors.js';
 import type { HybridCommandDefinition } from '../../bot/commands/types.js';
 import { AAL_BRAND } from '../../http/portal/aal-brand.js';
 import {
+  ANTI_STALLING_RULE_SHORT,
+  CROSS_REGION_HOST_RULE,
+  LARGE_ELO_GAP_THRESHOLD,
+  formatRegionBadge,
+  getPingTierBadge,
+} from './region.utils.js';
+import {
   formatSignedElo,
   previewMatchStakes,
   type MatchStakesPreview,
@@ -42,6 +49,9 @@ export interface PendingDuel {
   abilityB: AbilityOption;
   matchMode: MatchMode;
   stakes: MatchStakesPreview;
+  regionA?: string | null;
+  regionB?: string | null;
+  eloGap?: number;
   createdAtMs: number;
   expiresAtMs: number;
   state: 'PENDING' | 'CLAIMED' | 'DECLINED' | 'CANCELLED' | 'EXPIRED';
@@ -173,6 +183,18 @@ export function buildDuelChallengePayload(params: {
       ? 0x64748b
       : AAL_BRAND.colorPrimaryInt;
 
+  const pingTier = getPingTierBadge(duel.regionA, duel.regionB);
+  const gapWarn =
+    typeof duel.eloGap === 'number' && duel.eloGap > LARGE_ELO_GAP_THRESHOLD
+      ? ` • ⚠️ **Large ELO Gap (${duel.eloGap})**`
+      : '';
+  const regionLine =
+    duel.regionA || duel.regionB
+      ? `**Regions:** ${formatRegionBadge(duel.regionA)} vs ${formatRegionBadge(duel.regionB)} • ${pingTier.label}${gapWarn}`
+      : gapWarn
+        ? `⚠️ **Large ELO Gap (${duel.eloGap})**`
+        : '';
+
   const embed = new EmbedBuilder()
     .setTitle(title)
     .setColor(color)
@@ -180,20 +202,31 @@ export function buildDuelChallengePayload(params: {
       [
         `**Matchup:** <@${duel.challengerDiscordId}> (**${duel.abilityA.name}**) **VS** <@${duel.opponentDiscordId}> (**${duel.abilityB.name}**)`,
         `**Mode:** \`${modeLabel}\`${isMirror ? ' • **Mirror Match**' : ''}`,
+        regionLine,
+        pingTier.isCrossRegion ? `*${CROSS_REGION_HOST_RULE}*` : '',
         threadId ? `**Match Thread:** <#${threadId}>` : `**Expires:** <t:${expUnix}:R>`,
-      ].join('\n'),
+      ]
+        .filter(Boolean)
+        .join('\n'),
     )
-    .addFields({
-      name: 'Ranked ELO Preview (Challenger / Opponent)',
-      value: [
-        `3-0: \`${formatSignedElo(o.win3_0.deltaA)}\` / \`${formatSignedElo(o.win3_0.deltaB)}\``,
-        `2-1: \`${formatSignedElo(o.win2_1.deltaA)}\` / \`${formatSignedElo(o.win2_1.deltaB)}\``,
-        `1.5-1.5: \`${formatSignedElo(o.draw1_5.deltaA)}\` / \`${formatSignedElo(o.draw1_5.deltaB)}\``,
-        `1-2: \`${formatSignedElo(o.loss1_2.deltaA)}\` / \`${formatSignedElo(o.loss1_2.deltaB)}\``,
-        `0-3: \`${formatSignedElo(o.loss0_3.deltaA)}\` / \`${formatSignedElo(o.loss0_3.deltaB)}\``,
-      ].join('\n'),
-      inline: false,
-    })
+    .addFields(
+      {
+        name: 'Ranked ELO Preview (Challenger / Opponent)',
+        value: [
+          `3-0: \`${formatSignedElo(o.win3_0.deltaA)}\` / \`${formatSignedElo(o.win3_0.deltaB)}\``,
+          `2-1: \`${formatSignedElo(o.win2_1.deltaA)}\` / \`${formatSignedElo(o.win2_1.deltaB)}\``,
+          `1.5-1.5: \`${formatSignedElo(o.draw1_5.deltaA)}\` / \`${formatSignedElo(o.draw1_5.deltaB)}\``,
+          `1-2: \`${formatSignedElo(o.loss1_2.deltaA)}\` / \`${formatSignedElo(o.loss1_2.deltaB)}\``,
+          `0-3: \`${formatSignedElo(o.loss0_3.deltaA)}\` / \`${formatSignedElo(o.loss0_3.deltaB)}\``,
+        ].join('\n'),
+        inline: false,
+      },
+      {
+        name: 'Anti-Stalling Rule',
+        value: `🚫 ${ANTI_STALLING_RULE_SHORT}`,
+        inline: false,
+      },
+    )
     .setFooter({ text: `${AAL_BRAND.fullName} (${AAL_BRAND.shortName}) • Ranked 1v1 Duel` })
     .setTimestamp();
 

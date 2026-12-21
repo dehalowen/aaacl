@@ -90,6 +90,9 @@ describe('Phase 6: Crash & Restart Recovery (Stale RUNNING Job Reclaim & Exactly
       kingslayerCount: 0,
       lastKingslayerAt: null,
       lastMatchAt: tSubmit,
+      region: null,
+      regionMode: 'BALANCED',
+      regionUpdatedAt: null,
       createdAt: tSubmit,
       updatedAt: tSubmit,
     });

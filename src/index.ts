@@ -124,6 +124,11 @@ import {
 } from './modules/battles/battle.discord.js';
 import { createMatchCommands } from './bot/commands/matches/match.commands.js';
 import { createMatchLookupCommand } from './bot/commands/matches/match-lookup.command.js';
+import {
+  REGION_PICK_BUTTON_PREFIX,
+  createRegionCommand,
+} from './bot/commands/matches/region.command.js';
+import { normalizeRegionInput } from './modules/matches/region.utils.js';
 import { PrismaIntegrityStore } from './modules/integrity/integrity.store.js';
 import {
   IntegrityService,
@@ -883,6 +888,32 @@ async function bootstrap(): Promise<void> {
         publicBaseUrl: env.PUBLIC_BASE_URL,
       }),
     }),
+    createRegionCommand({
+      getProfileRegion: async (guildId, discordId) => {
+        const p = await prisma.playerProfile.findUnique({
+          where: { guildId_discordId: { guildId, discordId } },
+          select: { region: true, regionMode: true, regionUpdatedAt: true },
+        });
+        return p ?? null;
+      },
+      saveProfileRegion: async ({ guildId, discordId, region, regionMode, updateTimestamp }) => {
+        await prisma.playerProfile.upsert({
+          where: { guildId_discordId: { guildId, discordId } },
+          create: {
+            guildId,
+            discordId,
+            ...(region ? { region } : {}),
+            ...(regionMode ? { regionMode } : {}),
+            ...(updateTimestamp ? { regionUpdatedAt: new Date() } : {}),
+          },
+          update: {
+            ...(region ? { region } : {}),
+            ...(regionMode ? { regionMode } : {}),
+            ...(updateTimestamp ? { regionUpdatedAt: new Date() } : {}),
+          },
+        });
+      },
+    }),
     createMatchLookupCommand({
       loadMatchDossier: async (guildId, rawQuery) => {
         const cleaned = rawQuery.trim().replace(/^#/, '');
@@ -1247,6 +1278,72 @@ async function bootstrap(): Promise<void> {
       }
 
       if (interaction.isButton()) {
+        // Phase 17: Handle [🛑 Stop Clear] button
+        if (interaction.customId.startsWith('clear:stop:') && interaction.guildId) {
+          const targetChannelId = interaction.customId.slice('clear:stop:'.length);
+          const cfg = await guildConfigService.findByGuildId(interaction.guildId);
+          const mRoles = interaction.member?.roles;
+          const rIds = Array.isArray(mRoles)
+            ? mRoles
+            : mRoles
+              ? Array.from(mRoles.cache.keys())
+              : [];
+          const isOwner = interaction.guild?.ownerId === interaction.user.id;
+          const lvl = cfg
+            ? rbacService.resolveRoleLevel(
+                {
+                  founderIds: cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+                  moderatorRoleIds: cfg.moderatorRoleIds,
+                },
+                { discordId: interaction.user.id, roleIds: rIds },
+              )
+            : 'PLAYER';
+          const ok = clearService.stopClearJob(
+            targetChannelId,
+            interaction.user.id,
+            isOwner || lvl === 'FOUNDER' || lvl === 'MODERATOR',
+          );
+          await interaction.reply({
+            content: ok
+              ? '🛑 Stop signal sent — `/clear` will halt after the current deletion.'
+              : 'No active `/clear` job to stop (or you lack permission).',
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+
+        // Phase 17: Handle quick region picker buttons
+        if (interaction.customId.startsWith(REGION_PICK_BUTTON_PREFIX) && interaction.guildId) {
+          const picked = normalizeRegionInput(
+            interaction.customId.slice(REGION_PICK_BUTTON_PREFIX.length),
+          );
+          if (!picked) return;
+          await prisma.playerProfile.upsert({
+            where: {
+              guildId_discordId: {
+                guildId: interaction.guildId,
+                discordId: interaction.user.id,
+              },
+            },
+            create: {
+              guildId: interaction.guildId,
+              discordId: interaction.user.id,
+              region: picked,
+              regionMode: 'BALANCED',
+              regionUpdatedAt: new Date(),
+            },
+            update: {
+              region: picked,
+              regionUpdatedAt: new Date(),
+            },
+          });
+          await interaction.reply({
+            content: `🌍 Region set to **${picked.replace(/_/g, '-')}** (mode: **BALANCED**).`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+
         const handledVerify = await handleVerificationButtonInteraction(
           interaction,
           verificationService,

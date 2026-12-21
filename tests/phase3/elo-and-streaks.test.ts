@@ -114,6 +114,9 @@ class InMemoryEloStore implements EloStore {
       kingslayerCount: overrides.kingslayerCount ?? 0,
       lastKingslayerAt: overrides.lastKingslayerAt ?? null,
       lastMatchAt: overrides.lastMatchAt ?? null,
+      region: overrides.region ?? null,
+      regionMode: overrides.regionMode ?? 'BALANCED',
+      regionUpdatedAt: overrides.regionUpdatedAt ?? null,
       createdAt: now,
       updatedAt: now,
     };

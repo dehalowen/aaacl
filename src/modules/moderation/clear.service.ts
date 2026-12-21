@@ -34,6 +34,15 @@ export interface ClearableMessageSnapshot {
   authorIsBot: boolean;
 }
 
+export const CLEAR_STOP_BUTTON_PREFIX = 'clear:stop:';
+export const WEBHOOK_SAFE_WINDOW_MS = 12 * 60 * 1000;
+
+export interface ActiveClearJob {
+  cancelled: boolean;
+  startedAt: number;
+  actorId: string;
+}
+
 export interface ClearableChannelAdapter {
   channelId: string;
   channelName: string;
@@ -47,6 +56,7 @@ export interface ClearableChannelAdapter {
     before?: string;
   }): Promise<ClearableMessageSnapshot[]>;
   bulkDeleteIds(ids: readonly string[]): Promise<number>;
+  deleteSingleId?(id: string): Promise<boolean>;
 }
 
 export interface ClearMessagesInput {
@@ -62,10 +72,14 @@ export interface ClearMessagesInput {
 
 export interface ClearMessagesResult {
   deletedCount: number;
+  bulkDeletedCount?: number;
+  deepDeletedCount?: number;
   scannedCount: number;
   skippedPinnedCount: number;
   stoppedByAgeLimit: boolean;
   stoppedByScanCap: boolean;
+  stoppedByUser?: boolean;
+  webhookExpired?: boolean;
   batchesExecuted: number;
   filtersSummary: string;
 }
@@ -134,12 +148,42 @@ export function createDiscordClearChannelAdapter(params: {
       const deleted = await ch.bulkDelete([...ids], true);
       return deleted.size;
     },
+    async deleteSingleId(id) {
+      try {
+        const ch = await resolveChannel();
+        const msg = await ch.messages.fetch(id).catch((err: { code?: number }) => {
+          if (err?.code === 10008) return null;
+          throw err;
+        });
+        if (!msg) return false;
+        await msg.delete();
+        return true;
+      } catch (err) {
+        if ((err as { code?: number })?.code === 10008) {
+          return false; // Already deleted
+        }
+        throw err;
+      }
+    },
   };
 }
 
 export class ClearMessagesService {
   private readonly batchPauseMs: number;
   private readonly maxScanMessages: number;
+  private readonly activeClearJobs = new Map<string, ActiveClearJob>();
+
+  stopClearJob(channelId: string, actorDiscordId: string, isModOrFounder: boolean): boolean {
+    const job = this.activeClearJobs.get(channelId);
+    if (!job) return false;
+    if (!isModOrFounder && job.actorId !== actorDiscordId) return false;
+    job.cancelled = true;
+    return true;
+  }
+
+  isChannelClearActive(channelId: string): boolean {
+    return this.activeClearJobs.has(channelId);
+  }
 
   constructor(
     private readonly rbacService: RbacService,
@@ -219,93 +263,154 @@ export class ClearMessagesService {
     const targetUserId = input.targetUserId?.trim() || null;
     const cutoffTimestamp = now.getTime() - BULK_DELETE_MAX_AGE_MS;
 
+    // Per-channel concurrency lock (always released in finally)
+    if (this.activeClearJobs.has(input.channelId)) {
+      throw new ValidationError('A `/clear` job is already running in this channel. Please wait or click Stop Clear.');
+    }
+    const job: ActiveClearJob = {
+      cancelled: false,
+      startedAt: Date.now(),
+      actorId: input.actor.discordId,
+    };
+    this.activeClearJobs.set(input.channelId, job);
+
     let deletedCount = 0;
+    let bulkDeletedCount = 0;
+    let deepDeletedCount = 0;
     let scannedCount = 0;
     let skippedPinnedCount = 0;
     let stoppedByAgeLimit = false;
     let stoppedByScanCap = false;
+    let stoppedByUser = false;
     let batchesExecuted = 0;
     let beforeCursor: string | undefined;
+    const deepQueueIds: string[] = [];
 
-    while (deletedCount < input.amount && scannedCount < this.maxScanMessages) {
-      const remainingToScan = this.maxScanMessages - scannedCount;
-      const fetchLimit = Math.min(100, remainingToScan);
-      const batch = await channel.fetchMessages({
-        limit: fetchLimit,
-        before: beforeCursor,
-      });
+    try {
+      while (
+        deletedCount + deepQueueIds.length < input.amount &&
+        scannedCount < this.maxScanMessages &&
+        !job.cancelled
+      ) {
+        const remainingToScan = this.maxScanMessages - scannedCount;
+        const fetchLimit = Math.min(100, remainingToScan);
+        const batch = await channel.fetchMessages({
+          limit: fetchLimit,
+          before: beforeCursor,
+        });
 
-      if (batch.length === 0) {
-        break;
-      }
-
-      // Advance cursor to the oldest message in this fetched page so we never infinite-loop
-      const oldestInBatch = batch[batch.length - 1]!;
-      if (beforeCursor === oldestInBatch.id) {
-        break;
-      }
-      beforeCursor = oldestInBatch.id;
-
-      const eligibleIds: string[] = [];
-      let sawOlderThan14Days = false;
-
-      for (const msg of batch) {
-        scannedCount += 1;
-
-        if (msg.createdTimestamp < cutoffTimestamp) {
-          sawOlderThan14Days = true;
-          continue;
-        }
-
-        if (msg.pinned && !includePinned) {
-          skippedPinnedCount += 1;
-          continue;
-        }
-
-        if (targetUserId && msg.authorId !== targetUserId) {
-          continue;
-        }
-
-        if (botsOnly && !msg.authorIsBot) {
-          continue;
-        }
-
-        eligibleIds.push(msg.id);
-        if (deletedCount + eligibleIds.length >= input.amount) {
+        if (batch.length === 0) {
           break;
         }
+
+        // Advance cursor to the oldest message in this fetched page so we never infinite-loop
+        const oldestInBatch = batch[batch.length - 1]!;
+        if (beforeCursor === oldestInBatch.id) {
+          break;
+        }
+        beforeCursor = oldestInBatch.id;
+
+        const eligibleBulkIds: string[] = [];
+        let sawOlderThan14Days = false;
+
+        for (const msg of batch) {
+          scannedCount += 1;
+
+          if (msg.createdTimestamp < cutoffTimestamp && !channel.deleteSingleId) {
+            sawOlderThan14Days = true;
+            continue;
+          }
+
+          if (msg.pinned && !includePinned) {
+            skippedPinnedCount += 1;
+            continue;
+          }
+
+          if (targetUserId && msg.authorId !== targetUserId) {
+            continue;
+          }
+
+          if (botsOnly && !msg.authorIsBot) {
+            continue;
+          }
+
+          if (msg.createdTimestamp < cutoffTimestamp) {
+            sawOlderThan14Days = true;
+            deepQueueIds.push(msg.id);
+            if (deletedCount + eligibleBulkIds.length + deepQueueIds.length >= input.amount) {
+              break;
+            }
+            continue;
+          }
+
+          eligibleBulkIds.push(msg.id);
+          if (deletedCount + eligibleBulkIds.length + deepQueueIds.length >= input.amount) {
+            break;
+          }
+        }
+
+        // Phase A (Fast < 14 days)
+        if (eligibleBulkIds.length > 0) {
+          suppressBulkDeletedMessageIds(eligibleBulkIds);
+          const removed = await channel.bulkDeleteIds(eligibleBulkIds);
+          deletedCount += removed;
+          bulkDeletedCount += removed;
+          batchesExecuted += 1;
+        }
+
+        if (sawOlderThan14Days && !channel.deleteSingleId) {
+          stoppedByAgeLimit = true;
+          break;
+        }
+
+        if (deletedCount + deepQueueIds.length >= input.amount) {
+          break;
+        }
+
+        if (scannedCount >= this.maxScanMessages) {
+          stoppedByScanCap = true;
+          break;
+        }
+
+        if (batch.length < fetchLimit) {
+          break;
+        }
+
+        if (this.batchPauseMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, this.batchPauseMs));
+        }
       }
 
-      if (eligibleIds.length > 0) {
-        // Suppress per-message #message-logs spam BEFORE calling Discord bulkDelete
-        suppressBulkDeletedMessageIds(eligibleIds);
-        const removed = await channel.bulkDeleteIds(eligibleIds);
-        deletedCount += removed;
-        batchesExecuted += 1;
+      // Phase B (Deep Purge >= 14 days) — sequential delete with 10008 resilience & Stop support
+      if (channel.deleteSingleId && deepQueueIds.length > 0 && !job.cancelled) {
+        for (const oldId of deepQueueIds) {
+          if (job.cancelled) {
+            stoppedByUser = true;
+            break;
+          }
+          if (deletedCount >= input.amount) break;
+          suppressBulkDeletedMessageIds([oldId]);
+          try {
+            const ok = await channel.deleteSingleId(oldId);
+            if (ok) {
+              deletedCount += 1;
+              deepDeletedCount += 1;
+            }
+          } catch (err) {
+            if ((err as { code?: number })?.code === 10008) {
+              continue; // Already deleted — skip gracefully
+            }
+            throw err;
+          }
+        }
+      } else if (job.cancelled) {
+        stoppedByUser = true;
       }
-
-      if (sawOlderThan14Days) {
-        stoppedByAgeLimit = true;
-        break;
-      }
-
-      if (deletedCount >= input.amount) {
-        break;
-      }
-
-      if (scannedCount >= this.maxScanMessages) {
-        stoppedByScanCap = true;
-        break;
-      }
-
-      if (batch.length < fetchLimit) {
-        break;
-      }
-
-      if (this.batchPauseMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, this.batchPauseMs));
-      }
+    } finally {
+      this.activeClearJobs.delete(input.channelId);
     }
+
+    const webhookExpired = Date.now() - job.startedAt >= WEBHOOK_SAFE_WINDOW_MS;
 
     const filterParts: string[] = [`amount=${input.amount}`];
     if (targetUserId) filterParts.push(`user=<@${targetUserId}>`);
@@ -315,10 +420,14 @@ export class ClearMessagesService {
 
     const result: ClearMessagesResult = {
       deletedCount,
+      bulkDeletedCount,
+      deepDeletedCount,
       scannedCount,
       skippedPinnedCount,
       stoppedByAgeLimit,
       stoppedByScanCap,
+      stoppedByUser,
+      webhookExpired,
       batchesExecuted,
       filtersSummary,
     };

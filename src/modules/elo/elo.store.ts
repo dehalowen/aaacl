@@ -228,26 +228,50 @@ function mapDefaultSeeds(seeds: readonly DefaultRankSeed[]): RankTierDefinition[
   }));
 }
 
+const MAX_RANK_CACHE_ENTRIES = 100;
+const RANK_CACHE_TTL_MS = 30_000;
+
 export class PrismaEloStore implements EloStore {
+  private readonly rankCache = new Map<
+    string,
+    { ranks: RankTierDefinition[]; expiresAt: number }
+  >();
+
   constructor(private readonly prisma: PrismaClient) {}
 
+  invalidateRankCache(guildId?: string): void {
+    if (guildId) this.rankCache.delete(guildId);
+    else this.rankCache.clear();
+  }
+
   async getRankDefinitions(guildId: string): Promise<RankTierDefinition[]> {
+    const nowMs = Date.now();
+    const cached = this.rankCache.get(guildId);
+    if (cached && cached.expiresAt > nowMs) {
+      return cached.ranks;
+    }
     const rows = await this.prisma.eloRankDefinition.findMany({
       where: { guildId },
       orderBy: { rankNumber: 'asc' },
     });
-    if (rows.length === 0) {
-      return getDefaultRankDefinitions();
+    const result: RankTierDefinition[] =
+      rows.length === 0
+        ? getDefaultRankDefinitions()
+        : rows.map((r) => ({
+            rankNumber: r.rankNumber,
+            code: r.code,
+            name: r.name,
+            minElo: r.minElo,
+            maxElo: r.maxElo,
+            discordRoleId: r.discordRoleId,
+            colorHex: r.colorHex,
+          }));
+    if (this.rankCache.size >= MAX_RANK_CACHE_ENTRIES && !this.rankCache.has(guildId)) {
+      const oldest = this.rankCache.keys().next().value;
+      if (oldest) this.rankCache.delete(oldest);
     }
-    return rows.map((r) => ({
-      rankNumber: r.rankNumber,
-      code: r.code,
-      name: r.name,
-      minElo: r.minElo,
-      maxElo: r.maxElo,
-      discordRoleId: r.discordRoleId,
-      colorHex: r.colorHex,
-    }));
+    this.rankCache.set(guildId, { ranks: result, expiresAt: nowMs + RANK_CACHE_TTL_MS });
+    return result;
   }
 
   async findPlayer(
@@ -1343,6 +1367,9 @@ export class PrismaEloStore implements EloStore {
           ...r,
           kingslayerCount: 0,
           lastKingslayerAt: null,
+          region: null,
+          regionMode: 'BALANCED',
+          regionUpdatedAt: null,
         }));
         return { items, total };
       }

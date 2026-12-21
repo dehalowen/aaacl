@@ -126,6 +126,9 @@ class SharedPhase5MemoryDb
       kingslayerCount: 0,
       lastKingslayerAt: null,
       lastMatchAt: now,
+      region: null,
+      regionMode: 'BALANCED',
+      regionUpdatedAt: null,
       createdAt: now,
       updatedAt: now,
     };

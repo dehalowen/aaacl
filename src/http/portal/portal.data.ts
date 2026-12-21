@@ -285,7 +285,7 @@ export interface PortalRanksOverview {
 
 export interface PortalDataProvider {
   getOverview(): Promise<PortalOverviewStats>;
-  getLeaderboard(limit?: number): Promise<{
+  getLeaderboard(limit?: number, region?: string): Promise<{
     season: number;
     totalVerified: number;
     completedMatches: number;
@@ -590,16 +590,24 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
     );
   }
 
-  async getLeaderboard(limit = 50): Promise<{
+  async getLeaderboard(limit = 50, region?: string): Promise<{
     season: number;
     totalVerified: number;
     completedMatches: number;
     entries: PortalLeaderboardEntry[];
   }> {
     const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
-    return this.cached(`leaderboard:${safeLimit}`, async () => {
+    const normalizedRegion =
+      region && region.toUpperCase() !== 'ALL'
+        ? region.trim().toUpperCase().replace(/-/g, '_')
+        : '';
+    const cacheKey = normalizedRegion
+      ? `leaderboard:${safeLimit}:${normalizedRegion}`
+      : `leaderboard:${safeLimit}`;
+    return this.cached(cacheKey, async () => {
       const guildId = await this.resolvePrimaryGuildId();
       const guildWhere = guildId ? { guildId } : {};
+      const regionWhere = normalizedRegion ? { region: normalizedRegion } : {};
 
       const [cfg, ranks, totalVerified, completedMatches, rows] = await Promise.all([
         guildId
@@ -616,7 +624,7 @@ export class PrismaPortalDataProvider implements PortalDataProvider {
           where: { ...guildWhere, status: { in: ['COMPLETED', 'FORFEITED'] } },
         }),
         this.prisma.playerProfile.findMany({
-          where: { ...guildWhere, isVerified: true, underageFlagged: false },
+          where: { ...guildWhere, ...regionWhere, isVerified: true, underageFlagged: false },
           orderBy: [{ elo: 'desc' }, { wins: 'desc' }, { updatedAt: 'asc' }],
           take: safeLimit,
         }),

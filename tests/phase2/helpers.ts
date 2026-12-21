@@ -211,6 +211,9 @@ export class InMemoryVerificationStore implements VerificationStore {
       kingslayerCount: prev?.kingslayerCount ?? 0,
       lastKingslayerAt: prev?.lastKingslayerAt ?? null,
       lastMatchAt: prev?.lastMatchAt ?? null,
+      region: prev?.region ?? null,
+      regionMode: prev?.regionMode ?? 'BALANCED',
+      regionUpdatedAt: prev?.regionUpdatedAt ?? null,
       createdAt: prev?.createdAt ?? now,
       updatedAt: now,
     };

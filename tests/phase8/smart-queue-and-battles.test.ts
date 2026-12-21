@@ -100,6 +100,9 @@ function makeProfile(
     kingslayerCount: 0,
     lastKingslayerAt: null,
     lastMatchAt: null,
+    region: null,
+    regionMode: 'BALANCED',
+    regionUpdatedAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   };

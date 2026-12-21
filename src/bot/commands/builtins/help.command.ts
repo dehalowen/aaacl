@@ -1,5 +1,6 @@
 import { EmbedBuilder } from 'discord.js';
 import type { HybridCommandDefinition } from '../types.js';
+import { ANTI_STALLING_RULE_SHORT } from '../../../modules/matches/region.utils.js';
 
 export function createHelpCommand(): HybridCommandDefinition {
   return {
@@ -39,7 +40,10 @@ export function createHelpCommand(): HybridCommandDefinition {
           {
             name: 'help & reports',
             value: [
+              '`/region` - set your matchmaking region (EU/NA-E/NA-W/SA/ASIA/OCE)',
+              '`/match <match_id>` - inspect full details of any 1v1 match',
               '`/rules-info` (`?rules`) - 1v1 rules, neutrality, and penalties',
+              `🚫 ${ANTI_STALLING_RULE_SHORT}`,
               '`/ticket-create` (`?ticket`, `?report`) - dispute a match or report clan jumping',
               '`/ticket-proof` - drop ur medal.tv or youtube clip into a ticket',
               '`/unlink` & `/verification-status` - manage ur roblox link',

@@ -344,12 +344,18 @@ model PlayerProfile {
   lastKingslayerAt          DateTime?
   lastMatchAt               DateTime?
 
+  // Regional Matchmaking (Phase 17)
+  region                    String?
+  regionMode                String    @default("BALANCED")
+  regionUpdatedAt           DateTime?
+
   createdAt                 DateTime  @default(now())
   updatedAt                 DateTime  @updatedAt
 
   @@unique([guildId, discordId])
   @@unique([guildId, robloxUserId])
   @@index([guildId, elo])
+  @@index([guildId, region])
   @@index([guildId, currentWinStreak])
   @@index([guildId, bestWinStreak])
   @@index([guildId, lastMatchAt])

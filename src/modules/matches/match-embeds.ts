@@ -7,6 +7,13 @@ import {
 } from 'discord.js';
 import type { Match } from '@prisma/client';
 import {
+  ANTI_STALLING_RULE_SHORT,
+  CROSS_REGION_HOST_RULE,
+  LARGE_ELO_GAP_THRESHOLD,
+  formatRegionBadge,
+  getPingTierBadge,
+} from './region.utils.js';
+import {
   formatSignedElo,
   type MatchStakesPreview,
 } from '../elo/aacl-elo-calculator.js';
@@ -166,6 +173,20 @@ export function buildMatchBriefingEmbed(params: {
 
   const modeLabel = formatMatchModeLabel(match.matchMode);
   const queueTag = match.matchmakingNote ? ` (${match.matchmakingNote})` : '';
+  const regionA = (playerA.profile as { region?: string | null }).region ?? null;
+  const regionB = (playerB.profile as { region?: string | null }).region ?? null;
+  const pingTier = getPingTierBadge(regionA, regionB);
+  const eloGap = Math.abs(playerA.profile.elo - playerB.profile.elo);
+  const eloGapWarn =
+    eloGap > LARGE_ELO_GAP_THRESHOLD
+      ? ` • ⚠️ **Large ELO Gap (${eloGap})**`
+      : '';
+  const regionLine =
+    regionA || regionB
+      ? `**Regions:** ${formatRegionBadge(regionA)} vs ${formatRegionBadge(regionB)} • ${pingTier.label}${eloGapWarn}`
+      : eloGapWarn
+        ? `⚠️ **Large ELO Gap (${eloGap})**`
+        : '';
   const abilityRuleLine = match.opponentAbilityName && match.opponentAbilityName !== match.abilityName
     ? `**Mode:** **${modeLabel}**${queueTag} | **Abilities:** P1 **${match.abilityName}** vs P2 **${match.opponentAbilityName}** (play all 3 rounds, even at 2-0)`
     : `**Mode:** **${modeLabel}**${queueTag} | **Mirror Ability:** **${match.abilityName}** (both players use this for all 3 rounds, even at 2-0)`;
@@ -177,12 +198,14 @@ export function buildMatchBriefingEmbed(params: {
       [
         `**Match ID:** \`${match.matchCode}\``,
         abilityRuleLine,
+        regionLine,
+        pingTier.isCrossRegion ? `*${CROSS_REGION_HOST_RULE}*` : '',
         '',
         `**Player 1:** ${formatRobloxLink(playerA)}`,
         `**Player 2:** ${formatRobloxLink(playerB)}`,
         multiplierNote,
       ]
-        .filter((line) => line !== undefined)
+        .filter((line) => line !== undefined && line.length > 0)
         .join('\n'),
     )
     .addFields(
@@ -198,9 +221,11 @@ export function buildMatchBriefingEmbed(params: {
         inline: false,
       },
       {
-        name: 'Recording reminder',
-        value:
+        name: 'Recording & Anti-Stalling Reminder',
+        value: [
           'recording is mandatory on every ranked 1v1 (youtube or medal.tv clip required before Elo is awarded). track each round below and hit Submit Video Clip after round 3',
+          `🚫 **Rule:** ${ANTI_STALLING_RULE_SHORT}`,
+        ].join('\n'),
         inline: false,
       },
     )

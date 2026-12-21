@@ -452,6 +452,9 @@ describe('Phase 4: SNG Competitive Hype Engine (Bounty, Kingslayer, Rivalries, B
       kingslayerCount: 1,
       lastKingslayerAt: new Date(),
       lastMatchAt: new Date(),
+      region: null,
+      regionMode: 'BALANCED',
+      regionUpdatedAt: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     });

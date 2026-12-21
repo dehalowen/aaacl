@@ -119,10 +119,14 @@ function sendPortalUnavailable(reply: FastifyReply) {
     }
   });
 
-  // Live AAL Competitive Rankings (Top 50 cached)
-  app.get('/leaderboard', async (_request, reply) => {
+  // Live AAL Competitive Rankings (Top 50 cached, optional ?region=EU|NA_E|NA_W|SA|ASIA|OCE)
+  app.get<{ Querystring: { region?: string } }>('/leaderboard', async (request, reply) => {
+    const region =
+      typeof request.query.region === 'string'
+        ? request.query.region.trim().slice(0, 12)
+        : undefined;
     try {
-      const board = await dataProvider.getLeaderboard(50);
+      const board = await dataProvider.getLeaderboard(50, region);
       return sendPortalPage(reply, renderLeaderboardPage(board), 200, 'public, max-age=30');
     } catch {
       return sendPortalUnavailable(reply);

@@ -216,6 +216,9 @@ class FullEcosystemMemoryDb
       kingslayerCount: overrides.kingslayerCount ?? 0,
       lastKingslayerAt: overrides.lastKingslayerAt ?? null,
       lastMatchAt: now,
+      region: null,
+      regionMode: 'BALANCED',
+      regionUpdatedAt: null,
       createdAt: now,
       updatedAt: now,
     };

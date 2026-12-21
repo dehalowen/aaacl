@@ -20,6 +20,12 @@ import {
 } from '../../shared/errors.js';
 import { MAX_DAILY_MATCHES_SAME_OPPONENT } from '../elo/aacl-elo-calculator.js';
 import { canonicalPair } from './match-utils.js';
+import {
+  computeChessQueueWindow,
+  getPingRing,
+  scoreQueueCandidate,
+  type RegionMatchMode,
+} from './region.utils.js';
 
 export const QUEUE_STAGE_1_MAX_SECONDS = 60;
 export const QUEUE_STAGE_2_MAX_SECONDS = 150;
@@ -253,6 +259,9 @@ export interface SmartQueueEntry {
   preference: PlayerMatchPreference;
   enqueuedAt: Date;
   priorityFront: boolean;
+  region?: string | null;
+  regionMode?: RegionMatchMode;
+  expandedGlobal?: boolean;
 }
 
 export type MatchStage = 'EXACT' | 'FLEXIBLE' | 'FAST';
@@ -812,6 +821,29 @@ export class SmartQueueService {
     const maxWaitSec = Math.max(waitSecA, waitSecB);
     const eloDiff = Math.abs(a.elo - b.elo);
 
+    // Phase 17: Regional Ping-Ring hard gate (Ring 2 NEVER auto-matched without opt-in)
+    const queueSize = this.queues.get(a.guildId)?.length ?? 2;
+    const pingRing = getPingRing(a.region, b.region);
+    const winA = computeChessQueueWindow({
+      waitedSeconds: waitSecA,
+      queueSize,
+      regionMode: a.regionMode ?? 'BALANCED',
+      expandedGlobal: a.expandedGlobal,
+    });
+    const winB = computeChessQueueWindow({
+      waitedSeconds: waitSecB,
+      queueSize,
+      regionMode: b.regionMode ?? 'BALANCED',
+      expandedGlobal: b.expandedGlobal,
+    });
+    const bothExpanded = Boolean(a.expandedGlobal && b.expandedGlobal);
+    if (pingRing === 2 && !bothExpanded) {
+      return null;
+    }
+    if (pingRing === 1 && !bothExpanded && (!winA.allowRing1 || !winB.allowRing1)) {
+      return null;
+    }
+
     const sharedMirror = eligibleA.filter((abA) =>
       eligibleB.some((abB) => abB.code === abA.code),
     );
@@ -985,9 +1017,14 @@ export class SmartQueueService {
           continue;
         }
 
-        const eloDiff = Math.abs(a.elo - b.elo);
-        if (!bestCandidate || eloDiff < bestCandidate.eloDiff) {
-          bestCandidate = { b, eloDiff, evalRes };
+        const score = scoreQueueCandidate({
+          eloA: a.elo,
+          eloB: b.elo,
+          regionA: a.region,
+          regionB: b.region,
+        });
+        if (!bestCandidate || score < bestCandidate.eloDiff) {
+          bestCandidate = { b, eloDiff: score, evalRes };
         }
       }
 
