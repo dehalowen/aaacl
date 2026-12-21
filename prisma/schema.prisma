@@ -817,3 +817,37 @@ model OrganizedBattle {
 
   @@index([guildId, status])
 }
+
+// ============================================================
+// PHASE 20: WARNING SYSTEM & PERSISTENT ANTI-HACK LOCKS
+// ============================================================
+
+model PlayerWarning {
+  id                 String    @id @default(cuid())
+  guildId            String
+  targetDiscordId    String
+  moderatorDiscordId String
+  reason             String
+  category           String    @default("OTHER")
+  active             Boolean   @default(true)
+  revokedByDiscordId String?
+  revokedAt          DateTime?
+  revokeReason       String?
+  createdAt          DateTime  @default(now())
+
+  @@index([guildId, targetDiscordId, active, createdAt])
+}
+
+model StaffSecurityLock {
+  id                  String    @id @default(cuid())
+  guildId             String
+  targetDiscordId     String
+  reason              String
+  triggeredBy         String
+  active              Boolean   @default(true)
+  createdAt           DateTime  @default(now())
+  unlockedByDiscordId String?
+  unlockedAt          DateTime?
+
+  @@index([guildId, targetDiscordId, active])
+}

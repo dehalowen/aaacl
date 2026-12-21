@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import type { Logger } from 'pino';
 import { DomainError } from '../shared/errors.js';
+import { redactSecrets } from '../shared/secret-redactor.js';
 import type { RobloxVerificationService } from '../modules/verification/verification.service.js';
 import { registerRobloxOAuthRoutes } from './routes/roblox-oauth.routes.js';
 import { registerPortalRoutes } from './routes/portal.routes.js';
@@ -38,8 +39,40 @@ export async function createHttpServer(
   const app = Fastify({
     logger: false,
     exposeHeadRoutes: true,
+    bodyLimit: 65_536,
+    routerOptions: { maxParamLength: 100 },
     // Trust only the single reverse proxy hop (Render edge) so spoofed X-Forwarded-For headers cannot bypass rate limits
     trustProxy: (_address: string, hop: number) => hop <= 1,
+  });
+
+  // Global defense-in-depth HTTP security headers (preserve stricter/route-specific headers if already set)
+  app.addHook('onSend', async (request, reply, payload) => {
+    if (!reply.getHeader('x-content-type-options')) {
+      reply.header('X-Content-Type-Options', 'nosniff');
+    }
+    if (!reply.getHeader('x-frame-options')) {
+      reply.header('X-Frame-Options', 'DENY');
+    }
+    if (!reply.getHeader('referrer-policy')) {
+      reply.header('Referrer-Policy', 'no-referrer');
+    }
+    if (!reply.getHeader('permissions-policy')) {
+      reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    }
+    if (!reply.getHeader('cross-origin-opener-policy')) {
+      reply.header('Cross-Origin-Opener-Policy', 'same-origin');
+    }
+    if (!reply.getHeader('cross-origin-resource-policy')) {
+      reply.header('Cross-Origin-Resource-Policy', 'same-origin');
+    }
+    const protoHeader = request.headers['x-forwarded-proto'];
+    const isHttps =
+      request.protocol === 'https' ||
+      (typeof protoHeader === 'string' && protoHeader.split(',')[0]?.trim() === 'https');
+    if (isHttps && !reply.getHeader('strict-transport-security')) {
+      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    return payload;
   });
 
   await app.register(rateLimit, {
@@ -70,7 +103,8 @@ export async function createHttpServer(
         : 500;
 
     if (statusCode >= 500) {
-      logger.error({ err, path: request.url }, 'Unhandled HTTP server error');
+      const safeErrMsg = redactSecrets(err instanceof Error ? (err.stack ?? err.message) : String(err));
+      logger.error({ errMessage: safeErrMsg, path: request.url }, 'Unhandled HTTP server error');
     }
 
     const errorCode =
@@ -79,10 +113,10 @@ export async function createHttpServer(
         : statusCode >= 500
           ? 'INTERNAL_SERVER_ERROR'
           : 'HTTP_ERROR';
-    const errorMessage = err instanceof Error ? err.message : 'Request failed';
+    const rawErrorMessage = err instanceof Error ? err.message : 'Request failed';
     return reply.status(statusCode).send({
       error: errorCode,
-      message: statusCode >= 500 ? 'Internal server error' : errorMessage,
+      message: statusCode >= 500 ? 'Internal server error' : redactSecrets(rawErrorMessage),
     });
   });
 

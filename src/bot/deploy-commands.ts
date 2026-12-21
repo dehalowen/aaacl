@@ -29,6 +29,7 @@ import {
   createClearCommand,
   type ClearMessagesService,
 } from '../modules/moderation/clear.service.js';
+import { createPhase20Commands } from '../modules/moderation/staff-moderation.commands.js';
 import type { SmartQueueService } from '../modules/matches/smart-queue.service.js';
 import type { BattleService } from '../modules/battles/battle.service.js';
 import type { RobloxVerificationService } from '../modules/verification/verification.service.js';
@@ -167,6 +168,19 @@ async function runCli(): Promise<void> {
         eloB: 1000,
         matchesPlayedB: 0,
         priorMatches24h: 0,
+      }),
+      logger,
+    }),
+    ...createPhase20Commands({
+      getClient: () => null,
+      warningService: {} as never,
+      securityShield: {} as never,
+      auditService: {} as never,
+      loadStaffPolicy: async () => ({
+        founderIds: [],
+        moderatorRoleIds: [],
+        quarantineRoleId: null,
+        prefix: '?',
       }),
       logger,
     }),

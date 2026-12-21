@@ -1,5 +1,11 @@
 import 'dotenv/config';
-import { EmbedBuilder, MessageFlags, type TextBasedChannel } from 'discord.js';
+import {
+  AuditLogEvent,
+  EmbedBuilder,
+  MessageFlags,
+  PermissionFlagsBits,
+  type TextBasedChannel,
+} from 'discord.js';
 import { parseEnv, resolveRobloxRedirectUri } from './config/env.js';
 import {
   AuthorizationError,
@@ -7,6 +13,7 @@ import {
   ValidationError,
 } from './shared/errors.js';
 import { createLogger } from './shared/logger.js';
+import { redactSecrets } from './shared/secret-redactor.js';
 import { disconnectPrisma, getPrismaClient } from './db/prisma.js';
 import {
   PrismaGuildConfigService,
@@ -155,6 +162,19 @@ import {
   createClearCommand,
   sendClearSummaryToMessageLog,
 } from './modules/moderation/clear.service.js';
+import {
+  PrismaWarningStore,
+  WarningService,
+} from './modules/moderation/warning.service.js';
+import {
+  PrismaSecurityLockStore,
+  SecurityShieldService,
+} from './modules/security/security-shield.service.js';
+import {
+  createPhase20Commands,
+  handlePrefixModerationMessage,
+  type StaffModerationDeps,
+} from './modules/moderation/staff-moderation.commands.js';
 import { createPhase5Commands } from './bot/commands/moderation/moderation.commands.js';
 import { PrismaAdminStore } from './modules/admin/admin.store.js';
 import {
@@ -649,6 +669,82 @@ async function bootstrap(): Promise<void> {
     };
   };
 
+  const warningStore = new PrismaWarningStore(prisma);
+  const warningService = new WarningService(warningStore, auditService);
+  const securityLockStore = new PrismaSecurityLockStore(prisma);
+
+  const sendSecurityAlertAndDmOwner = async (
+    guildId: string,
+    messageText: string,
+  ): Promise<void> => {
+    if (!discordClient?.isReady()) return;
+    const cfg = await guildConfigService.findByGuildId(guildId).catch(() => null);
+    if (cfg?.staffSecurityAlertsChannelId) {
+      const ch = await discordClient.channels
+        .fetch(cfg.staffSecurityAlertsChannelId)
+        .catch(() => null);
+      if (ch && ch.isTextBased() && 'send' in ch) {
+        await (
+          ch as TextBasedChannel & {
+            send: (opts: { content: string; allowedMentions: { parse: never[] } }) => Promise<unknown>;
+          }
+        )
+          .send({ content: messageText, allowedMentions: { parse: [] } })
+          .catch(() => undefined);
+      }
+    }
+    const guild = await discordClient.guilds.fetch(guildId).catch(() => null);
+    if (guild?.ownerId) {
+      const ownerUser = await discordClient.users.fetch(guild.ownerId).catch(() => null);
+      if (ownerUser) {
+        await ownerUser.send(messageText).catch(() => undefined);
+      }
+    }
+  };
+
+  const securityShield = new SecurityShieldService(
+    securityLockStore,
+    async ({ guildId, staffDiscordId, action, reason }) => {
+      logger.error(
+        { guildId, staffDiscordId, action, reason },
+        'ANTI-HACK AUTO-FREEZE triggered for staff account',
+      );
+      await auditService
+        .record({
+          guildId,
+          actorDiscordId: staffDiscordId,
+          actorRoleLevel: 'MODERATOR',
+          action: `anti-hack-auto-freeze:${action}`,
+          targetDiscordId: staffDiscordId,
+          reason,
+          allowed: false,
+        })
+        .catch(() => undefined);
+      await sendSecurityAlertAndDmOwner(
+        guildId,
+        `🚨 **ANTI-HACK AUTO-FREEZE**\n• **Staff:** <@${staffDiscordId}> (\`${staffDiscordId}\`)\n• **Action:** \`${action}\`\n• **Reason:** ${reason}\n• Account has been persistently frozen. Use \`/security unfreeze staff:@user\` (Owner/Founder) to restore access.`,
+      );
+    },
+  );
+
+  const staffModDeps: StaffModerationDeps = {
+    getClient: () => discordClient,
+    warningService,
+    securityShield,
+    auditService,
+    getFastPrefix: (guildId) => guildConfigService.getCachedPrefix(guildId),
+    loadStaffPolicy: async (guildId) => {
+      const cfg = await guildConfigService.ensureGuildConfig(guildId);
+      return {
+        founderIds: cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS,
+        moderatorRoleIds: cfg.moderatorRoleIds,
+        quarantineRoleId: resolveQuarantineRoleId(cfg),
+        prefix: cfg.commandPrefix || env.DEFAULT_PREFIX,
+      };
+    },
+    logger,
+  };
+
   const clearService = new ClearMessagesService(
     rbacService,
     auditService,
@@ -672,6 +768,17 @@ async function bootstrap(): Promise<void> {
       }) => {
         if (!discordClient?.isReady()) return;
         const config = await guildConfigService.ensureGuildConfig(guildId);
+        if (result.deletedCount > 50) {
+          const guild = await discordClient.guilds.fetch(guildId).catch(() => null);
+          await securityShield
+            .checkAndRecordStaffAction({
+              guildId,
+              staffDiscordId: actorDiscordId,
+              isGuildOwner: guild?.ownerId === actorDiscordId,
+              action: 'CLEAR_DEEP',
+            })
+            .catch(() => undefined);
+        }
         await sendClearSummaryToMessageLog({
           client: discordClient,
           logChannelId: config.messageLogChannelId,
@@ -1139,6 +1246,7 @@ async function bootstrap(): Promise<void> {
       logger,
       publicBaseUrl: env.PUBLIC_BASE_URL,
     }),
+    ...createPhase20Commands(staffModDeps),
   ]);
 
   const router = new HybridCommandRouter({
@@ -1147,6 +1255,22 @@ async function bootstrap(): Promise<void> {
     logger,
     defaultPrefix: env.DEFAULT_PREFIX,
     getFastPrefix: (guildId) => guildConfigService.getCachedPrefix(guildId),
+    externallyHandledPrefixCommands: new Set(['warn', 'warncheck', 'ban', 'kick']),
+    isSecurityLocked: async ({ guildId, actorDiscordId, isOwner, isFounder, accessLevel, commandName }) => {
+      if (isOwner) return null;
+      if (commandName.startsWith('security:')) return null;
+      if (await securityShield.isStaffFrozen(guildId, actorDiscordId)) {
+        return '🚨 Your staff account is frozen by Anti-Hack security lock. Contact the Server Owner.';
+      }
+      if (
+        !isFounder &&
+        (accessLevel === 'MODERATOR' || accessLevel === 'FOUNDER') &&
+        (await securityShield.isGlobalLockdownActive(guildId))
+      ) {
+        return '🔒 Bot moderation is under emergency GLOBAL LOCKDOWN.';
+      }
+      return null;
+    },
     loadGuildContext: async (guildId) => {
       const config = await guildConfigService.ensureGuildConfig(guildId);
       return {
@@ -2018,6 +2142,114 @@ async function bootstrap(): Promise<void> {
 
   bindTicketMessageLogListeners(discordClient, ticketLogService, logger);
 
+  // Phase 20: Hardened Prefix Moderation Suite (?warn, ?warncheck, ?ban, ?kick)
+  discordClient.on('messageCreate', (message) => {
+    void handlePrefixModerationMessage(message, staffModDeps).catch((err) => {
+      logger.error(
+        { errMessage: redactSecrets(err instanceof Error ? err.message : String(err)), guildId: message.guildId },
+        'Prefix moderation handler failed',
+      );
+    });
+  });
+
+  // Phase 20: Unauthorized Bot Detection (guildMemberAdd + AuditLogEvent.BotAdd)
+  discordClient.on('guildMemberAdd', (member) => {
+    if (!member.user.bot) return;
+    void (async () => {
+      try {
+        const cfg = await guildConfigService.findByGuildId(member.guild.id);
+        const founderIds =
+          cfg && cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS;
+        const logs = await member.guild
+          .fetchAuditLogs({ type: AuditLogEvent.BotAdd, limit: 5 })
+          .catch(() => null);
+        const entry = logs?.entries.find((e) => e.target?.id === member.id);
+        const adderId = entry?.executor?.id ?? null;
+        const authorized =
+          adderId !== null &&
+          (adderId === member.guild.ownerId || founderIds.includes(adderId));
+        if (!authorized) {
+          await sendSecurityAlertAndDmOwner(
+            member.guild.id,
+            `🚨 **UNAUTHORIZED BOT ADDED**\n• **Bot:** <@${member.id}> (\`${member.user.tag}\` / \`${member.id}\`)\n• **Added By:** ${adderId ? `<@${adderId}> (\`${adderId}\`)` : 'Unknown (audit log unavailable)'}\n• Verify immediately and kick/revoke permissions if unauthorized!`,
+          );
+        }
+      } catch (err) {
+        logger.warn({ err, guildId: member.guild.id }, 'BotAdd audit monitor failed');
+      }
+    })();
+  });
+
+  // Phase 20: Privilege Escalation Monitor (guildMemberUpdate & roleUpdate)
+  const DANGEROUS_PERMS = [
+    { bit: PermissionFlagsBits.Administrator, name: 'Administrator' },
+    { bit: PermissionFlagsBits.ManageGuild, name: 'ManageGuild' },
+    { bit: PermissionFlagsBits.ManageRoles, name: 'ManageRoles' },
+    { bit: PermissionFlagsBits.ManageWebhooks, name: 'ManageWebhooks' },
+    { bit: PermissionFlagsBits.BanMembers, name: 'BanMembers' },
+  ] as const;
+
+  discordClient.on('roleUpdate', (oldRole, newRole) => {
+    const added = DANGEROUS_PERMS.filter(
+      (p) => !oldRole.permissions.has(p.bit) && newRole.permissions.has(p.bit),
+    ).map((p) => p.name);
+    if (added.length === 0) return;
+    void (async () => {
+      try {
+        const cfg = await guildConfigService.findByGuildId(newRole.guild.id);
+        const founderIds =
+          cfg && cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS;
+        const logs = await newRole.guild
+          .fetchAuditLogs({ type: AuditLogEvent.RoleUpdate, limit: 5 })
+          .catch(() => null);
+        const entry = logs?.entries.find((e) => e.target?.id === newRole.id);
+        const actorId = entry?.executor?.id ?? null;
+        if (actorId && (actorId === newRole.guild.ownerId || founderIds.includes(actorId))) {
+          return;
+        }
+        await sendSecurityAlertAndDmOwner(
+          newRole.guild.id,
+          `⚠️ **PRIVILEGE ESCALATION (ROLE UPDATE)**\n• **Role:** <@&${newRole.id}> (\`${newRole.name}\`)\n• **Added Perms:** \`${added.join(', ')}\`\n• **Actor:** ${actorId ? `<@${actorId}> (\`${actorId}\`)` : 'Unknown'}`,
+        );
+      } catch (err) {
+        logger.warn({ err, guildId: newRole.guild.id }, 'roleUpdate escalation monitor failed');
+      }
+    })();
+  });
+
+  discordClient.on('guildMemberUpdate', (oldMember, newMember) => {
+    if (oldMember.roles.cache.size === newMember.roles.cache.size) return;
+    const addedRoles = newMember.roles.cache.filter(
+      (r) => !oldMember.roles.cache.has(r.id),
+    );
+    const dangerousAdded = addedRoles.filter((r) =>
+      DANGEROUS_PERMS.some((p) => r.permissions.has(p.bit)),
+    );
+    if (dangerousAdded.size === 0) return;
+    void (async () => {
+      try {
+        const cfg = await guildConfigService.findByGuildId(newMember.guild.id);
+        const founderIds =
+          cfg && cfg.founderIds.length > 0 ? cfg.founderIds : env.FOUNDER_IDS;
+        const logs = await newMember.guild
+          .fetchAuditLogs({ type: AuditLogEvent.MemberRoleUpdate, limit: 5 })
+          .catch(() => null);
+        const entry = logs?.entries.find((e) => e.target?.id === newMember.id);
+        const actorId = entry?.executor?.id ?? null;
+        if (actorId && (actorId === newMember.guild.ownerId || founderIds.includes(actorId))) {
+          return;
+        }
+        const roleLabels = dangerousAdded.map((r) => `<@&${r.id}> (\`${r.name}\`)`).join(', ');
+        await sendSecurityAlertAndDmOwner(
+          newMember.guild.id,
+          `⚠️ **PRIVILEGE ESCALATION (MEMBER ROLE)**\n• **Member:** <@${newMember.id}> (\`${newMember.id}\`)\n• **Dangerous Role(s) Added:** ${roleLabels}\n• **Actor:** ${actorId ? `<@${actorId}> (\`${actorId}\`)` : 'Unknown'}`,
+        );
+      } catch (err) {
+        logger.warn({ err, guildId: newMember.guild.id }, 'guildMemberUpdate escalation monitor failed');
+      }
+    })();
+  });
+
   // Auto-heal when a tracked match thread or ticket thread is manually deleted
   const handleDeletedChannelOrThread = async (channelId: string, guildId: string | null) => {
     try {
@@ -2282,7 +2514,10 @@ async function bootstrap(): Promise<void> {
   };
 
   process.on('unhandledRejection', (reason) => {
-    logger.error({ err: reason }, 'Unhandled promise rejection (kept alive)');
+    const safeReason = redactSecrets(
+      reason instanceof Error ? (reason.stack ?? reason.message) : String(reason),
+    );
+    logger.error({ errMessage: safeReason }, 'Unhandled promise rejection (kept alive)');
   });
 
   process.once('SIGINT', () => void shutdown('SIGINT'));
@@ -2290,6 +2525,9 @@ async function bootstrap(): Promise<void> {
 }
 
 void bootstrap().catch((err) => {
-  console.error('Fatal startup error:', err);
+  console.error(
+    'Fatal startup error:',
+    redactSecrets(err instanceof Error ? (err.stack ?? err.message) : String(err)),
+  );
   process.exit(1);
 });

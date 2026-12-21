@@ -40,6 +40,17 @@ export interface HybridRouterDependencies {
   getFastPrefix?: (guildId: string) => string | undefined;
   defaultPrefix?: string;
   isPlayerVerified?: (guildId: string, discordId: string) => Promise<boolean>;
+  /** Optional anti-hack hook: returns a blocking message if the actor/guild is locked or frozen. */
+  isSecurityLocked?: (params: {
+    guildId: string;
+    actorDiscordId: string;
+    isOwner: boolean;
+    isFounder: boolean;
+    accessLevel: CommandAccessLevel;
+    commandName: string;
+  }) => Promise<string | null>;
+  /** Prefix commands handled by a dedicated hardened handler (prevents double replies). */
+  externallyHandledPrefixCommands?: ReadonlySet<string>;
 }
 
 export interface RoutedExecutionInput {
@@ -151,6 +162,23 @@ export class HybridCommandRouter {
         guildCtx.rbacPolicy,
         { discordId: input.actorDiscordId, roleIds: input.actorRoleIds },
       );
+
+      // Phase 20 Anti-Hack Fortress lock/freeze check (Owner exempt from freeze, Owner/Founder exempt from lockdown)
+      if (this.deps.isSecurityLocked) {
+        const isOwner = Boolean(input.guildOwnerId && input.actorDiscordId === input.guildOwnerId);
+        const lockMsg = await this.deps.isSecurityLocked({
+          guildId: input.guildId,
+          actorDiscordId: input.actorDiscordId,
+          isOwner,
+          isFounder: isOwner || actorLevel === 'FOUNDER',
+          accessLevel: effectiveAccess,
+          commandName: actionName,
+        });
+        if (lockMsg) {
+          await input.reply({ content: lockMsg, ephemeral: true });
+          return { executed: false, blockedReason: 'SECURITY_LOCKED' };
+        }
+      }
 
       if (effectiveAccess === 'FOUNDER' || effectiveAccess === 'MODERATOR') {
         actorLevel = await this.deps.rbacService.assertAccessLevel(
@@ -441,6 +469,9 @@ export class HybridCommandRouter {
     const commandName = tokens.shift();
     if (!commandName) {
       return { executed: false, blockedReason: 'EMPTY_COMMAND' };
+    }
+    if (this.deps.externallyHandledPrefixCommands?.has(commandName.toLowerCase())) {
+      return { executed: false, blockedReason: 'EXTERNALLY_HANDLED_PREFIX' };
     }
 
     const roleIds = message.member
