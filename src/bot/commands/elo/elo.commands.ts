@@ -105,7 +105,7 @@ export async function buildLeaderboardMessagePayload(
               : '';
           const kingslayerBadge =
             ks > 0 ? ` • 👑${ks > 1 ? `×${ks}` : ''}` : '';
-          return `${medal} <@${p.discordId}> ${robloxTag} | **${elo} elo** | ${rankLabel} | ${wins}W-${losses}L${draws > 0 ? `-${draws}D` : ''}${streakBadge}${kingslayerBadge}`;
+          return `${medal} <@${p.discordId}> ${robloxTag} | **${elo} elo** | ${rankLabel} | ${wins}W-${losses}L${streakBadge}${kingslayerBadge}`;
         });
 
   let description = lines.join('\n');
@@ -257,7 +257,7 @@ export function createEloCommands(
           },
           {
             name: 'Record & W/L Ratio',
-            value: `${p.wins}W - ${p.losses}L - ${p.draws}D (Ratio: **${summary.winLossRatio}**)`,
+            value: `${p.wins}W - ${p.losses}L (Ratio: **${summary.winLossRatio}**)`,
             inline: true,
           },
           {
@@ -377,7 +377,6 @@ export function createEloCommands(
             value: [
               `• **3 - 0 Win:** \`${formatSignedElo(o.win3_0.deltaA)}\` / \`${formatSignedElo(o.win3_0.deltaB)}\``,
               `• **2 - 1 Win:** \`${formatSignedElo(o.win2_1.deltaA)}\` / \`${formatSignedElo(o.win2_1.deltaB)}\``,
-              `• **1.5 - 1.5 Draw:** \`${formatSignedElo(o.draw1_5.deltaA)}\` / \`${formatSignedElo(o.draw1_5.deltaB)}\``,
               `• **1 - 2 Loss:** \`${formatSignedElo(o.loss1_2.deltaA)}\` / \`${formatSignedElo(o.loss1_2.deltaB)}\``,
               `• **0 - 3 Loss:** \`${formatSignedElo(o.loss0_3.deltaA)}\` / \`${formatSignedElo(o.loss0_3.deltaB)}\``,
             ].join('\n'),
@@ -618,8 +617,8 @@ export function createEloCommands(
             inline: true,
           },
           {
-            name: 'Wins / Losses / Draws',
-            value: `${p.wins}W / ${p.losses}L / ${p.draws}D`,
+            name: 'Wins / Losses',
+            value: `${p.wins}W / ${p.losses}L`,
             inline: true,
           },
           { name: 'W/L Ratio', value: `**${summary.winLossRatio}**`, inline: true },

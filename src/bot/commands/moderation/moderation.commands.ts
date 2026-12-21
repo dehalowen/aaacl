@@ -259,12 +259,11 @@ export function createPhase5Commands(params: {
           { name: '3-0', value: '3-0' },
           { name: '2.5-0.5', value: '2.5-0.5' },
           { name: '2-1', value: '2-1' },
-          { name: '1.5-1.5', value: '1.5-1.5' },
         ],
       },
       {
         name: 'winner',
-        description: 'winner (for enforce_score non-draw)',
+        description: 'winner (for enforce_score)',
         type: 'user',
         required: false,
       },
@@ -695,7 +694,7 @@ export function createPhase5Commands(params: {
           },
           {
             name: 'Record',
-            value: `${p.wins}W-${p.losses}L-${p.draws}D (ratio ${dossier.summary.winLossRatio})`,
+            value: `${p.wins}W-${p.losses}L (ratio ${dossier.summary.winLossRatio})`,
             inline: true,
           },
           { name: 'Top Opponents', value: oppLines, inline: false },

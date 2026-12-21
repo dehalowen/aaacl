@@ -246,21 +246,19 @@ export function createMatchCommands(
       },
       {
         name: 'score',
-        description: '3-round score (3-0, 2.5-0.5, 2-1, or 1.5-1.5)',
+        description: '3-round score (3-0 or 2-1 only, no draws)',
         type: 'string',
         required: true,
         choices: [
           { name: '3-0', value: '3-0' },
-          { name: '2.5-0.5', value: '2.5-0.5' },
           { name: '2-1', value: '2-1' },
-          { name: '1.5-1.5 (Draw)', value: '1.5-1.5' },
         ],
       },
       {
         name: 'winner',
-        description: 'who won (leave empty for a 1.5-1.5 draw)',
+        description: 'who won the match',
         type: 'user',
-        required: false,
+        required: true,
       },
       {
         name: 'video_url',

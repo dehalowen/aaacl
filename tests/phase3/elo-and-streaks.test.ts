@@ -508,16 +508,18 @@ describe('Phase 3: Transactional EloLedger, 10-Rank Sync, #streaks & Dual Comman
     expect(publishedStreakEmbeds).toHaveLength(1);
     expect(publishedStreakEmbeds[0]?.toJSON().title).toContain('3 WIN STREAK');
 
-    // 1.5 - 1.5 Draw preserves streak at 3 without incrementing
-    await eloService.applyRankedMatchOutcome({
-      guildId: 'guild_1',
-      matchId: 'm_draw',
-      matchCode: '2222222222',
-      playerADiscordId: 'streaker',
-      playerBDiscordId: 'opp',
-      pointsA: 1.5,
-      pointsB: 1.5,
-    });
+    // 1.5 - 1.5 Draw is rejected in AAL and preserves streak at 3
+    await expect(
+      eloService.applyRankedMatchOutcome({
+        guildId: 'guild_1',
+        matchId: 'm_draw',
+        matchCode: '2222222222',
+        playerADiscordId: 'streaker',
+        playerBDiscordId: 'opp',
+        pointsA: 1.5,
+        pointsB: 1.5,
+      }),
+    ).rejects.toThrow(/Draws are disabled in AAL/);
     expect((await store.findPlayer('guild_1', 'streaker'))?.currentWinStreak).toBe(3);
 
     // Push streaker to 5 wins, then opp beats streaker -> 💥 STREAK BROKEN!

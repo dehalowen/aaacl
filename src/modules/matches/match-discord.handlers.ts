@@ -670,11 +670,19 @@ export async function handleMatchButtonInteraction(params: {
       return true;
     }
 
+    // Legacy stale Draw button handler — cleanly reject ephemerally
+    if (customId.startsWith(MATCH_ROUND_DRAW_PREFIX)) {
+      await interaction.reply({
+        content: 'Draws are disabled in AAL. Replay double-KO rounds until a player wins.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return true;
+    }
+
     // Live Round-by-Round claim or confirm buttons
     if (
       customId.startsWith(MATCH_ROUND_WIN_A_PREFIX) ||
       customId.startsWith(MATCH_ROUND_WIN_B_PREFIX) ||
-      customId.startsWith(MATCH_ROUND_DRAW_PREFIX) ||
       customId.startsWith(MATCH_ROUND_CONFIRM_PREFIX)
     ) {
       await interaction.deferUpdate();

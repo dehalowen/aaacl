@@ -316,7 +316,7 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
           </div>
           <div class="stat-row"><span class="muted">Elo Rating</span><strong class="mono">${p.elo}</strong></div>
           <div class="stat-row"><span class="muted">Peak Elo</span><strong class="mono">${p.peakElo}</strong></div>
-          <div class="stat-row"><span class="muted">Record</span><strong class="mono">${p.wins}W-${p.losses}L-${p.draws}D</strong></div>
+          <div class="stat-row"><span class="muted">Record</span><strong class="mono">${p.wins}W-${p.losses}L</strong></div>
           <div class="stat-row"><span class="muted">Win Rate</span><strong class="mono">${p.winRate}%</strong></div>
           <div class="stat-row"><span class="muted">Current / Best Streak</span><strong class="mono">${p.currentWinStreak}W / ${p.bestWinStreak}W</strong></div>
         </div>`
@@ -380,7 +380,7 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
     pA && pB
       ? `<div style="text-align:center;margin-top:16px;padding:12px 16px;border-radius:12px;background:rgba(124,58,237,0.14);border:1px solid var(--border);">
           <span class="muted" style="font-size:12px;text-transform:uppercase;letter-spacing:.08em;">Direct Head-to-Head</span>
-          <div class="mono" style="font-size:20px;font-weight:900;color:#fff;margin-top:4px;">${data.headToHead.winsA}W — ${data.headToHead.draws}D — ${data.headToHead.winsB}W (${data.headToHead.matches} Match${data.headToHead.matches === 1 ? '' : 'es'})</div>
+          <div class="mono" style="font-size:20px;font-weight:900;color:#fff;margin-top:4px;">${data.headToHead.winsA}W — ${data.headToHead.winsB}W (${data.headToHead.matches} Match${data.headToHead.matches === 1 ? '' : 'es'})</div>
         </div>
         <div class="radar-wrap"><canvas id="cmp-radar" width="320" height="270" data-radar='${radarPayload}'></canvas></div>`
       : ''
@@ -500,7 +500,6 @@ export function renderComparePage(data: PortalCompareData): RenderedPortalPage {
     var outs=[
       {l:'3 - 0 Win',pA:3,pB:0},
       {l:'2 - 1 Win',pA:2,pB:1},
-      {l:'1.5 - 1.5 Draw',pA:1.5,pB:1.5},
       {l:'1 - 2 Loss',pA:1,pB:2},
       {l:'0 - 3 Loss',pA:0,pB:3}
     ];
@@ -609,7 +608,6 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
         <select id="rc-score">
           <option value="3-0" selected>3 - 0 Win (+10 equal)</option>
           <option value="2-1">2 - 1 Win (+7 equal)</option>
-          <option value="1.5-1.5">1.5 - 1.5 Draw (0 equal)</option>
           <option value="1-2">1 - 2 Loss (-7 equal)</option>
           <option value="0-3">0 - 3 Loss (-10 equal)</option>
         </select>
@@ -656,8 +654,8 @@ export function renderRanksPage(data: PortalRanksOverview): RenderedPortalPage {
     var prior=Math.max(0,Math.floor(Number(pEl&&pEl.value)||0));
     var mult24=sameOppMult(prior);
     var exp=1/(1+Math.pow(10,(eb-ea)/400));
-    var map={'3-0':[3,0],'2-1':[2,1],'1.5-1.5':[1.5,1.5],'1-2':[1,2],'0-3':[0,3]};
-    var pair=map[s.value]||[1.5,1.5];
+    var map={'3-0':[3,0],'2-1':[2,1],'1-2':[1,2],'0-3':[0,3]};
+    var pair=map[s.value]||[3,0];
     var delta=0;
     if(mult24>0){
       if(pair[0]===pair[1]){delta=Math.round(kf*(0.5-exp)*mult24);}

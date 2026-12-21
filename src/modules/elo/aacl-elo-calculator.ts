@@ -9,15 +9,12 @@ export const MAX_DAILY_MATCHES_SAME_OPPONENT = 4;
 
 export const VALID_THREE_ROUND_SCORES = [
   { label: '3-0', pointsA: 3, pointsB: 0 },
-  { label: '2.5-0.5', pointsA: 2.5, pointsB: 0.5 },
   { label: '2-1', pointsA: 2, pointsB: 1 },
-  { label: '1.5-1.5', pointsA: 1.5, pointsB: 1.5 },
   { label: '1-2', pointsA: 1, pointsB: 2 },
-  { label: '0.5-2.5', pointsA: 0.5, pointsB: 2.5 },
   { label: '0-3', pointsA: 0, pointsB: 3 },
 ] as const;
 
-const ALLOWED_POINT_VALUES = new Set<number>([0, 0.5, 1, 1.5, 2, 2.5, 3]);
+const ALLOWED_POINT_VALUES = new Set<number>([0, 1, 2, 3]);
 
 export interface EloPlayerSnapshot {
   elo: number;
@@ -125,13 +122,18 @@ export function assertValidThreeRoundScore(
   pointsA: number,
   pointsB: number,
 ): void {
+  if (Math.abs(pointsA - pointsB) < 1e-9) {
+    throw new ValidationError(
+      'Draws are disabled in AAL. Replay double-KO rounds until a player wins.',
+    );
+  }
   if (
     !ALLOWED_POINT_VALUES.has(pointsA) ||
     !ALLOWED_POINT_VALUES.has(pointsB) ||
     Math.abs(pointsA + pointsB - 3) > 1e-9
   ) {
     throw new ValidationError(
-      `Invalid 3-round score (${pointsA}-${pointsB}). Valid scores must sum to 3: 3-0, 2.5-0.5, 2-1, 1.5-1.5, 1-2, 0.5-2.5, 0-3.`,
+      `Invalid 3-round score (${pointsA}-${pointsB}). Valid decisive scores are: 3-0, 2-1, 1-2, 0-3 (no draws).`,
     );
   }
 }
@@ -305,9 +307,17 @@ export function previewMatchStakes(
 
   const win3_0 = calculateAaclMatchElo(playerA, playerB, 3, 0, priorMatches24h);
   const win2_1 = calculateAaclMatchElo(playerA, playerB, 2, 1, priorMatches24h);
-  const draw1_5 = calculateAaclMatchElo(playerA, playerB, 1.5, 1.5, priorMatches24h);
   const loss1_2 = calculateAaclMatchElo(playerA, playerB, 1, 2, priorMatches24h);
   const loss0_3 = calculateAaclMatchElo(playerA, playerB, 0, 3, priorMatches24h);
+  const draw1_5: MatchStakesOutcomePreview = {
+    scoreLabel: '1.5-1.5',
+    pointsA: 1.5,
+    pointsB: 1.5,
+    deltaA: 0,
+    deltaB: 0,
+    eloAfterA: Math.max(MIN_ELO_FLOOR, Math.round(playerA.elo)),
+    eloAfterB: Math.max(MIN_ELO_FLOOR, Math.round(playerB.elo)),
+  };
 
   return {
     eloGap: Math.abs(Math.round(playerA.elo) - Math.round(playerB.elo)),
@@ -322,7 +332,7 @@ export function previewMatchStakes(
     outcomes: {
       win3_0: toOutcomePreview(win3_0),
       win2_1: toOutcomePreview(win2_1),
-      draw1_5: toOutcomePreview(draw1_5),
+      draw1_5,
       loss1_2: toOutcomePreview(loss1_2),
       loss0_3: toOutcomePreview(loss0_3),
     },

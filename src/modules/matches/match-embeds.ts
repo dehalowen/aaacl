@@ -188,8 +188,8 @@ export function buildMatchBriefingEmbed(params: {
         ? `⚠️ **Large ELO Gap (${eloGap})**`
         : '';
   const abilityRuleLine = match.opponentAbilityName && match.opponentAbilityName !== match.abilityName
-    ? `**Mode:** **${modeLabel}**${queueTag} | **Abilities:** P1 **${match.abilityName}** vs P2 **${match.opponentAbilityName}** (play all 3 rounds, even at 2-0)`
-    : `**Mode:** **${modeLabel}**${queueTag} | **Mirror Ability:** **${match.abilityName}** (both players use this for all 3 rounds, even at 2-0)`;
+    ? `**Mode:** **${modeLabel}**${queueTag} | **Abilities:** P1 **${match.abilityName}** vs P2 **${match.opponentAbilityName}** (3-Round Series: 3-0 or 2-1 only — no draws; replay double-KO rounds)`
+    : `**Mode:** **${modeLabel}**${queueTag} | **Mirror Ability:** **${match.abilityName}** (3-Round Series: 3-0 or 2-1 only — no draws; replay double-KO rounds)`;
 
   return new EmbedBuilder()
     .setTitle(`⚔️ Ability Arena League Match ${match.matchCode} (${modeLabel})`)
@@ -214,7 +214,6 @@ export function buildMatchBriefingEmbed(params: {
         value: [
           `3-0: \`${formatSignedElo(o.win3_0.deltaA)}\` / \`${formatSignedElo(o.win3_0.deltaB)}\``,
           `2-1: \`${formatSignedElo(o.win2_1.deltaA)}\` / \`${formatSignedElo(o.win2_1.deltaB)}\``,
-          `1.5-1.5: \`${formatSignedElo(o.draw1_5.deltaA)}\` / \`${formatSignedElo(o.draw1_5.deltaB)}\``,
           `1-2: \`${formatSignedElo(o.loss1_2.deltaA)}\` / \`${formatSignedElo(o.loss1_2.deltaB)}\``,
           `0-3: \`${formatSignedElo(o.loss0_3.deltaA)}\` / \`${formatSignedElo(o.loss0_3.deltaB)}\``,
         ].join('\n'),
@@ -652,10 +651,6 @@ export function buildRoundTrackerButtons(params: {
         .setCustomId(`${MATCH_ROUND_WIN_B_PREFIX}${match.matchCode}:${activeRound}`)
         .setLabel(`${shortB} Won R${activeRound}`)
         .setStyle(ButtonStyle.Primary),
-      new ButtonBuilder()
-        .setCustomId(`${MATCH_ROUND_DRAW_PREFIX}${match.matchCode}:${activeRound}`)
-        .setLabel(`Draw R${activeRound}`)
-        .setStyle(ButtonStyle.Secondary),
     ),
   ];
 }

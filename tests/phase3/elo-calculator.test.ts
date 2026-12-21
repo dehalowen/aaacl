@@ -24,9 +24,7 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
     expect(eq21.deltaA).toBe(7);
     expect(eq21.deltaB).toBe(-7);
 
-    const eqDraw = calculateAaclMatchElo(stdA(1000), stdA(1000), 1.5, 1.5, 0);
-    expect(eqDraw.deltaA).toBe(0);
-    expect(eqDraw.deltaB).toBe(0);
+    expect(() => calculateAaclMatchElo(stdA(1000), stdA(1000), 1.5, 1.5, 0)).toThrow(/Draws are disabled/);
 
     // 1300 vs 1000 (300 Elo gap allowed; favorite NEVER loses Elo)
     const fav30 = calculateAaclMatchElo(stdA(1300), stdA(1000), 3, 0, 0);
@@ -61,45 +59,35 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
               const pB = { elo: rB, rankedMatchesPlayed: mB };
 
               const r30 = calculateAaclMatchElo(pA, pB, 3, 0, prior);
-              const r25 = calculateAaclMatchElo(pA, pB, 2.5, 0.5, prior);
               const r21 = calculateAaclMatchElo(pA, pB, 2, 1, prior);
-              const r15 = calculateAaclMatchElo(pA, pB, 1.5, 1.5, prior);
               const r12 = calculateAaclMatchElo(pA, pB, 1, 2, prior);
-              const r05 = calculateAaclMatchElo(pA, pB, 0.5, 2.5, prior);
               const r03 = calculateAaclMatchElo(pA, pB, 0, 3, prior);
 
               // 1. Guaranteed positive win & negative loss whenever D > 0
               expect(r30.deltaA).toBeGreaterThanOrEqual(1);
-              expect(r25.deltaA).toBeGreaterThanOrEqual(1);
               expect(r21.deltaA).toBeGreaterThanOrEqual(1);
               expect(r30.deltaB).toBeLessThanOrEqual(-1);
-              expect(r25.deltaB).toBeLessThanOrEqual(-1);
               expect(r21.deltaB).toBeLessThanOrEqual(-1);
 
               expect(r12.deltaA).toBeLessThanOrEqual(-1);
-              expect(r05.deltaA).toBeLessThanOrEqual(-1);
               expect(r03.deltaA).toBeLessThanOrEqual(-1);
               expect(r12.deltaB).toBeGreaterThanOrEqual(1);
-              expect(r05.deltaB).toBeGreaterThanOrEqual(1);
               expect(r03.deltaB).toBeGreaterThanOrEqual(1);
 
               // 2. Strict monotonic ordering for Player A
-              expect(r30.deltaA).toBeGreaterThanOrEqual(r25.deltaA);
-              expect(r25.deltaA).toBeGreaterThanOrEqual(r21.deltaA);
-              expect(r21.deltaA).toBeGreaterThan(r15.deltaA);
-              expect(r15.deltaA).toBeGreaterThan(r12.deltaA);
-              expect(r12.deltaA).toBeGreaterThanOrEqual(r05.deltaA);
-              expect(r05.deltaA).toBeGreaterThanOrEqual(r03.deltaA);
+              expect(r30.deltaA).toBeGreaterThanOrEqual(r21.deltaA);
+              expect(r21.deltaA).toBeGreaterThan(r12.deltaA);
+              expect(r12.deltaA).toBeGreaterThanOrEqual(r03.deltaA);
 
               // 3. Exact zero-sum whenever K_A === K_B
               if (r30.kFactorA === r30.kFactorB) {
-                for (const res of [r30, r25, r21, r15, r12, r05, r03]) {
+                for (const res of [r30, r21, r12, r03]) {
                   expect(res.deltaA + res.deltaB).toBe(0);
                 }
               }
 
               // 4. Elo floor >= 0
-              for (const res of [r30, r25, r21, r15, r12, r05, r03]) {
+              for (const res of [r30, r21, r12, r03]) {
                 expect(res.eloAfterA).toBeGreaterThanOrEqual(0);
                 expect(res.eloAfterB).toBeGreaterThanOrEqual(0);
               }
@@ -193,10 +181,12 @@ describe('Phase 3: Pure Multiplicative 3-Round Elo Calculator', () => {
 
     expect(() => parseThreeRoundScoreString('2-0')).toThrowError(ValidationError);
     expect(() => parseThreeRoundScoreString('4-0')).toThrowError(ValidationError);
+    expect(() => parseThreeRoundScoreString('1.5-1.5')).toThrowError(ValidationError);
     expect(() => parseThreeRoundScoreString('1.25-1.75')).toThrowError(ValidationError);
-    expect(parseThreeRoundScoreString('2.5-0.5')).toEqual({
-      pointsA: 2.5,
-      pointsB: 0.5,
+    expect(() => parseThreeRoundScoreString('2.5-0.5')).toThrowError(ValidationError);
+    expect(parseThreeRoundScoreString('2-1')).toEqual({
+      pointsA: 2,
+      pointsB: 1,
     });
   });
 

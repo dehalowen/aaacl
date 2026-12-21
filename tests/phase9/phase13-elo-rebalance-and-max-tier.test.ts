@@ -30,9 +30,7 @@ describe('Phase 13: Rebalanced ELO Gain Curve (3-0 = +10), New r1..r10 Threshold
     expect(win21.deltaA).toBe(7);
     expect(win21.deltaB).toBe(-7);
 
-    const draw = calculateAaclMatchElo(pA, pB, 1.5, 1.5);
-    expect(draw.deltaA).toBe(0);
-    expect(draw.deltaB).toBe(0);
+    expect(() => calculateAaclMatchElo(pA, pB, 1.5, 1.5)).toThrow(/Draws are disabled/);
 
     // Same scale holds after placement threshold too
     const std30 = calculateAaclMatchElo(

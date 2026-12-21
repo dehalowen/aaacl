@@ -799,23 +799,17 @@ describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and
     });
     expect(r2Done.activeRound).toBe(3); // Must still play Round 3 even at 2-0!
 
-    // Round 3: Draw claimed by p1, confirmed by p2 -> Final score 2.5 - 0.5
-    await mm.recordRoundClaim({
+    // Round 3: p1 concedes to p2 -> auto-locks immediately (decisive 2 - 1, no draws)
+    const r3Done = await mm.recordRoundClaim({
       guildId,
       matchCode: joined.match.matchCode,
       actorDiscordId: 'p1',
       roundNumber: 3,
-      claimedOutcome: 'DRAW',
-    });
-    const r3Done = await mm.confirmPendingRound({
-      guildId,
-      matchCode: joined.match.matchCode,
-      actorDiscordId: 'p2',
-      roundNumber: 3,
+      claimedOutcome: 'B',
     });
     expect(r3Done.allRoundsLocked).toBe(true);
-    expect(r3Done.scoreA).toBe(2.5);
-    expect(r3Done.scoreB).toBe(0.5);
+    expect(r3Done.scoreA).toBe(2);
+    expect(r3Done.scoreB).toBe(1);
 
     // Non-YouTube/Medal link rejected
     await expect(

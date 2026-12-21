@@ -250,7 +250,6 @@ describe('Phase 6: 6 Targeted Fixes & Upgrades', () => {
     expect(labels).toEqual([
       '🏆 AlphaOp',
       '🏆 BetaOp',
-      '🤝 Draw (1.5 - 1.5)',
       '🚫 No one (Void / 0 ELO)',
     ]);
 

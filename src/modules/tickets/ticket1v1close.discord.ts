@@ -46,10 +46,6 @@ export function buildTicket1v1CloseButtons(params: {
         .setLabel(`🏆 ${params.playerBLabel.slice(0, 60)}`)
         .setStyle(ButtonStyle.Success),
       new ButtonBuilder()
-        .setCustomId(`${T1V1CLOSE_PICK_PREFIX}${params.matchCode}:DRAW`)
-        .setLabel('🤝 Draw (1.5 - 1.5)')
-        .setStyle(ButtonStyle.Primary),
-      new ButtonBuilder()
         .setCustomId(`${T1V1CLOSE_PICK_PREFIX}${params.matchCode}:VOID`)
         .setLabel('🚫 No one (Void / 0 ELO)')
         .setStyle(ButtonStyle.Danger),
@@ -424,11 +420,9 @@ export async function handleTicket1v1CloseButtonInteraction(params: {
       }
 
       if (choice === 'DRAW') {
-        await finalize({
-          match,
-          action: 'enforce_score',
-          scoreInput: '1.5-1.5',
-          verdictLabel: 'Draw (1.5 - 1.5)',
+        await interaction.reply({
+          content: 'Draws are disabled in AAL. Replay double-KO rounds until a player wins.',
+          flags: MessageFlags.Ephemeral,
         });
         return true;
       }

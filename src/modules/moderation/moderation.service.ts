@@ -308,8 +308,9 @@ export class ModerationService {
       let winnerDiscordId: string | null = null;
 
       if (isDraw) {
-        pointsA = 1.5;
-        pointsB = 1.5;
+        throw new ValidationError(
+          'Draws are disabled in AAL. Replay double-KO rounds until a player wins.',
+        );
       } else {
         if (!params.winnerDiscordId) {
           throw new ValidationError('pick which player won to enforce the score');

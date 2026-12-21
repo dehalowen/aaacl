@@ -1188,7 +1188,7 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
       }),
     ).rejects.toThrowError(ConflictError);
 
-    // Also verify 1.5-1.5 Draw 2-column embed labels both columns "Draw"
+    // Draws (1.5-1.5) are disabled in AAL
     const drawReq = await matchmaking.createMatchRequest({
       guildId: 'guild_1',
       creatorDiscordId: '100000000000000001',
@@ -1201,26 +1201,15 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
       joinerDiscordId: '100000000000000002',
       now: t0,
     });
-    const drawSub = await matchmaking.submitResult({
-      guildId: 'guild_1',
-      matchCode: drawReq.match.matchCode,
-      submitterDiscordId: '100000000000000002',
-      scoreInput: '1.5-1.5',
-      now: t0,
-    });
-    const drawEmbed = buildMatchResultEmbed({
-      match: drawSub.match,
-      playerA: drawSub.playerA,
-      playerB: drawSub.playerB,
-      deltaA: drawSub.previewDeltaA,
-      deltaB: drawSub.previewDeltaB,
-      eloAfterA: drawSub.previewEloAfterA,
-      eloAfterB: drawSub.previewEloAfterB,
-      rankAfterA: drawSub.previewRankAfterA,
-      rankAfterB: drawSub.previewRankAfterB,
-      state: 'PENDING',
-    }).toJSON();
-    expect(drawEmbed.fields?.map((f) => f.name)).toEqual(['Draw', 'Draw']);
+    await expect(
+      matchmaking.submitResult({
+        guildId: 'guild_1',
+        matchCode: drawReq.match.matchCode,
+        submitterDiscordId: '100000000000000002',
+        scoreInput: '1.5-1.5',
+        now: t0,
+      }),
+    ).rejects.toThrow(/Draws are disabled in AAL/);
   });
 
   it('[Report] freezes match as DISPUTED (0 Elo) and pauses/cancels the 30-min auto-penalty timer', async () => {

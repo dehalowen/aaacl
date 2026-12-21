@@ -719,12 +719,9 @@ export class MatchmakingService {
     let winnerDiscordId: string | null = null;
 
     if (isDraw) {
-      if (params.winnerDiscordId) {
-        throw new ValidationError('leave winner blank for a 1.5-1.5 draw');
-      }
-      pointsA = 1.5;
-      pointsB = 1.5;
-      winnerDiscordId = null;
+      throw new ValidationError(
+        'Draws are disabled in AAL. Replay double-KO rounds until a player wins.',
+      );
     } else {
       if (!params.winnerDiscordId) {
         throw new ValidationError('pick who won the match (or use 1.5-1.5 for a draw)');

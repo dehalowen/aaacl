@@ -745,7 +745,7 @@ export function renderPlayerPage(player: PortalPlayerProfile): RenderedPortalPag
   <div class="kpi-grid">
     <div class="kpi"><div class="kpi-k">Current Elo</div><div class="kpi-v" data-countup="${player.elo}">${player.elo}</div></div>
     <div class="kpi"><div class="kpi-k">Peak Elo</div><div class="kpi-v"><span data-countup="${player.peakElo}">${player.peakElo}</span> <span style="font-size:13px;color:var(--lilac);">${escapeHtml(player.peakRankName)}</span></div></div>
-    <div class="kpi"><div class="kpi-k">1v1 Record</div><div class="kpi-v">${player.wins}W-${player.losses}L${player.draws > 0 ? `-${player.draws}D` : ''}</div></div>
+    <div class="kpi"><div class="kpi-k">1v1 Record</div><div class="kpi-v">${player.wins}W-${player.losses}L</div></div>
     <div class="kpi"><div class="kpi-k">Win Rate</div><div class="kpi-v">${player.winRate}%</div></div>
     <div class="kpi"><div class="kpi-k">Win Streak</div><div class="kpi-v">${player.currentWinStreak >= 2 ? `🔥 ${player.currentWinStreak}` : player.currentWinStreak} <span style="font-size:12px;color:var(--muted);">/ Best ${player.bestWinStreak}</span></div></div>
     <div class="kpi"><div class="kpi-k">Kingslayer</div><div class="kpi-v">👑 ${player.kingslayerCount}</div></div>
