@@ -100,8 +100,8 @@ export class ModerationService {
       )
       .slice(0, 25)
       .map((m) => ({
-        name: `${m.matchCode} | ${m.abilityName} (${m.status.toLowerCase()})`,
-        value: m.matchCode,
+        name: `${m.matchCode} | ${m.abilityName} (${m.status.toLowerCase()})`.slice(0, 100),
+        value: m.matchCode.slice(0, 100),
       }));
   }
 

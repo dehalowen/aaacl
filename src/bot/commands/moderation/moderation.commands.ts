@@ -50,6 +50,7 @@ export function createPhase5Commands(params: {
           { name: 'Exploit / Cheat', value: 'EXPLOIT_REPORT' },
           { name: 'Win Trading', value: 'WIN_TRADING' },
           { name: 'Clan Jumping / Harassment', value: 'CLAN_JUMPING' },
+          { name: 'Extreme Passivity / Stalling', value: 'OTHER' },
         ],
       },
       {

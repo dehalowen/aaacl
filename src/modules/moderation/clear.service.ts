@@ -1,6 +1,10 @@
 import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   PermissionsBitField,
   type Client,
+  type MessageActionRowComponentBuilder,
   type TextChannel,
   type ThreadChannel,
 } from 'discord.js';
@@ -37,6 +41,17 @@ export interface ClearableMessageSnapshot {
 export const CLEAR_STOP_BUTTON_PREFIX = 'clear:stop:';
 export const WEBHOOK_SAFE_WINDOW_MS = 12 * 60 * 1000;
 
+export function buildClearStopButton(
+  channelId: string,
+): ActionRowBuilder<MessageActionRowComponentBuilder> {
+  return new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${CLEAR_STOP_BUTTON_PREFIX}${channelId}`)
+      .setLabel('🛑 Stop Clear')
+      .setStyle(ButtonStyle.Danger),
+  );
+}
+
 export interface ActiveClearJob {
   cancelled: boolean;
   startedAt: number;
@@ -68,6 +83,7 @@ export interface ClearMessagesInput {
   botsOnly?: boolean;
   includePinned?: boolean;
   now?: Date;
+  onDeepPurgeStart?: (pendingCount: number) => Promise<void>;
 }
 
 export interface ClearMessagesResult {
@@ -383,6 +399,9 @@ export class ClearMessagesService {
 
       // Phase B (Deep Purge >= 14 days) — sequential delete with 10008 resilience & Stop support
       if (channel.deleteSingleId && deepQueueIds.length > 0 && !job.cancelled) {
+        if (deepQueueIds.length > 10 && input.onDeepPurgeStart) {
+          await input.onDeepPurgeStart(deepQueueIds.length).catch(() => undefined);
+        }
         for (const oldId of deepQueueIds) {
           if (job.cancelled) {
             stoppedByUser = true;
@@ -476,7 +495,7 @@ export function createClearCommand(deps: {
   return {
     name: 'clear',
     aliases: ['purge'],
-    description: 'bulk delete up to 1000 recent messages (skips pinned by default)',
+    description: 'delete up to 1000 messages of any age (bulk <14d + deep >=14d; skips pinned)',
     accessLevel: 'MODERATOR',
     sensitiveStaffOnly: true,
     options: [
@@ -546,15 +565,29 @@ export function createClearCommand(deps: {
           targetUserId,
           botsOnly,
           includePinned,
+          onDeepPurgeStart: async (pendingCount) => {
+            await ctx.reply({
+              content: `⏳ Deep-purging **${pendingCount}** message(s) older than 14 days in <#${ctx.channelId}>...`,
+              components: [buildClearStopButton(ctx.channelId)],
+              ephemeral: true,
+            });
+          },
         },
         adapter,
       );
 
+      if (res.webhookExpired) {
+        return; // Avoid Discord 50027 Invalid Webhook Token; StaffAuditLog already recorded
+      }
+
       const lines = [
-        `🧹 **Cleared ${res.deletedCount} message(s)** in <#${ctx.channelId}>`,
+        `🧹 **Cleared ${res.deletedCount} message(s)** in <#${ctx.channelId}> (bulk \`<14d\`: \`${res.bulkDeletedCount ?? 0}\` • deep \`>=14d\`: \`${res.deepDeletedCount ?? 0}\`)`,
         `• **Skipped Pinned:** \`${res.skippedPinnedCount}\``,
         `• **Scanned:** \`${res.scannedCount}\` message(s) across \`${res.batchesExecuted}\` batch(es)`,
       ];
+      if (res.stoppedByUser) {
+        lines.push('• 🛑 **Stopped early by moderator.**');
+      }
       if (res.stoppedByAgeLimit) {
         lines.push(
           '• ⏳ **Stopped at Discord\'s 14-day bulk-delete limit** (messages older than 14 days cannot be bulk deleted).',

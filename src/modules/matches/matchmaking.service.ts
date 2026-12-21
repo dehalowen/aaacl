@@ -318,7 +318,10 @@ export class MatchmakingService {
         );
       })
       .slice(0, 25)
-      .map((a) => ({ name: `${a.name} [${a.tier}]`, value: a.code }));
+      .map((a) => ({
+        name: `${a.name} [${a.tier}]`.slice(0, 100),
+        value: a.code.slice(0, 100),
+      }));
   }
 
   async autocompleteActiveMatches(
@@ -337,8 +340,8 @@ export class MatchmakingService {
       )
       .slice(0, 25)
       .map((m) => ({
-        name: `${m.matchCode} | ${m.abilityName} (${m.status.toLowerCase()})`,
-        value: m.matchCode,
+        name: `${m.matchCode} | ${m.abilityName} (${m.status.toLowerCase()})`.slice(0, 100),
+        value: m.matchCode.slice(0, 100),
       }));
   }
 
