@@ -95,8 +95,56 @@ describe('Phase 13: Rebalanced ELO Gain Curve (3-0 = +10), New r1..r10 Threshold
     expect(formatRankLabelForElo(2550)).toBe('MAX Lv.4');
   });
 
-  it('3. advances Next-Rank progress bar seamlessly from r10 -> MAX Lv.1 -> MAX Lv.2', () => {
+  it('3. advances Next-Rank progress bar seamlessly from r1 (starting at 0%) through r10 -> MAX Lv.1 -> MAX Lv.2', () => {
     const ranks = getDefaultRankDefinitions();
+
+    const p950 = getNextRankProgress(950, ranks);
+    expect(p950.currentRank.name).toBe('r1');
+    expect(p950.nextRank?.name).toBe('r2');
+    expect(p950.progressPercent).toBe(0);
+    expect(p950.eloToNextRank).toBe(150);
+
+    const p1000 = getNextRankProgress(1000, ranks);
+    expect(p1000.currentRank.name).toBe('r1');
+    expect(p1000.nextRank?.name).toBe('r2');
+    expect(p1000.progressPercent).toBe(0);
+    expect(p1000.eloToNextRank).toBe(100);
+
+    const p1010 = getNextRankProgress(1010, ranks);
+    expect(p1010.currentRank.name).toBe('r1');
+    expect(p1010.nextRank?.name).toBe('r2');
+    expect(p1010.progressPercent).toBe(10);
+    expect(p1010.eloToNextRank).toBe(90);
+
+    const p1100 = getNextRankProgress(1100, ranks);
+    expect(p1100.currentRank.name).toBe('r2');
+    expect(p1100.nextRank?.name).toBe('r3');
+    expect(p1100.progressPercent).toBe(0);
+    expect(p1100.eloToNextRank).toBe(100);
+
+    const p1101 = getNextRankProgress(1101, ranks);
+    expect(p1101.currentRank.name).toBe('r2');
+    expect(p1101.nextRank?.name).toBe('r3');
+    expect(p1101.progressPercent).toBe(1);
+    expect(p1101.eloToNextRank).toBe(99);
+
+    const p1150 = getNextRankProgress(1150, ranks);
+    expect(p1150.currentRank.name).toBe('r2');
+    expect(p1150.nextRank?.name).toBe('r3');
+    expect(p1150.progressPercent).toBe(50);
+    expect(p1150.eloToNextRank).toBe(50);
+
+    const p1560 = getNextRankProgress(1560, ranks);
+    expect(p1560.currentRank.name).toBe('r6');
+    expect(p1560.nextRank?.name).toBe('r7');
+    expect(p1560.progressPercent).toBe(50);
+    expect(p1560.eloToNextRank).toBe(60);
+
+    const p2050 = getNextRankProgress(2050, ranks);
+    expect(p2050.currentRank.name).toBe('r10');
+    expect(p2050.nextRank?.name).toBe('MAX Lv.1');
+    expect(p2050.progressPercent).toBe(0);
+    expect(p2050.eloToNextRank).toBe(150);
 
     const pR10 = getNextRankProgress(2150, ranks);
     expect(pR10.currentRank.name).toBe('r10');
@@ -108,6 +156,18 @@ describe('Phase 13: Rebalanced ELO Gain Curve (3-0 = +10), New r1..r10 Threshold
         eloToNextRank: pR10.eloToNextRank ?? 0,
       }),
     ).toContain('MAX Lv.1');
+
+    const p2200 = getNextRankProgress(2200, ranks);
+    expect(p2200.currentRank.name).toBe('MAX Lv.1');
+    expect(p2200.nextRank?.name).toBe('MAX Lv.2');
+    expect(p2200.progressPercent).toBe(0);
+    expect(p2200.eloToNextRank).toBe(100);
+
+    const p2201 = getNextRankProgress(2201, ranks);
+    expect(p2201.currentRank.name).toBe('MAX Lv.1');
+    expect(p2201.nextRank?.name).toBe('MAX Lv.2');
+    expect(p2201.progressPercent).toBe(1);
+    expect(p2201.eloToNextRank).toBe(99);
 
     const pMax1 = getNextRankProgress(2240, ranks);
     expect(pMax1.currentRank.name).toBe('MAX Lv.1');

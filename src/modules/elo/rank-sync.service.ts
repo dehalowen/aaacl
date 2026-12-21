@@ -1,6 +1,7 @@
 import type { Client } from 'discord.js';
 import type { Logger } from 'pino';
 import { DEFAULT_AACL_RANKS } from '../guild/guild-config.service.js';
+import { STARTING_ELO } from './aacl-elo-calculator.js';
 
 export interface RankTierDefinition {
   rankNumber: number;
@@ -162,8 +163,14 @@ export function getNextRankProgress(
           colorHex: '#FACC15',
         };
 
-  const span = Math.max(1, nextRank.minElo - currentRank.minElo);
-  const intoTier = Math.max(0, clampedElo - currentRank.minElo);
+  const tierStart =
+    currentRank.rankNumber === 1 &&
+    currentRank.minElo === 0 &&
+    nextRank.minElo > STARTING_ELO
+      ? STARTING_ELO
+      : currentRank.minElo;
+  const span = Math.max(1, nextRank.minElo - tierStart);
+  const intoTier = Math.max(0, clampedElo - tierStart);
   const progressPercent = Math.min(
     99,
     Math.max(0, Math.floor((intoTier / span) * 100)),

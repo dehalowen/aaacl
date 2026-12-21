@@ -737,7 +737,7 @@ export function renderPlayerPage(player: PortalPlayerProfile): RenderedPortalPag
         <span class="mono" style="font-size:12px;color:var(--lilac-soft);font-weight:700;">${player.progressPercent}%</span>
       </div>
       <div style="font-size:17px;font-weight:800;color:#fff;margin-top:6px;">${escapeHtml(player.promotionTension)}</div>
-      <div class="prog-track"><div class="prog-fill" style="transform:scaleX(${(Math.max(4, Math.min(100, player.progressPercent)) / 100).toFixed(3)})"></div></div>
+      <div class="prog-track"><div class="prog-fill" style="transform:scaleX(${(Math.max(0, Math.min(100, player.progressPercent)) / 100).toFixed(3)})"></div></div>
     </div>
     <div class="tension-card">${nextTargetHtml}</div>
   </div>
