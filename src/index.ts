@@ -2485,15 +2485,33 @@ async function bootstrap(): Promise<void> {
   if (env.DISCORD_BOT_TOKEN) {
     if (env.AUTO_DEPLOY_COMMANDS_ON_BOOT && env.DISCORD_CLIENT_ID) {
       try {
-        await deploySlashCommands({
+        const deployedCount = await deploySlashCommands({
           token: env.DISCORD_BOT_TOKEN,
           clientId: env.DISCORD_CLIENT_ID,
           guildId: env.DISCORD_GUILD_ID || undefined,
           registry,
           logger,
         });
+        logger.info(
+          { deployedCount, guildId: env.DISCORD_GUILD_ID || 'global' },
+          'Slash commands synced on boot',
+        );
       } catch (err) {
-        logger.error({ err }, 'AUTO_DEPLOY_COMMANDS_ON_BOOT failed');
+        const apiErr = err as {
+          code?: string | number;
+          status?: number;
+          rawError?: unknown;
+          message?: string;
+        };
+        logger.error(
+          {
+            errCode: apiErr?.code,
+            errStatus: apiErr?.status,
+            errRawError: apiErr?.rawError,
+            errMessage: redactSecrets(apiErr?.message ?? String(err)),
+          },
+          'AUTO_DEPLOY_COMMANDS_ON_BOOT failed',
+        );
       }
     }
 

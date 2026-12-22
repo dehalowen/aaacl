@@ -299,9 +299,9 @@ export function createPhase20Commands(deps: StaffModerationDeps): HybridCommandD
     description: 'Ban a player or User ID from the server (Moderator+)',
     accessLevel: 'MODERATOR',
     options: [
+      { name: 'reason', description: 'Reason for the ban', type: 'string', required: true },
       { name: 'player', description: 'Player to ban (or pass user_id)', type: 'user', required: false },
       { name: 'user_id', description: 'Raw Discord User ID for hackban', type: 'string', required: false },
-      { name: 'reason', description: 'Reason for the ban', type: 'string', required: true },
       { name: 'delete_days', description: 'Delete message history (0-7 days)', type: 'integer', required: false, minValue: 0, maxValue: 7 },
     ],
     async execute(ctx) {

@@ -18,6 +18,7 @@ import { createPhase6Commands } from '../src/bot/commands/admin/admin.commands.j
 import { createSearchPanelCommand } from '../src/modules/matches/smart-queue.discord.js';
 import { createBattleCommands } from '../src/modules/battles/battle.discord.js';
 import { createClearCommand, ClearMessagesService, buildClearStopButton } from '../src/modules/moderation/clear.service.js';
+import { createPhase20Commands } from '../src/modules/moderation/staff-moderation.commands.js';
 import { createTicketPanelCommand, buildTicketPanelPayload } from '../src/modules/tickets/ticket-discord.handlers.js';
 import { createTicket1v1CloseCommand } from '../src/modules/tickets/ticket1v1close.discord.js';
 import { createQuarantineSyncCommand } from '../src/modules/security/quarantine-sync.service.js';
@@ -116,45 +117,93 @@ describe('Phase 18: Exhaustive Full-System Automated Sweep', () => {
         }),
         logger: silentLogger,
       }),
+      ...createPhase20Commands({
+        getClient: () => null,
+        warningService: {} as never,
+        securityShield: {} as never,
+        auditService: {} as never,
+        loadStaffPolicy: async () => ({
+          founderIds: [],
+          moderatorRoleIds: [],
+          quarantineRoleId: null,
+          prefix: '?',
+        }),
+        logger: silentLogger,
+      }),
     ]);
 
     const payloads = registry.buildSlashCommandPayloads();
     expect(payloads.length).toBeGreaterThanOrEqual(45);
+    expect(payloads.length).toBeLessThanOrEqual(100);
 
+    const NAME_RE = /^[-_\p{L}\p{N}\p{sc=Deva}\p{sc=Thai}]{1,32}$/u;
     const seenNames = new Set<string>();
     for (const cmd of payloads) {
-      expect(seenNames.has(cmd.name)).toBe(false);
+      expect(seenNames.has(cmd.name), `duplicate command: ${cmd.name}`).toBe(false);
       seenNames.add(cmd.name);
-      expect(cmd.name.length).toBeLessThanOrEqual(32);
+      expect(cmd.name).toMatch(NAME_RE);
       expect(cmd.description.length).toBeGreaterThan(0);
       expect(cmd.description.length).toBeLessThanOrEqual(100);
       const opts = (cmd.options ?? []) as Array<{
+        type?: number;
         name: string;
         description: string;
+        required?: boolean;
         choices?: unknown[];
         autocomplete?: boolean;
-        options?: Array<{ name: string; description: string; choices?: unknown[]; autocomplete?: boolean }>;
+        options?: Array<{ name: string; description: string; required?: boolean; choices?: unknown[]; autocomplete?: boolean }>;
       }>;
       expect(opts.length).toBeLessThanOrEqual(25);
+      let seenOptional = false;
       for (const opt of opts) {
-        expect(opt.name.length).toBeLessThanOrEqual(32);
+        expect(opt.name).toMatch(NAME_RE);
+        expect(opt.description.length).toBeGreaterThan(0);
         expect(opt.description.length).toBeLessThanOrEqual(100);
         expect(!(opt.autocomplete && opt.choices?.length)).toBe(true);
         if (opt.choices) expect(opt.choices.length).toBeLessThanOrEqual(25);
-        if (opt.options) {
+        if (opt.type === 1 && opt.options) {
           expect(opt.options.length).toBeLessThanOrEqual(25);
+          let subSeenOptional = false;
           for (const subOpt of opt.options) {
-            expect(subOpt.name.length).toBeLessThanOrEqual(32);
+            expect(subOpt.name).toMatch(NAME_RE);
+            expect(subOpt.description.length).toBeGreaterThan(0);
             expect(subOpt.description.length).toBeLessThanOrEqual(100);
             expect(!(subOpt.autocomplete && subOpt.choices?.length)).toBe(true);
             if (subOpt.choices) expect(subOpt.choices.length).toBeLessThanOrEqual(25);
+            if (subOpt.required && subSeenOptional) {
+              throw new Error(`Discord 50035: /${cmd.name} ${opt.name} has required "${subOpt.name}" after optional`);
+            }
+            if (!subOpt.required) subSeenOptional = true;
           }
+        } else {
+          if (opt.required && seenOptional) {
+            throw new Error(`Discord 50035: /${cmd.name} has required "${opt.name}" after optional`);
+          }
+          if (!opt.required) seenOptional = true;
         }
       }
     }
 
     // Spot-check key commands exist in final deployed payload
-    for (const name of ['help', 'ping', 'launch-check', 'match', 'region', '1v1', 'clear', 'ticket-panel', 'ticket1v1close', 'quarantine-sync', 'guild-config']) {
+    for (const name of [
+      'help',
+      'ping',
+      'launch-check',
+      'match',
+      'region',
+      '1v1',
+      'clear',
+      'ticket-panel',
+      'ticket1v1close',
+      'quarantine-sync',
+      'guild-config',
+      'warn',
+      'warncheck',
+      'warn-remove',
+      'ban',
+      'kick',
+      'security',
+    ]) {
       expect(seenNames.has(name)).toBe(true);
     }
   });

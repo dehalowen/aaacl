@@ -568,8 +568,50 @@ describe('Phase 20: Persistent warnings, prefix/slash mod suite & anti-hack fort
 
     const registry = new CommandRegistry();
     registry.registerMany(cmds);
-    const json = JSON.stringify(registry.buildSlashCommandPayloads());
+    const payloads = registry.buildSlashCommandPayloads();
+    const json = JSON.stringify(payloads);
     expect(json).not.toContain('—');
+
+    // Discord API schema guardrail for ALL Phase 20 commands (catches 50035 required-after-optional, duplicates, limits)
+    const names = payloads.map((c) => c.name);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names).toEqual(
+      expect.arrayContaining(['warn', 'warncheck', 'warn-remove', 'ban', 'kick', 'security']),
+    );
+    expect(payloads.length).toBeLessThanOrEqual(100);
+
+    const NAME_RE = /^[-_\p{L}\p{N}\p{sc=Deva}\p{sc=Thai}]{1,32}$/u;
+    const validateOptions = (label: string, opts: readonly Record<string, unknown>[] = []) => {
+      expect(opts.length, `${label} max 25 options`).toBeLessThanOrEqual(25);
+      let seenOptional = false;
+      for (const opt of opts) {
+        const optName = String(opt.name ?? '');
+        const optDesc = String(opt.description ?? '');
+        expect(optName, `${label}.${optName} name`).toMatch(NAME_RE);
+        expect(optDesc.length, `${label}.${optName} desc min`).toBeGreaterThanOrEqual(1);
+        expect(optDesc.length, `${label}.${optName} desc max`).toBeLessThanOrEqual(100);
+        if (opt.type === 1) {
+          validateOptions(`${label} ${optName}`, (opt.options as readonly Record<string, unknown>[]) ?? []);
+          continue;
+        }
+        const required = Boolean(opt.required);
+        if (required && seenOptional) {
+          throw new Error(`Discord 50035 violation: ${label} has required option "${optName}" after an optional option`);
+        }
+        if (!required) seenOptional = true;
+        const hasChoices = Array.isArray(opt.choices) && opt.choices.length > 0;
+        if (hasChoices) {
+          expect((opt.choices as unknown[]).length).toBeLessThanOrEqual(25);
+          expect(Boolean(opt.autocomplete)).toBe(false);
+        }
+      }
+    };
+    for (const cmd of payloads) {
+      expect(cmd.name).toMatch(NAME_RE);
+      expect(cmd.description.length).toBeGreaterThanOrEqual(1);
+      expect(cmd.description.length).toBeLessThanOrEqual(100);
+      validateOptions(`/${cmd.name}`, (cmd.options as unknown as readonly Record<string, unknown>[]) ?? []);
+    }
 
     const router = new HybridCommandRouter({
       registry,
