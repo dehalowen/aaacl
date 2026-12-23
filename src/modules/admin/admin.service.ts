@@ -819,7 +819,7 @@ export class AdminService {
     checkRole(u.maxRoleId, 'MAX rank role (2200+)', (id) => (patch.maxRoleId = id));
     checkRole(u.lockedRoleId, 'locked role', (id) => (patch.lockedRoleId = id));
     checkRole(u.modRoleId, 'mod role', (id) => {
-      patch.moderatorRoleIds = Array.from(new Set([...config.moderatorRoleIds, id]));
+      patch.moderatorRoleIds = [id];
     });
     checkRole(u.quarantineRoleId, 'quarantine role', (id) => {
       patch.quarantineRoleId = id;

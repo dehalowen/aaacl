@@ -208,7 +208,7 @@ export function createPhase6Commands(
           { name: 'verified', description: 'verified player role', type: 'role', required: false },
           { name: 'max_role', description: 'MAX prestige role (2200+ ELO)', type: 'role', required: false },
           { name: 'locked', description: 'unverified/locked role removed on verify', type: 'role', required: false },
-          { name: 'mod', description: 'moderator or referee role to add', type: 'role', required: false },
+          { name: 'mod', description: 'moderator or referee role', type: 'role', required: false },
           { name: 'quarantine', description: 'quarantine anti-raid role', type: 'role', required: false },
         ],
         async execute(ctx) {

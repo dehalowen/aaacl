@@ -1013,6 +1013,7 @@ async function bootstrap(): Promise<void> {
     createLaunchCheckCommand({
       getClient: () => discordClient,
       loadGuildData: async (guildId) => {
+        guildConfigService.invalidateCache(guildId);
         const [config, ranks, stuckMatchesCount, disputedMatchesCount, openTicketsCount] =
           await Promise.all([
             guildConfigService.ensureGuildConfig(guildId),

@@ -481,11 +481,18 @@ export function createLaunchCheckCommand(
         };
       };
 
+      const preferredModRoleId =
+        c.moderatorRoleIds.find((id) => {
+          const r = fetchedRoles.get(id);
+          return Boolean(r && !r.managed);
+        }) ??
+        c.moderatorRoleIds[0] ??
+        null;
       const qRoleId = c.quarantinedRoleId ?? c.quarantineRoleId;
       const roles: LaunchCheckRoleSnapshot[] = [
         checkRoleSnap('Verified', c.verifiedRoleId, true, true),
         checkRoleSnap('Quarantined', qRoleId, true, true),
-        checkRoleSnap('Moderator', c.moderatorRoleIds[0] ?? null, false, true),
+        checkRoleSnap('Moderator', preferredModRoleId, false, true),
         checkRoleSnap('MAX (2200+)', c.maxRoleId, true, false),
         ...data.ranks.map((rk) =>
           checkRoleSnap(rk.name, rk.discordRoleId, true, false),
