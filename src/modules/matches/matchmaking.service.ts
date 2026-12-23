@@ -1057,8 +1057,19 @@ export class MatchmakingService {
 
     if (match.submittedByDiscordId === params.confirmerDiscordId) {
       throw new AuthorizationError(
-        'u cant confirm ur own result, wait for ur opponent',
+        'You submitted this result — only your opponent can confirm it.',
         'SELF_CONFIRM_FORBIDDEN',
+      );
+    }
+
+    const expectedResultConfirmer =
+      match.submittedByDiscordId === match.playerADiscordId
+        ? match.playerBDiscordId
+        : match.playerADiscordId;
+    if (params.confirmerDiscordId !== expectedResultConfirmer) {
+      throw new AuthorizationError(
+        'Only your opponent can confirm this match result.',
+        'NOT_EXPECTED_CONFIRMER',
       );
     }
 
@@ -1760,6 +1771,17 @@ export class MatchmakingService {
       throw new ValidationError(`u need to score round ${state.activeRound} first`);
     }
 
+    if (
+      match.pendingRoundNumber === params.roundNumber &&
+      match.pendingRoundClaim &&
+      match.pendingRoundClaimedBy
+    ) {
+      throw new ConflictError(
+        `Round ${params.roundNumber} already has a pending claim — confirm or click ❌ Cancel / Disagree first.`,
+        'ROUND_CLAIM_ALREADY_PENDING',
+      );
+    }
+
     // Symmetric 2-step confirmation: EVERY round claim enters pending so a single misclick
     // can never permanently lock a round. Either player can cancel before opponent confirms.
     const updated = await this.store.updateRoundTrackerState(match.id, {
@@ -1818,10 +1840,22 @@ export class MatchmakingService {
       );
     }
 
+    // Strictly enforce Discord ID match — ZERO bypass for Moderator, Referee, Founder, or Server Owner.
     if (match.pendingRoundClaimedBy === params.actorDiscordId) {
       throw new AuthorizationError(
-        'u cant confirm ur own round claim, wait for ur opponent',
+        'You claimed this round — only your opponent can confirm it. Click ❌ Cancel / Disagree if you misclicked.',
         'SELF_CONFIRM_FORBIDDEN',
+      );
+    }
+
+    const expectedConfirmerDiscordId =
+      match.pendingRoundClaimedBy === match.playerADiscordId
+        ? match.playerBDiscordId
+        : match.playerADiscordId;
+    if (params.actorDiscordId !== expectedConfirmerDiscordId) {
+      throw new AuthorizationError(
+        'Only your opponent can confirm this round claim.',
+        'NOT_EXPECTED_CONFIRMER',
       );
     }
 

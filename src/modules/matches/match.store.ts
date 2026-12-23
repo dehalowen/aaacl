@@ -712,6 +712,7 @@ export class PrismaMatchStore implements MatchStore {
         where: {
           id: matchId,
           status: 'PENDING_CONFIRMATION',
+          submittedByDiscordId: { not: confirmerDiscordId },
         },
         data: {
           status: 'COMPLETED',

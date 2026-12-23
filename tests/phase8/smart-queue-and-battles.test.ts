@@ -796,7 +796,7 @@ describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and
         actorDiscordId: 'p1',
         roundNumber: 2,
       }),
-    ).rejects.toThrow(/cant confirm ur own/i);
+    ).rejects.toThrow(/only your opponent can confirm it/i);
 
     const r2Done = await mm.confirmPendingRound({
       guildId,
