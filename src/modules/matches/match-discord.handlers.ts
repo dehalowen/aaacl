@@ -28,6 +28,9 @@ import {
   MATCH_CLIP_VERIFY_PREFIX,
   MATCH_CONFIRM_BUTTON_PREFIX,
   MATCH_DC_BUTTON_PREFIX,
+  MATCH_DC_MODAL_SUBMIT_PREFIX,
+  MATCH_DC_ROUND_INPUT_ID,
+  MATCH_DC_VIDEO_URL_INPUT_ID,
   MATCH_JOIN_BUTTON_PREFIX,
   MATCH_LEAVE_BUTTON_PREFIX,
   MATCH_LEAVE_CONFIRM_PREFIX,
@@ -36,6 +39,7 @@ import {
   MATCH_MOD_CLOSE_PREFIX,
   MATCH_MUTUAL_CANCEL_BUTTON_PREFIX,
   MATCH_REPORT_BUTTON_PREFIX,
+  MATCH_ROUND_CANCEL_PREFIX,
   MATCH_ROUND_CONFIRM_PREFIX,
   MATCH_ROUND_DRAW_PREFIX,
   MATCH_ROUND_WIN_A_PREFIX,
@@ -60,6 +64,33 @@ import type {
   MatchJoinedResult,
   MatchmakingService,
 } from './matchmaking.service.js';
+
+const roundAttributionCache = new Map<string, Partial<Record<1 | 2 | 3, string>>>();
+
+/**
+ * Builds deduplicated match thread mention string, skipping deleted role IDs
+ * (`@bilinmeyen rol`) and bot-managed roles (`@AAL Bot`).
+ */
+export function buildSafeThreadMentions(params: {
+  playerADiscordId: string;
+  playerBDiscordId?: string | null;
+  moderatorRoleIds: readonly string[];
+  rolesCache?: ReadonlyMap<string, { id: string; managed?: boolean }> | null;
+}): string {
+  const mentions = new Set<string>();
+  mentions.add(`<@${params.playerADiscordId}>`);
+  if (params.playerBDiscordId) {
+    mentions.add(`<@${params.playerBDiscordId}>`);
+  }
+  if (params.rolesCache) {
+    for (const roleId of params.moderatorRoleIds) {
+      const role = params.rolesCache.get(roleId);
+      if (!role || role.managed) continue;
+      mentions.add(`<@&${roleId}>`);
+    }
+  }
+  return Array.from(mentions).join(' ');
+}
 
 export async function provisionPrivateMatchThread(params: {
   client: Client;
@@ -97,12 +128,15 @@ export async function provisionPrivateMatchThread(params: {
         : []),
     ]);
 
-    const modRoleMentions = policy.moderatorRoleIds
-      .map((id) => `<@&${id}>`)
-      .join(' ');
+    const mentionLine = buildSafeThreadMentions({
+      playerADiscordId: joined.match.playerADiscordId,
+      playerBDiscordId: joined.match.playerBDiscordId,
+      moderatorRoleIds: policy.moderatorRoleIds,
+      rolesCache: textChannel.guild?.roles?.cache ?? null,
+    });
 
     await thread.send({
-      content: `<@${joined.match.playerADiscordId}> <@${joined.match.playerBDiscordId}>${modRoleMentions ? ` ${modRoleMentions}` : ''}`,
+      content: mentionLine,
       embeds: [
         buildMatchBriefingEmbed({
           match: joined.match,
@@ -366,6 +400,7 @@ export async function handleMatchButtonInteraction(params: {
     customId.startsWith(MATCH_ROUND_WIN_B_PREFIX) ||
     customId.startsWith(MATCH_ROUND_DRAW_PREFIX) ||
     customId.startsWith(MATCH_ROUND_CONFIRM_PREFIX) ||
+    customId.startsWith(MATCH_ROUND_CANCEL_PREFIX) ||
     customId.startsWith(MATCH_CLIP_MODAL_OPEN_PREFIX);
 
   if (!isMatchButton) return false;
@@ -658,10 +693,41 @@ export async function handleMatchButtonInteraction(params: {
 
     if (customId.startsWith(MATCH_DC_BUTTON_PREFIX)) {
       const matchCode = customId.slice(MATCH_DC_BUTTON_PREFIX.length);
-      await interaction.reply({
-        content: `if u lagged out, run \`/match-disconnect match_id:${matchCode} round:<1|2|3> video_url:<medal or yt link>\` (1 redo max per player, 2nd dc counts as forfeit)`,
-        flags: MessageFlags.Ephemeral,
-      });
+      const match = await matchmakingService.findMatchByCode(
+        interaction.guildId,
+        matchCode,
+      );
+      if (!match || match.status !== 'IN_PROGRESS') {
+        await interaction.reply({
+          content: match
+            ? `cant claim a disconnect redo when match is ${match.status.toLowerCase().replaceAll('_', ' ')}`
+            : `couldnt find match \`${matchCode}\``,
+          flags: MessageFlags.Ephemeral,
+        });
+        return true;
+      }
+      const modal = new ModalBuilder()
+        .setCustomId(`${MATCH_DC_MODAL_SUBMIT_PREFIX}${matchCode}`)
+        .setTitle(`Disconnect Redo - Match #${matchCode}`);
+      const roundInput = new TextInputBuilder()
+        .setCustomId(MATCH_DC_ROUND_INPUT_ID)
+        .setLabel('Round Number (1, 2, or 3)')
+        .setPlaceholder('1')
+        .setStyle(TextInputStyle.Short)
+        .setMinLength(1)
+        .setMaxLength(1)
+        .setRequired(true);
+      const urlInput = new TextInputBuilder()
+        .setCustomId(MATCH_DC_VIDEO_URL_INPUT_ID)
+        .setLabel('Proof Clip URL (Medal.tv or YouTube)')
+        .setPlaceholder('https://medal.tv/games/... or https://youtu.be/...')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true);
+      modal.addComponents(
+        new ActionRowBuilder<TextInputBuilder>().addComponents(roundInput),
+        new ActionRowBuilder<TextInputBuilder>().addComponents(urlInput),
+      );
+      await interaction.showModal(modal);
       return true;
     }
 
@@ -693,21 +759,25 @@ export async function handleMatchButtonInteraction(params: {
       return true;
     }
 
-    // Live Round-by-Round claim or confirm buttons
+    // Live Round-by-Round claim, confirm, or cancel/disagree buttons
     if (
       customId.startsWith(MATCH_ROUND_WIN_A_PREFIX) ||
       customId.startsWith(MATCH_ROUND_WIN_B_PREFIX) ||
-      customId.startsWith(MATCH_ROUND_CONFIRM_PREFIX)
+      customId.startsWith(MATCH_ROUND_CONFIRM_PREFIX) ||
+      customId.startsWith(MATCH_ROUND_CANCEL_PREFIX)
     ) {
       await interaction.deferUpdate();
       const isConfirm = customId.startsWith(MATCH_ROUND_CONFIRM_PREFIX);
+      const isCancel = customId.startsWith(MATCH_ROUND_CANCEL_PREFIX);
       const prefix = isConfirm
         ? MATCH_ROUND_CONFIRM_PREFIX
-        : customId.startsWith(MATCH_ROUND_WIN_A_PREFIX)
-          ? MATCH_ROUND_WIN_A_PREFIX
-          : customId.startsWith(MATCH_ROUND_WIN_B_PREFIX)
-            ? MATCH_ROUND_WIN_B_PREFIX
-            : MATCH_ROUND_DRAW_PREFIX;
+        : isCancel
+          ? MATCH_ROUND_CANCEL_PREFIX
+          : customId.startsWith(MATCH_ROUND_WIN_A_PREFIX)
+            ? MATCH_ROUND_WIN_A_PREFIX
+            : customId.startsWith(MATCH_ROUND_WIN_B_PREFIX)
+              ? MATCH_ROUND_WIN_B_PREFIX
+              : MATCH_ROUND_DRAW_PREFIX;
 
       const [matchCode, roundRaw] = customId.slice(prefix.length).split(':');
       const roundNumber = Number(roundRaw) as 1 | 2 | 3;
@@ -722,18 +792,33 @@ export async function handleMatchButtonInteraction(params: {
             actorDiscordId: interaction.user.id,
             roundNumber,
           })
-        : await matchmakingService.recordRoundClaim({
-            guildId: interaction.guildId,
-            matchCode,
-            actorDiscordId: interaction.user.id,
-            roundNumber,
-            claimedOutcome:
-              prefix === MATCH_ROUND_WIN_A_PREFIX
-                ? 'A'
-                : prefix === MATCH_ROUND_WIN_B_PREFIX
-                  ? 'B'
-                  : 'DRAW',
-          });
+        : isCancel
+          ? await matchmakingService.cancelPendingRound({
+              guildId: interaction.guildId,
+              matchCode,
+              actorDiscordId: interaction.user.id,
+              roundNumber,
+            })
+          : await matchmakingService.recordRoundClaim({
+              guildId: interaction.guildId,
+              matchCode,
+              actorDiscordId: interaction.user.id,
+              roundNumber,
+              claimedOutcome:
+                prefix === MATCH_ROUND_WIN_A_PREFIX
+                  ? 'A'
+                  : prefix === MATCH_ROUND_WIN_B_PREFIX
+                    ? 'B'
+                    : 'DRAW',
+            });
+
+      if (res.lockedImmediately) {
+        const attr = roundAttributionCache.get(res.match.id) ?? {};
+        attr[roundNumber] = isConfirm
+          ? `(confirmed by <@${interaction.user.id}>)`
+          : `(conceded by <@${interaction.user.id}>)`;
+        roundAttributionCache.set(res.match.id, attr);
+      }
 
       const [userA, userB] = await Promise.all([
         client.users.fetch(res.match.playerADiscordId).catch(() => null),
@@ -750,6 +835,7 @@ export async function handleMatchButtonInteraction(params: {
             match: res.match,
             playerALabel,
             playerBLabel,
+            roundAttribution: roundAttributionCache.get(res.match.id),
           }),
         ],
         components: buildRoundTrackerButtons({
@@ -1297,6 +1383,67 @@ export async function handleMatchClipModalSubmit(params: {
         : 'couldnt finalize match with that clip, try again';
     if (!(err instanceof DomainError)) {
       logger.error({ err, matchCode }, 'Unhandled error in match clip modal submit');
+    }
+    await interaction.editReply({ content: msg });
+    return true;
+  }
+}
+
+export async function handleMatchDisconnectModalSubmit(params: {
+  interaction: ModalSubmitInteraction;
+  matchmakingService: MatchmakingService;
+  logger: Logger;
+}): Promise<boolean> {
+  const { interaction, matchmakingService, logger } = params;
+  if (!interaction.customId.startsWith(MATCH_DC_MODAL_SUBMIT_PREFIX)) {
+    return false;
+  }
+  if (!interaction.guildId) {
+    return true;
+  }
+
+  const matchCode = interaction.customId.slice(MATCH_DC_MODAL_SUBMIT_PREFIX.length);
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const roundRaw = interaction.fields.getTextInputValue(MATCH_DC_ROUND_INPUT_ID).trim();
+  const roundNumber = Number(roundRaw);
+  const videoUrl = interaction.fields.getTextInputValue(MATCH_DC_VIDEO_URL_INPUT_ID).trim();
+
+  if (!Number.isInteger(roundNumber) || roundNumber < 1 || roundNumber > 3) {
+    await interaction.editReply({
+      content: 'round number must be 1, 2, or 3',
+    });
+    return true;
+  }
+
+  try {
+    const res = await matchmakingService.claimDisconnectRedo({
+      guildId: interaction.guildId,
+      matchCode,
+      claimedByDiscordId: interaction.user.id,
+      roundNumber,
+      videoUrl,
+    });
+
+    if (res.triggeredForfeit && res.forfeit) {
+      const banUnix = Math.floor(res.forfeit.queueBan.expiresAt.getTime() / 1000);
+      await interaction.editReply({
+        content: `2nd disconnect logged for <@${interaction.user.id}> in \`${res.match.matchCode}\` -> auto forfeit (0-3) to <@${res.forfeit.winnerDiscordId}>. offender queue banned until <t:${banUnix}:R>`,
+      });
+      return true;
+    }
+
+    await interaction.editReply({
+      content: `disconnect redo logged for **round ${res.roundNumber}** of match \`${res.match.matchCode}\` (1/1 used). replay only round ${res.roundNumber}, earlier rounds stay locked\nproof: ${res.videoUrl}`,
+    });
+    return true;
+  } catch (err) {
+    const msg =
+      err instanceof DomainError
+        ? err.message
+        : 'couldnt log that disconnect redo, try again';
+    if (!(err instanceof DomainError)) {
+      logger.error({ err, matchCode }, 'Unhandled error in disconnect modal submit');
     }
     await interaction.editReply({ content: msg });
     return true;

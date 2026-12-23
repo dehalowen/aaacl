@@ -42,9 +42,13 @@ export const MATCH_ROUND_WIN_A_PREFIX = 'aacl:match:rwa:';
 export const MATCH_ROUND_WIN_B_PREFIX = 'aacl:match:rwb:';
 export const MATCH_ROUND_DRAW_PREFIX = 'aacl:match:rdraw:';
 export const MATCH_ROUND_CONFIRM_PREFIX = 'aacl:match:rconf:';
+export const MATCH_ROUND_CANCEL_PREFIX = 'aacl:match:rcan:';
 export const MATCH_CLIP_MODAL_OPEN_PREFIX = 'aacl:match:clipopen:';
 export const MATCH_CLIP_MODAL_SUBMIT_PREFIX = 'aacl:match:clipsub:';
 export const MATCH_CLIP_URL_INPUT_ID = 'clip_url';
+export const MATCH_DC_MODAL_SUBMIT_PREFIX = 'aacl:match:dcsub:';
+export const MATCH_DC_ROUND_INPUT_ID = 'dc_round';
+export const MATCH_DC_VIDEO_URL_INPUT_ID = 'dc_video_url';
 
 export function formatCasualRank(
   rank: Pick<RankTierDefinition, 'rankNumber' | 'name'>,
@@ -510,8 +514,15 @@ export function buildRoundTrackerEmbed(params: {
   match: Match;
   playerALabel: string;
   playerBLabel: string;
+  roundAttribution?: Partial<Record<1 | 2 | 3, string>>;
 }): EmbedBuilder {
-  const { match, playerALabel, playerBLabel } = params;
+  const { match, playerALabel, playerBLabel, roundAttribution } = params;
+  const fmtRound = (n: 1 | 2 | 3, res: Match['round1Result']): string => {
+    const base = formatRoundOutcomeLabel(res, playerALabel, playerBLabel);
+    const note = res && roundAttribution?.[n] ? ` ${roundAttribution[n]}` : '';
+    return `${base}${note}`;
+  };
+
   let scoreA = 0;
   let scoreB = 0;
   for (const r of [match.round1Result, match.round2Result, match.round3Result]) {
@@ -529,9 +540,9 @@ export function buildRoundTrackerEmbed(params: {
     match.round3Result !== null;
 
   const lines = [
-    `**Round 1:** ${formatRoundOutcomeLabel(match.round1Result, playerALabel, playerBLabel)}`,
-    `**Round 2:** ${formatRoundOutcomeLabel(match.round2Result, playerALabel, playerBLabel)}`,
-    `**Round 3:** ${formatRoundOutcomeLabel(match.round3Result, playerALabel, playerBLabel)}`,
+    `**Round 1:** ${fmtRound(1, match.round1Result)}`,
+    `**Round 2:** ${fmtRound(2, match.round2Result)}`,
+    `**Round 3:** ${fmtRound(3, match.round3Result)}`,
     '',
     `**Score:** ${playerALabel} \`${scoreA}\` - \`${scoreB}\` ${playerBLabel}`,
   ];
@@ -630,6 +641,11 @@ export function buildRoundTrackerButtons(params: {
           .setStyle(ButtonStyle.Success)
           .setEmoji('✅'),
         new ButtonBuilder()
+          .setCustomId(`${MATCH_ROUND_CANCEL_PREFIX}${match.matchCode}:${activeRound}`)
+          .setLabel('Cancel / Disagree')
+          .setStyle(ButtonStyle.Secondary)
+          .setEmoji('❌'),
+        new ButtonBuilder()
           .setCustomId(`${MATCH_REPORT_BUTTON_PREFIX}${match.matchCode}`)
           .setLabel('Report')
           .setStyle(ButtonStyle.Danger)
@@ -646,10 +662,12 @@ export function buildRoundTrackerButtons(params: {
       new ButtonBuilder()
         .setCustomId(`${MATCH_ROUND_WIN_A_PREFIX}${match.matchCode}:${activeRound}`)
         .setLabel(`${shortA} Won R${activeRound}`)
+        .setEmoji('🏆')
         .setStyle(ButtonStyle.Primary),
       new ButtonBuilder()
         .setCustomId(`${MATCH_ROUND_WIN_B_PREFIX}${match.matchCode}:${activeRound}`)
         .setLabel(`${shortB} Won R${activeRound}`)
+        .setEmoji('🏆')
         .setStyle(ButtonStyle.Primary),
     ),
   ];

@@ -1870,6 +1870,62 @@ export class MatchmakingService {
     };
   }
 
+  async cancelPendingRound(params: {
+    guildId: string;
+    matchCode: string;
+    actorDiscordId: string;
+    roundNumber: 1 | 2 | 3;
+  }): Promise<RoundTrackerActionResult> {
+    if (!this.store.updateRoundTrackerState) {
+      throw new Error('MatchStore does not support updateRoundTrackerState');
+    }
+    const match = await this.store.findMatchByCode(params.guildId, params.matchCode);
+    if (!match || !match.playerBDiscordId) {
+      throw new NotFoundError('couldnt find that active match', 'MATCH_NOT_FOUND');
+    }
+    if (match.status !== 'IN_PROGRESS') {
+      throw new ConflictError(
+        `match is already ${match.status.toLowerCase().replaceAll('_', ' ')}`,
+        'INVALID_MATCH_STATE',
+      );
+    }
+
+    const isParticipant =
+      match.playerADiscordId === params.actorDiscordId ||
+      match.playerBDiscordId === params.actorDiscordId;
+    if (!isParticipant) {
+      throw new AuthorizationError('ur not in this match', 'NOT_MATCH_PARTICIPANT');
+    }
+
+    if (
+      match.pendingRoundNumber !== params.roundNumber ||
+      !match.pendingRoundClaim ||
+      !match.pendingRoundClaimedBy
+    ) {
+      throw new ConflictError(
+        `round ${params.roundNumber} has no pending claim to cancel`,
+        'NO_PENDING_ROUND',
+      );
+    }
+
+    const updated = await this.store.updateRoundTrackerState(match.id, {
+      pendingRoundNumber: null,
+      pendingRoundClaim: null,
+      pendingRoundClaimedBy: null,
+    });
+
+    const next = computeRoundScores(updated);
+    return {
+      match: updated,
+      activeRound: next.activeRound,
+      allRoundsLocked: next.allRoundsLocked,
+      lockedImmediately: false,
+      needsOpponentConfirm: false,
+      scoreA: next.scoreA,
+      scoreB: next.scoreB,
+    };
+  }
+
   async submitClipAndFinalizeRoundMatch(params: {
     guildId: string;
     matchCode: string;

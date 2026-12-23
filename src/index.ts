@@ -105,6 +105,7 @@ import {
   archiveMatchThreadSafe,
   handleMatchButtonInteraction,
   handleMatchClipModalSubmit,
+  handleMatchDisconnectModalSubmit,
   provisionPrivateMatchThread,
 } from './modules/matches/match-discord.handlers.js';
 import {
@@ -1409,6 +1410,13 @@ async function bootstrap(): Promise<void> {
             publicBaseUrl: env.PUBLIC_BASE_URL,
           });
           if (handledClipModal) return;
+
+          const handledDcModal = await handleMatchDisconnectModalSubmit({
+            interaction,
+            matchmakingService,
+            logger,
+          });
+          if (handledDcModal) return;
         }
 
         if (discordClient) {
