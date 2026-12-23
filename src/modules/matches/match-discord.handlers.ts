@@ -785,65 +785,107 @@ export async function handleMatchButtonInteraction(params: {
         return true;
       }
 
-      const res = isConfirm
-        ? await matchmakingService.confirmPendingRound({
-            guildId: interaction.guildId,
-            matchCode,
-            actorDiscordId: interaction.user.id,
-            roundNumber,
-          })
-        : isCancel
-          ? await matchmakingService.cancelPendingRound({
+      try {
+        const res = isConfirm
+          ? await matchmakingService.confirmPendingRound({
               guildId: interaction.guildId,
               matchCode,
               actorDiscordId: interaction.user.id,
               roundNumber,
             })
-          : await matchmakingService.recordRoundClaim({
-              guildId: interaction.guildId,
-              matchCode,
-              actorDiscordId: interaction.user.id,
-              roundNumber,
-              claimedOutcome:
-                prefix === MATCH_ROUND_WIN_A_PREFIX
-                  ? 'A'
-                  : prefix === MATCH_ROUND_WIN_B_PREFIX
-                    ? 'B'
-                    : 'DRAW',
-            });
+          : isCancel
+            ? await matchmakingService.cancelPendingRound({
+                guildId: interaction.guildId,
+                matchCode,
+                actorDiscordId: interaction.user.id,
+                roundNumber,
+              })
+            : await matchmakingService.recordRoundClaim({
+                guildId: interaction.guildId,
+                matchCode,
+                actorDiscordId: interaction.user.id,
+                roundNumber,
+                claimedOutcome:
+                  prefix === MATCH_ROUND_WIN_A_PREFIX
+                    ? 'A'
+                    : prefix === MATCH_ROUND_WIN_B_PREFIX
+                      ? 'B'
+                      : 'DRAW',
+              });
 
-      if (res.lockedImmediately) {
-        const attr = roundAttributionCache.get(res.match.id) ?? {};
-        attr[roundNumber] = isConfirm
-          ? `(confirmed by <@${interaction.user.id}>)`
-          : `(conceded by <@${interaction.user.id}>)`;
-        roundAttributionCache.set(res.match.id, attr);
-      }
+        if (res.lockedImmediately) {
+          const attr = roundAttributionCache.get(res.match.id) ?? {};
+          attr[roundNumber] = `(confirmed by <@${interaction.user.id}>)`;
+          roundAttributionCache.set(res.match.id, attr);
+        }
 
-      const [userA, userB] = await Promise.all([
-        client.users.fetch(res.match.playerADiscordId).catch(() => null),
-        res.match.playerBDiscordId
-          ? client.users.fetch(res.match.playerBDiscordId).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      const playerALabel = userA?.username ?? 'Player 1';
-      const playerBLabel = userB?.username ?? 'Player 2';
+        const [userA, userB] = await Promise.all([
+          client.users.fetch(res.match.playerADiscordId).catch(() => null),
+          res.match.playerBDiscordId
+            ? client.users.fetch(res.match.playerBDiscordId).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        const playerALabel = userA?.username ?? 'Player 1';
+        const playerBLabel = userB?.username ?? 'Player 2';
 
-      await interaction.editReply({
-        embeds: [
-          buildRoundTrackerEmbed({
+        await interaction.editReply({
+          embeds: [
+            buildRoundTrackerEmbed({
+              match: res.match,
+              playerALabel,
+              playerBLabel,
+              roundAttribution: roundAttributionCache.get(res.match.id),
+            }),
+          ],
+          components: buildRoundTrackerButtons({
             match: res.match,
             playerALabel,
             playerBLabel,
-            roundAttribution: roundAttributionCache.get(res.match.id),
           }),
-        ],
-        components: buildRoundTrackerButtons({
-          match: res.match,
-          playerALabel,
-          playerBLabel,
-        }),
-      });
+        });
+      } catch (err) {
+        // Self-healing stale tracker guard: re-sync tracker UI with real DB state
+        if (err instanceof DomainError) {
+          const latest = await matchmakingService
+            .findMatchByCode(interaction.guildId, matchCode)
+            .catch(() => null);
+          if (latest) {
+            const [userA, userB] = await Promise.all([
+              client.users.fetch(latest.playerADiscordId).catch(() => null),
+              latest.playerBDiscordId
+                ? client.users.fetch(latest.playerBDiscordId).catch(() => null)
+                : Promise.resolve(null),
+            ]);
+            const playerALabel = userA?.username ?? 'Player 1';
+            const playerBLabel = userB?.username ?? 'Player 2';
+            await interaction
+              .editReply({
+                embeds: [
+                  buildRoundTrackerEmbed({
+                    match: latest,
+                    playerALabel,
+                    playerBLabel,
+                    roundAttribution: roundAttributionCache.get(latest.id),
+                  }),
+                ],
+                components: buildRoundTrackerButtons({
+                  match: latest,
+                  playerALabel,
+                  playerBLabel,
+                }),
+              })
+              .catch(() => undefined);
+          }
+          await interaction
+            .followUp({
+              content: err.message,
+              flags: MessageFlags.Ephemeral,
+            })
+            .catch(() => undefined);
+          return true;
+        }
+        throw err;
+      }
       return true;
     }
 
@@ -1389,12 +1431,59 @@ export async function handleMatchClipModalSubmit(params: {
   }
 }
 
+export async function refreshRoundTrackerMessageSafe(params: {
+  client?: Client | null;
+  match: Match;
+  logger: Logger;
+}): Promise<boolean> {
+  const { client, match, logger } = params;
+  if (!client || !client.isReady() || !match.threadId || !match.roundTrackerMessageId) {
+    return false;
+  }
+  try {
+    const ch = await client.channels.fetch(match.threadId).catch(() => null);
+    if (!ch || !ch.isTextBased() || !('messages' in ch)) return false;
+    const msg = await (ch as TextChannel).messages
+      .fetch(match.roundTrackerMessageId)
+      .catch(() => null);
+    if (!msg) return false;
+    const [userA, userB] = await Promise.all([
+      client.users.fetch(match.playerADiscordId).catch(() => null),
+      match.playerBDiscordId
+        ? client.users.fetch(match.playerBDiscordId).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const playerALabel = userA?.username ?? 'Player 1';
+    const playerBLabel = userB?.username ?? 'Player 2';
+    await msg.edit({
+      embeds: [
+        buildRoundTrackerEmbed({
+          match,
+          playerALabel,
+          playerBLabel,
+          roundAttribution: roundAttributionCache.get(match.id),
+        }),
+      ],
+      components: buildRoundTrackerButtons({
+        match,
+        playerALabel,
+        playerBLabel,
+      }),
+    });
+    return true;
+  } catch (err) {
+    logger.warn({ err, matchCode: match.matchCode }, 'Failed to refresh round tracker message');
+    return false;
+  }
+}
+
 export async function handleMatchDisconnectModalSubmit(params: {
   interaction: ModalSubmitInteraction;
+  client?: Client | null;
   matchmakingService: MatchmakingService;
   logger: Logger;
 }): Promise<boolean> {
-  const { interaction, matchmakingService, logger } = params;
+  const { interaction, client, matchmakingService, logger } = params;
   if (!interaction.customId.startsWith(MATCH_DC_MODAL_SUBMIT_PREFIX)) {
     return false;
   }
@@ -1425,16 +1514,35 @@ export async function handleMatchDisconnectModalSubmit(params: {
       videoUrl,
     });
 
-    if (res.triggeredForfeit && res.forfeit) {
-      const banUnix = Math.floor(res.forfeit.queueBan.expiresAt.getTime() / 1000);
-      await interaction.editReply({
-        content: `2nd disconnect logged for <@${interaction.user.id}> in \`${res.match.matchCode}\` -> auto forfeit (0-3) to <@${res.forfeit.winnerDiscordId}>. offender queue banned until <t:${banUnix}:R>`,
-      });
-      return true;
+    const publicMessage =
+      res.triggeredForfeit && res.forfeit
+        ? (() => {
+            const banUnix = Math.floor(res.forfeit.queueBan.expiresAt.getTime() / 1000);
+            return `⚠️ 2nd disconnect logged for <@${interaction.user.id}> in \`${res.match.matchCode}\` -> auto forfeit (0-3) to <@${res.forfeit.winnerDiscordId}>. offender queue banned until <t:${banUnix}:R>\nproof: ${res.videoUrl}`;
+          })()
+        : `🔄 disconnect redo logged by <@${interaction.user.id}> for **round ${res.roundNumber}** of match \`${res.match.matchCode}\` (1/1 used). replay only round ${res.roundNumber}, earlier rounds stay locked\nproof: ${res.videoUrl}`;
+
+    // Post publicly in the match thread so BOTH players and staff see the proof link
+    if (interaction.channel && interaction.channel.isTextBased() && 'send' in interaction.channel) {
+      await (interaction.channel as TextChannel).send({ content: publicMessage });
+    } else if (client?.isReady() && res.match.threadId) {
+      const ch = await client.channels.fetch(res.match.threadId).catch(() => null);
+      if (ch && ch.isTextBased() && 'send' in ch) {
+        await (ch as TextChannel).send({ content: publicMessage });
+      }
     }
 
+    // Immediately refresh the Live Round Tracker message to clear stale Confirm/Cancel buttons
+    await refreshRoundTrackerMessageSafe({
+      client,
+      match: res.match,
+      logger,
+    });
+
     await interaction.editReply({
-      content: `disconnect redo logged for **round ${res.roundNumber}** of match \`${res.match.matchCode}\` (1/1 used). replay only round ${res.roundNumber}, earlier rounds stay locked\nproof: ${res.videoUrl}`,
+      content: res.triggeredForfeit
+        ? `2nd disconnect logged in <#${res.match.threadId ?? interaction.channelId}> (auto forfeit applied).`
+        : `disconnect redo posted in thread and round ${res.roundNumber} tracker refreshed.`,
     });
     return true;
   } catch (err) {

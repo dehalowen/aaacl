@@ -1413,6 +1413,7 @@ async function bootstrap(): Promise<void> {
 
           const handledDcModal = await handleMatchDisconnectModalSubmit({
             interaction,
+            client: discordClient,
             matchmakingService,
             logger,
           });

@@ -1629,12 +1629,13 @@ export class MatchmakingService {
     }
 
     // Clear any unconfirmed pending claim on the disconnected round while preserving locked rounds
+    let finalMatch = recorded.match;
     if (
       !recorded.triggeredForfeit &&
       this.store.updateRoundTrackerState &&
       match.pendingRoundNumber === params.roundNumber
     ) {
-      await this.store.updateRoundTrackerState(match.id, {
+      finalMatch = await this.store.updateRoundTrackerState(match.id, {
         pendingRoundNumber: null,
         pendingRoundClaim: null,
         pendingRoundClaimedBy: null,
@@ -1642,7 +1643,7 @@ export class MatchmakingService {
     }
 
     return {
-      match: recorded.match,
+      match: finalMatch,
       roundNumber: params.roundNumber,
       redoCount: recorded.redoCount,
       videoUrl: validated.rawUrl,
@@ -1759,41 +1760,21 @@ export class MatchmakingService {
       throw new ValidationError(`u need to score round ${state.activeRound} first`);
     }
 
-    // Smart Lock Logic: if the loser concedes (A clicks B Won, or B clicks A Won), lock IMMEDIATELY
-    const loserConceded =
-      (isA && params.claimedOutcome === 'B') ||
-      (isB && params.claimedOutcome === 'A');
-
-    let updated: Match;
-    if (loserConceded) {
-      const roundField =
-        params.roundNumber === 1
-          ? { round1Result: params.claimedOutcome }
-          : params.roundNumber === 2
-            ? { round2Result: params.claimedOutcome }
-            : { round3Result: params.claimedOutcome };
-
-      updated = await this.store.updateRoundTrackerState(match.id, {
-        ...roundField,
-        pendingRoundNumber: null,
-        pendingRoundClaim: null,
-        pendingRoundClaimedBy: null,
-      });
-    } else {
-      updated = await this.store.updateRoundTrackerState(match.id, {
-        pendingRoundNumber: params.roundNumber,
-        pendingRoundClaim: params.claimedOutcome,
-        pendingRoundClaimedBy: params.actorDiscordId,
-      });
-    }
+    // Symmetric 2-step confirmation: EVERY round claim enters pending so a single misclick
+    // can never permanently lock a round. Either player can cancel before opponent confirms.
+    const updated = await this.store.updateRoundTrackerState(match.id, {
+      pendingRoundNumber: params.roundNumber,
+      pendingRoundClaim: params.claimedOutcome,
+      pendingRoundClaimedBy: params.actorDiscordId,
+    });
 
     const next = computeRoundScores(updated);
     return {
       match: updated,
       activeRound: next.activeRound,
       allRoundsLocked: next.allRoundsLocked,
-      lockedImmediately: loserConceded,
-      needsOpponentConfirm: !loserConceded,
+      lockedImmediately: false,
+      needsOpponentConfirm: true,
       scoreA: next.scoreA,
       scoreB: next.scoreB,
     };

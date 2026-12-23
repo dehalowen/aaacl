@@ -319,7 +319,7 @@ describe('Phase 24: Round tracker, Disconnect Redo modal & ghost pings', () => {
     expect(getMatch().round1Result).toBeNull();
     expect(editReply).toHaveBeenCalledWith(
       expect.objectContaining({
-        content: expect.stringContaining('disconnect redo logged for **round 1**'),
+        content: expect.stringContaining('disconnect redo posted in thread and round 1 tracker refreshed'),
       }),
     );
   });

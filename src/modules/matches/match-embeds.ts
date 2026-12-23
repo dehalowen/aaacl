@@ -580,7 +580,7 @@ export function buildRoundTrackerEmbed(params: {
       match.round1Result === null ? 1 : match.round2Result === null ? 2 : 3;
     lines.push(
       '',
-      `play all 3 rounds even at 2-0. tap who won **Round ${nextRound}** (if the loser clicks, it locks right away)`,
+      `play all 3 rounds even at 2-0. tap who won **Round ${nextRound}** (opponent must confirm, either player can cancel before confirm)`,
     );
   }
 

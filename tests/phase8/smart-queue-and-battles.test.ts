@@ -762,15 +762,22 @@ describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and
       }),
     ).rejects.toThrow(/video clip is required/i);
 
-    // Round 1: Loser (p2) concedes -> locks IMMEDIATELY!
-    const r1 = await mm.recordRoundClaim({
+    // Round 1: Symmetric 2-step confirmation (p2 clicks A -> p1 confirms)
+    const r1Claim = await mm.recordRoundClaim({
       guildId,
       matchCode: joined.match.matchCode,
       actorDiscordId: 'p2',
       roundNumber: 1,
       claimedOutcome: 'A',
     });
-    expect(r1.lockedImmediately).toBe(true);
+    expect(r1Claim.lockedImmediately).toBe(false);
+    expect(r1Claim.needsOpponentConfirm).toBe(true);
+    const r1 = await mm.confirmPendingRound({
+      guildId,
+      matchCode: joined.match.matchCode,
+      actorDiscordId: 'p1',
+      roundNumber: 1,
+    });
     expect(r1.activeRound).toBe(2);
 
     // Round 2: Winner (p1) claims own win -> requires opponent confirm
@@ -799,13 +806,19 @@ describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and
     });
     expect(r2Done.activeRound).toBe(3); // Must still play Round 3 even at 2-0!
 
-    // Round 3: p1 concedes to p2 -> auto-locks immediately (decisive 2 - 1, no draws)
-    const r3Done = await mm.recordRoundClaim({
+    // Round 3: p1 claims B -> p2 confirms (decisive 2 - 1, no draws)
+    await mm.recordRoundClaim({
       guildId,
       matchCode: joined.match.matchCode,
       actorDiscordId: 'p1',
       roundNumber: 3,
       claimedOutcome: 'B',
+    });
+    const r3Done = await mm.confirmPendingRound({
+      guildId,
+      matchCode: joined.match.matchCode,
+      actorDiscordId: 'p2',
+      roundNumber: 3,
     });
     expect(r3Done.allRoundsLocked).toBe(true);
     expect(r3Done.scoreA).toBe(2);
@@ -867,8 +880,11 @@ describe('Phase 8: Smart #1v1-search Queue, Mandatory Video + Round Tracker, and
       now: new Date(t0.getTime() + 300_000),
     });
     await mm.recordRoundClaim({ guildId, matchCode: match2.match.matchCode, actorDiscordId: 'p2', roundNumber: 1, claimedOutcome: 'A' });
+    await mm.confirmPendingRound({ guildId, matchCode: match2.match.matchCode, actorDiscordId: 'p1', roundNumber: 1 });
     await mm.recordRoundClaim({ guildId, matchCode: match2.match.matchCode, actorDiscordId: 'p2', roundNumber: 2, claimedOutcome: 'A' });
+    await mm.confirmPendingRound({ guildId, matchCode: match2.match.matchCode, actorDiscordId: 'p1', roundNumber: 2 });
     await mm.recordRoundClaim({ guildId, matchCode: match2.match.matchCode, actorDiscordId: 'p2', roundNumber: 3, claimedOutcome: 'A' });
+    await mm.confirmPendingRound({ guildId, matchCode: match2.match.matchCode, actorDiscordId: 'p1', roundNumber: 3 });
 
     await expect(
       mm.submitClipAndFinalizeRoundMatch({
