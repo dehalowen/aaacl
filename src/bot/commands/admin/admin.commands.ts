@@ -481,7 +481,7 @@ export function createPhase6Commands(
 
   const abilityConfigCommand: HybridCommandDefinition = {
     name: 'ability-config',
-    description: 'manage the mirror ability pool for /1vs1-create',
+    description: 'manage the ability pool for #1v1-search and /1v1 duels',
     accessLevel: 'FOUNDER',
     sensitiveStaffOnly: true,
     subcommands: [
@@ -782,7 +782,7 @@ export function createPhase6Commands(
             name: 'how 1v1s work',
             value: [
               `1. verify ur roblox account with \`/verify\` (account must be at least ${c.minRobloxAccountAgeDays}d old)`,
-              '2. run `/1vs1-create` (`?1v1`) and pick the mirror ability (u get a 10-digit match id)',
+              '2. queue in `#1v1-search` or challenge someone directly with `/1v1 @player`',
               '3. once someone hits Join Match, head into the private match thread',
               '4. play all 3 rounds even if its 2-0',
               `5. post the score with \`/1vs1-results\` (\`?res\`), opponent has ${c.confirmTimeoutMinutes}m to confirm`,

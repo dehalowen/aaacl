@@ -3,8 +3,6 @@ import type { HybridCommandDefinition } from '../types.js';
 import {
   buildMatchResultButtons,
   buildMatchResultEmbed,
-  buildSearchRequestButtons,
-  buildSearchRequestEmbed,
 } from '../../../modules/matches/match-embeds.js';
 import type {
   MatchJoinedResult,
@@ -34,90 +32,6 @@ export function createMatchCommands(
   matchmakingService: MatchmakingService,
   hooks: MatchCommandHooks = {},
 ): HybridCommandDefinition[] {
-  const createMatchCommand: HybridCommandDefinition = {
-    name: '1vs1-create',
-    aliases: ['play'],
-    description: 'open a new 1v1 match',
-    accessLevel: 'VERIFIED_PLAYER',
-    options: [
-      {
-        name: 'ability',
-        description: 'ability to play (F2P or P2W)',
-        type: 'string',
-        required: true,
-        autocomplete: true,
-      },
-      {
-        name: 'mode',
-        description: 'matchup type (F2P vs F2P, P2W vs P2W, or P2W vs F2P)',
-        type: 'string',
-        required: false,
-        choices: [
-          { name: 'F2P vs F2P', value: 'F2P_VS_F2P' },
-          { name: 'P2W vs P2W', value: 'P2W_VS_P2W' },
-          { name: 'P2W vs F2P', value: 'P2W_VS_F2P' },
-        ],
-      },
-      {
-        name: 'opponent_ability',
-        description: 'optional second ability for P2W vs F2P',
-        type: 'string',
-        required: false,
-        autocomplete: true,
-      },
-    ],
-    async autocomplete(ctx) {
-      if (
-        ctx.focusedOptionName === 'ability' ||
-        ctx.focusedOptionName === 'opponent_ability'
-      ) {
-        return matchmakingService.autocompleteAbilities(
-          ctx.guildId,
-          ctx.focusedValue,
-        );
-      }
-      return [];
-    },
-    async execute(ctx) {
-      const abilityInput = String(ctx.args.ability ?? '');
-      const matchMode =
-        typeof ctx.args.mode === 'string' && ctx.args.mode.trim().length > 0
-          ? ctx.args.mode.trim()
-          : undefined;
-      const opponentAbilityInput =
-        typeof ctx.args.opponent_ability === 'string' &&
-        ctx.args.opponent_ability.trim().length > 0
-          ? ctx.args.opponent_ability.trim()
-          : undefined;
-      const created = await matchmakingService.createMatchRequest({
-        guildId: ctx.guildId,
-        creatorDiscordId: ctx.actorDiscordId,
-        abilityInput,
-        matchMode,
-        opponentAbilityInput,
-        channelId: ctx.channelId,
-      });
-
-      const sent = await ctx.reply({
-        embeds: [
-          buildSearchRequestEmbed({
-            match: created.match,
-            creator: created.creatorStats,
-          }),
-        ],
-        components: buildSearchRequestButtons(created.match.matchCode, false),
-      });
-
-      if (sent?.messageId) {
-        await matchmakingService.attachSearchMessage(
-          created.match.id,
-          ctx.channelId,
-          sent.messageId,
-        );
-      }
-    },
-  };
-
   const joinMatchCommand: HybridCommandDefinition = {
     name: '1vs1-join',
     aliases: ['join'],
@@ -545,7 +459,6 @@ export function createMatchCommands(
   };
 
   return [
-    createMatchCommand,
     joinMatchCommand,
     cancelMatchCommand,
     resultsCommand,

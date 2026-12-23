@@ -1363,34 +1363,17 @@ describe('Phase 4: Matchmaking Queue, 10-Digit ID, 2-Col Results, 30m Timer & Di
     expect(matchStore.queueBans).toHaveLength(1);
   });
 
-  it('supports dual / and ? routing plus Discord autocomplete for abilities and active match_ids', async () => {
-    // Autocomplete abilities on /1vs1-create
-    const createCmd = registry.resolve('1vs1-create')!;
-    const abilityChoices = await createCmd.autocomplete!({
-      guildId: 'guild_1',
-      actorDiscordId: '100000000000000001',
-      commandName: '1vs1-create',
-      focusedOptionName: 'ability',
-      focusedValue: 'fire',
-    });
-    expect(abilityChoices).toEqual([{ name: 'Fireball [F2P]', value: 'FIREBALL' }]);
+  it('supports dual / and ? routing plus Discord autocomplete for active match_ids (with /1vs1-create retired)', async () => {
+    expect(registry.resolve('1vs1-create')).toBeUndefined();
+    expect(registry.resolve('play')).toBeUndefined();
 
-    // Create via ?play alias (?1v1 is now reserved for direct /1v1 @player duel command)
-    const replies: CommandReplyPayload[] = [];
-    const createRes = await router.route({
-      source: 'prefix',
+    const created = await matchmaking.createMatchRequest({
       guildId: 'guild_1',
-      channelId: 'chan_search',
-      actorDiscordId: '100000000000000001',
-      actorRoleIds: [],
-      commandName: 'play',
-      prefixTokens: ['Fireball'],
-      reply: async (p) => {
-        replies.push(p);
-      },
+      creatorDiscordId: '100000000000000001',
+      abilityInput: 'Fireball',
     });
-    expect(createRes.executed).toBe(true);
-    const createdMatch = Array.from(matchStore.matches.values())[0]!;
+    const createdMatch = created.match;
+    const replies: CommandReplyPayload[] = [];
 
     // Join via /1vs1-join
     await router.route({

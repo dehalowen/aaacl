@@ -408,121 +408,20 @@ export async function handleMatchButtonInteraction(params: {
 
   try {
     if (customId.startsWith(MATCH_JOIN_BUTTON_PREFIX)) {
-      await interaction.deferUpdate();
-      const matchCode = customId.slice(MATCH_JOIN_BUTTON_PREFIX.length);
-      const joined = await matchmakingService.joinMatch({
-        guildId: interaction.guildId,
-        matchCode,
-        joinerDiscordId: interaction.user.id,
-      });
-
-      const policy = await loadGuildPolicy(interaction.guildId);
-      const threadId = await provisionPrivateMatchThread({
-        client,
-        joined,
-        policy,
-        fallbackChannelId: interaction.channelId,
-        matchmakingService,
-        logger,
-      });
-
-      // Atomic rollback if Discord thread creation fails -> prevents zombie matches!
-      if (!threadId) {
-        await matchmakingService.rollbackJoinedMatch(joined.match.id).catch((rbErr) => {
-          logger.error({ rbErr, matchCode }, 'Failed to roll back match after thread creation failure');
-        });
-        await interaction.followUp({
-          content: `Could not create the private 1v1 match thread for \`${matchCode}\` (check bot permissions: Create Private Threads / Send Messages). The match was rolled back to OPEN.`,
-          flags: MessageFlags.Ephemeral,
-        });
-        return true;
-      }
-
-      const updatedMatch = { ...joined.match, threadId };
-
-      // Immediately disable [Join Match] / [Leave Match] on #1vs1-search card
-      await interaction.editReply({
-        embeds: [
-          buildSearchRequestEmbed({
-            match: updatedMatch,
-            creator: joined.playerA,
-            statusLabel: 'active',
-          }),
-        ],
-        components: buildSearchRequestButtons(matchCode, true),
-      });
-
-      await interaction.followUp({
-        content: threadId
-          ? `joined match \`${matchCode}\`, head into <#${threadId}>`
-          : `joined match \`${matchCode}\` vs <@${joined.match.playerADiscordId}>`,
+      await interaction.reply({
+        content:
+          'Open /1vs1-create lobbies have been retired. Use the #1v1-search queue or /1v1 @player to start a 1v1.',
         flags: MessageFlags.Ephemeral,
       });
       return true;
     }
 
     if (customId.startsWith(MATCH_LEAVE_BUTTON_PREFIX)) {
-      const matchCode = customId.slice(MATCH_LEAVE_BUTTON_PREFIX.length);
-      const match = await matchmakingService.findMatchByCode(
-        interaction.guildId,
-        matchCode,
-      );
-      if (!match) {
-        await interaction.reply({
-          content: `No open match \`${matchCode}\` found.`,
-          flags: MessageFlags.Ephemeral,
-        });
-        return true;
-      }
-      if (match.creatorDiscordId !== interaction.user.id) {
-        await interaction.reply({
-          content: 'Only the match creator can leave this open match.',
-          flags: MessageFlags.Ephemeral,
-        });
-        return true;
-      }
-
-      const isSelfZombie =
-        match.status === 'IN_PROGRESS' &&
-        match.playerADiscordId === match.playerBDiscordId;
-      const isThreadlessZombie =
-        match.status === 'IN_PROGRESS' && !match.threadId;
-
-      if (match.status !== 'OPEN' && !isSelfZombie && !isThreadlessZombie) {
-        await interaction.reply({
-          content: 'This match is already active. Use Mutual Cancel or Report inside the match thread.',
-          flags: MessageFlags.Ephemeral,
-        });
-        return true;
-      }
-
-      const expiresAtMs = Date.now() + 5_000;
-      const confirmRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-        new ButtonBuilder()
-          .setCustomId(`${MATCH_LEAVE_CONFIRM_PREFIX}${matchCode}:${expiresAtMs}`)
-          .setLabel('Yes, I want to leave')
-          .setStyle(ButtonStyle.Danger),
-      );
-
       await interaction.reply({
-        content: '⚠️ **Are you sure?** You are about to leave this match. Click confirm within **5 seconds**.',
-        components: [confirmRow],
+        content:
+          'Open /1vs1-create lobbies have been retired. Use the #1v1-search queue or /1v1 @player to start a 1v1.',
         flags: MessageFlags.Ephemeral,
       });
-
-      const timeout = setTimeout(() => {
-        void interaction
-          .deleteReply()
-          .catch(() =>
-            interaction
-              .editReply({
-                content: 'Confirmation timed out. Press Leave Match again.',
-                components: [],
-              })
-              .catch(() => undefined),
-          );
-      }, 5_000);
-      timeout.unref?.();
       return true;
     }
 

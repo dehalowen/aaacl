@@ -12,6 +12,8 @@ import {
   type MatchGuildPolicy,
 } from '../src/modules/matches/matchmaking.service.js';
 import {
+  MATCH_JOIN_BUTTON_PREFIX,
+  MATCH_LEAVE_BUTTON_PREFIX,
   MATCH_LEAVE_CONFIRM_PREFIX,
 } from '../src/modules/matches/match-embeds.js';
 import { handleMatchButtonInteraction } from '../src/modules/matches/match-discord.handlers.js';
@@ -603,83 +605,42 @@ describe('Phase 21: /1vs1-report fixes & #1v1-search channel guard', () => {
     );
   });
 
-  it('/1vs1-create is rejected ephemerally outside #1v1-search and succeeds inside it with cancel hook', async () => {
-    const onOpenMatchCancelled = vi.fn(async () => undefined);
-    const { matchmakingService, matchMap, logger } = createHarness([]);
-
+  it('/1vs1-create is excluded from slash payloads while /1vs1-results, /1vs1-report, /1vs1-cancel remain intact, and stale lobby buttons reply ephemerally', async () => {
+    const { matchmakingService, logger, policy } = createHarness([]);
     const registry = new CommandRegistry();
-    registry.registerMany(
-      createMatchCommands(matchmakingService, { onOpenMatchCancelled }),
-    );
-    const auditService = new StaffAuditService(
-      {
-        create: async () => ({} as never),
-        countRecentAllowedPenalties: async () => 0,
-      },
-      logger,
-    );
-    const router = new HybridCommandRouter({
-      registry,
-      rbacService: new RbacService(auditService),
-      defaultPrefix: '?',
-      isPlayerVerified: async () => true,
-      loadGuildContext: async () => ({
-        guildId: GUILD_ID,
-        commandPrefix: '?',
-        rbacPolicy: {
+    registry.registerMany(createMatchCommands(matchmakingService));
+
+    const payloadNames = registry.buildSlashCommandPayloads().map((p) => p.name);
+    expect(payloadNames).not.toContain('1vs1-create');
+    expect(registry.resolve('play')).toBeUndefined();
+    expect(payloadNames).toContain('1vs1-results');
+    expect(payloadNames).toContain('1vs1-report');
+    expect(payloadNames).toContain('1vs1-cancel');
+
+    const client = { isReady: () => true } as unknown as Client;
+    for (const prefix of [MATCH_JOIN_BUTTON_PREFIX, MATCH_LEAVE_BUTTON_PREFIX]) {
+      const btnReply = vi.fn(async () => undefined);
+      const handled = await handleMatchButtonInteraction({
+        interaction: {
+          customId: `${prefix}1234567890`,
           guildId: GUILD_ID,
-          founderIds: [FOUNDER_ID],
-          moderatorRoleIds: [MOD_ROLE_ID],
-          modMaxPenaltiesPerHour: 10,
-        },
-        staffChannelIds: new Set<string>(),
-      }),
-      logger,
-    });
-
-    const wrongChannel = makeSlashInteraction({
-      commandName: '1vs1-create',
-      channelId: BOT_COMMANDS_CHANNEL_ID,
-      userId: 'u_a',
-      roleIds: ['role_verified'],
-      strings: { ability: 'Fire Ability' },
-    });
-    const wrongRes = await router.handleSlashInteraction(wrongChannel.interaction);
-    expect(wrongRes.executed).toBe(false);
-    expect(wrongRes.blockedReason).toBe('WRONG_CHANNEL');
-    expect(wrongChannel.deleteReply).toHaveBeenCalledTimes(1);
-    expect(wrongChannel.followUp).toHaveBeenCalledWith(
-      expect.objectContaining({
-        flags: MessageFlags.Ephemeral,
-        content: `Open 1v1 lobbies can only be created in <#${SEARCH_CHANNEL_ID}>. (Or use /1v1 @player to challenge someone directly.)`,
-      }),
-    );
-
-    const rightChannel = makeSlashInteraction({
-      commandName: '1vs1-create',
-      channelId: SEARCH_CHANNEL_ID,
-      userId: 'u_a',
-      roleIds: ['role_verified'],
-      strings: { ability: 'Fire Ability' },
-    });
-    const okRes = await router.handleSlashInteraction(rightChannel.interaction);
-    expect(okRes.executed).toBe(true);
-    const createdMatch = Array.from(matchMap.values())[0]!;
-    expect(createdMatch.searchChannelId).toBe(SEARCH_CHANNEL_ID);
-    expect(createdMatch.searchMessageId).toBe('msg_edited_1');
-
-    const cancelCall = makeSlashInteraction({
-      commandName: '1vs1-cancel',
-      channelId: BOT_COMMANDS_CHANNEL_ID,
-      userId: 'u_a',
-      roleIds: ['role_verified'],
-      strings: { match_id: createdMatch.matchCode },
-    });
-    await router.handleSlashInteraction(cancelCall.interaction);
-    expect(onOpenMatchCancelled).toHaveBeenCalledTimes(1);
-    expect(onOpenMatchCancelled).toHaveBeenCalledWith(
-      expect.objectContaining({ matchCode: createdMatch.matchCode, status: 'CANCELLED' }),
-    );
+          user: { id: 'u_a' },
+          reply: btnReply,
+        } as unknown as ButtonInteraction,
+        client,
+        matchmakingService,
+        loadGuildPolicy: async () => policy,
+        logger,
+      });
+      expect(handled).toBe(true);
+      expect(btnReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          flags: MessageFlags.Ephemeral,
+          content:
+            'Open /1vs1-create lobbies have been retired. Use the #1v1-search queue or /1v1 @player to start a 1v1.',
+        }),
+      );
+    }
   });
 
   it('Leave Match confirmation button disables buttons and updates embed to cancelled', async () => {

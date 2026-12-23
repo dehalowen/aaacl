@@ -17,7 +17,7 @@ export function createHelpCommand(): HybridCommandDefinition {
             name: '1v1',
             value: [
               '`/verify` (`?verify`) - link ur roblox account first',
-              '`/1vs1-create` (`?1v1`, `?play`) - post a new 1v1 match',
+              '`#1v1-search` queue or `/1v1 @player` - start a new 1v1 match',
               '`/1vs1-join` (`?join`) - join an open 1v1 by match id',
               '`/1vs1-results` (`?res`, `?score`) - post ur 3-round score',
               '`/1vs1-confirm` (`?confirm`) - confirm ur opponents score',
