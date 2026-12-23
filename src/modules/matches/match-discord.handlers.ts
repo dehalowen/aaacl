@@ -520,9 +520,23 @@ export async function handleMatchButtonInteraction(params: {
             .fetch(cancelled.searchMessageId)
             .catch(() => null);
           if (origMsg) {
+            const creatorStats = await matchmakingService
+              .getMatchPlayerCardStats(cancelled.guildId, cancelled.creatorDiscordId)
+              .catch(() => null);
             await origMsg
               .edit({
                 content: `match \`${matchCode}\` was cancelled by the creator`,
+                ...(creatorStats
+                  ? {
+                      embeds: [
+                        buildSearchRequestEmbed({
+                          match: cancelled,
+                          creator: creatorStats,
+                          statusLabel: 'cancelled',
+                        }),
+                      ],
+                    }
+                  : {}),
                 components: buildSearchRequestButtons(matchCode, true),
               })
               .catch(() => undefined);

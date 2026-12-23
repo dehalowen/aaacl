@@ -141,6 +141,13 @@ export interface MatchStore {
     guildId: string,
     discordId: string,
   ): Promise<Match[]>;
+  listReportableMatches?(params: {
+    guildId: string;
+    discordId: string;
+    isStaff: boolean;
+    completedSince: Date;
+    limit?: number;
+  }): Promise<Match[]>;
   findActiveQueueBan(
     guildId: string,
     discordId: string,
@@ -323,6 +330,43 @@ export class PrismaMatchStore implements MatchStore {
       },
       orderBy: { createdAt: 'desc' },
       take: 15,
+    });
+  }
+
+  async listReportableMatches(params: {
+    guildId: string;
+    discordId: string;
+    isStaff: boolean;
+    completedSince: Date;
+    limit?: number;
+  }): Promise<Match[]> {
+    return this.prisma.match.findMany({
+      where: {
+        guildId: params.guildId,
+        AND: [
+          {
+            OR: [
+              { status: { in: ['IN_PROGRESS', 'PENDING_CONFIRMATION', 'UNDER_REVIEW'] } },
+              {
+                status: 'COMPLETED',
+                completedAt: { gte: params.completedSince },
+              },
+            ],
+          },
+          ...(params.isStaff
+            ? []
+            : [
+                {
+                  OR: [
+                    { playerADiscordId: params.discordId },
+                    { playerBDiscordId: params.discordId },
+                  ],
+                },
+              ]),
+        ],
+      },
+      orderBy: { updatedAt: 'desc' },
+      take: params.limit ?? 25,
     });
   }
 

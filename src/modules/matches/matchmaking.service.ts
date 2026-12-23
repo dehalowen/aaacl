@@ -40,6 +40,9 @@ import {
 } from './match-utils.js';
 import type { MatchStore } from './match.store.js';
 
+export const REPORT_DISPUTE_WINDOW_HOURS = 72;
+export const REPORT_DISPUTE_WINDOW_MS = REPORT_DISPUTE_WINDOW_HOURS * 60 * 60 * 1000;
+
 export interface MatchGuildPolicy {
   guildId: string;
   currentSeasonNumber: number;
@@ -47,6 +50,7 @@ export interface MatchGuildPolicy {
   resultsChannelId: string | null;
   clipsChannelId?: string | null;
   requireModClipApproval?: boolean;
+  founderIds?: readonly string[];
   moderatorRoleIds: readonly string[];
   confirmTimeoutMinutes: number;
   leaverPenaltyTotalElo: number;
@@ -345,16 +349,111 @@ export class MatchmakingService {
       }));
   }
 
+  async getMatchPlayerCardStats(
+    guildId: string,
+    discordId: string,
+    now = new Date(),
+  ): Promise<PlayerMatchCardStats> {
+    return this.getPlayerCardStats(guildId, discordId, now);
+  }
+
+  private isStaffMember(
+    policy: MatchGuildPolicy,
+    discordId: string,
+    actorRoleIds?: readonly string[],
+  ): boolean {
+    if (policy.founderIds?.includes(discordId)) {
+      return true;
+    }
+    if (actorRoleIds && actorRoleIds.length > 0) {
+      return actorRoleIds.some((roleId) => policy.moderatorRoleIds.includes(roleId));
+    }
+    return false;
+  }
+
+  private isMatchReportable(match: Match, completedSince: Date): boolean {
+    const status = match.status as string;
+    if (
+      status === 'IN_PROGRESS' ||
+      status === 'PENDING_CONFIRMATION' ||
+      status === 'UNDER_REVIEW'
+    ) {
+      return true;
+    }
+    if (status === 'COMPLETED' && match.completedAt && match.completedAt >= completedSince) {
+      return true;
+    }
+    return false;
+  }
+
+  async autocompleteReportableMatches(
+    guildId: string,
+    discordId: string,
+    query: string,
+    actorRoleIds?: readonly string[],
+    now = new Date(),
+  ): Promise<Array<{ name: string; value: string }>> {
+    const policy = await this.loadGuildPolicy(guildId);
+    const isStaff = this.isStaffMember(policy, discordId, actorRoleIds);
+    const completedSince = new Date(now.getTime() - REPORT_DISPUTE_WINDOW_MS);
+
+    const candidates = this.store.listReportableMatches
+      ? await this.store.listReportableMatches({
+          guildId,
+          discordId,
+          isStaff,
+          completedSince,
+          limit: 25,
+        })
+      : await this.store.listActiveMatchesForPlayer(guildId, discordId);
+
+    const q = query.trim().toLowerCase();
+    return candidates
+      .filter((m) => {
+        if (!this.isMatchReportable(m, completedSince)) return false;
+        if (
+          !isStaff &&
+          m.playerADiscordId !== discordId &&
+          m.playerBDiscordId !== discordId
+        ) {
+          return false;
+        }
+        if (q.length === 0) return true;
+        return (
+          m.matchCode.toLowerCase().includes(q) ||
+          m.abilityName.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 25)
+      .map((m) => ({
+        name: `${m.matchCode} | ${m.abilityName} (${m.status.toLowerCase().replaceAll('_', ' ')})`.slice(0, 100),
+        value: m.matchCode.slice(0, 100),
+      }));
+  }
+
   async createMatchRequest(params: {
     guildId: string;
     creatorDiscordId: string;
     abilityInput: string;
     matchMode?: MatchMode | string;
     opponentAbilityInput?: string;
+    channelId?: string;
     now?: Date;
   }): Promise<MatchCreatedResult> {
     const now = params.now ?? new Date();
     const policy = await this.loadGuildPolicy(params.guildId);
+
+    if (
+      params.channelId &&
+      policy.searchChannelId &&
+      params.channelId !== policy.searchChannelId
+    ) {
+      throw new AuthorizationError(
+        `Open 1v1 lobbies can only be created in <#${policy.searchChannelId}>. (Or use /1v1 @player to challenge someone directly.)`,
+        'WRONG_CHANNEL',
+      );
+    }
+
     const creatorStats = await this.assertEligibleForQueue(
       params.guildId,
       params.creatorDiscordId,
@@ -1184,10 +1283,12 @@ export class MatchmakingService {
     guildId: string;
     matchCode: string;
     reporterDiscordId: string;
+    reporterRoleIds?: readonly string[];
     reason?: string;
     now?: Date;
   }): Promise<{ match: Match; ticket: Ticket }> {
     const now = params.now ?? new Date();
+    const policy = await this.loadGuildPolicy(params.guildId);
     const match = await this.store.findMatchByCode(
       params.guildId,
       params.matchCode,
@@ -1199,19 +1300,53 @@ export class MatchmakingService {
     const isParticipant =
       match.playerADiscordId === params.reporterDiscordId ||
       match.playerBDiscordId === params.reporterDiscordId;
-    if (!isParticipant) {
+    const isStaff = this.isStaffMember(
+      policy,
+      params.reporterDiscordId,
+      params.reporterRoleIds,
+    );
+    if (!isParticipant && !isStaff) {
       throw new AuthorizationError(
         'ur not in this match',
         'NOT_MATCH_PARTICIPANT',
       );
     }
 
-    if (
-      match.status !== 'IN_PROGRESS' &&
-      match.status !== 'PENDING_CONFIRMATION'
+    const status = match.status as string;
+    if (status === 'OPEN') {
+      throw new ConflictError(
+        "This 1v1 lobby hasn't started yet (waiting for an opponent). Use Leave Match or cancel it instead of reporting.",
+        'INVALID_MATCH_STATE',
+      );
+    }
+    if (status === 'CANCELLED' || status === 'VOID') {
+      throw new ConflictError(
+        'This match was already cancelled/voided and cannot be reported.',
+        'INVALID_MATCH_STATE',
+      );
+    }
+    if (status === 'DISPUTED') {
+      throw new ConflictError(
+        'This match is already under dispute. Follow up inside its active dispute ticket.',
+        'INVALID_MATCH_STATE',
+      );
+    }
+
+    const completedSince = new Date(now.getTime() - REPORT_DISPUTE_WINDOW_MS);
+    if (status === 'COMPLETED') {
+      if (!match.completedAt || match.completedAt < completedSince) {
+        throw new ConflictError(
+          `This match completed more than ${REPORT_DISPUTE_WINDOW_HOURS} hours ago and can no longer be reported.`,
+          'DISPUTE_WINDOW_EXPIRED',
+        );
+      }
+    } else if (
+      status !== 'IN_PROGRESS' &&
+      status !== 'PENDING_CONFIRMATION' &&
+      status !== 'UNDER_REVIEW'
     ) {
       throw new ConflictError(
-        `cant report a match that is already ${match.status.toLowerCase()}`,
+        `This match cannot be reported in its current state (${match.status}).`,
         'INVALID_MATCH_STATE',
       );
     }

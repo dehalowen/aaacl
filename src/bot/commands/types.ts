@@ -44,6 +44,7 @@ export interface AutocompleteOptionChoice {
 export interface AutocompleteContext {
   guildId: string;
   actorDiscordId: string;
+  actorRoleIds?: readonly string[];
   commandName: string;
   subcommandName?: string;
   focusedOptionName: string;
@@ -55,6 +56,10 @@ export interface CommandReplyPayload {
   embeds?: EmbedBuilder[];
   components?: ActionRowBuilder<MessageActionRowComponentBuilder>[];
   ephemeral?: boolean;
+}
+
+export interface CommandReplyResult {
+  messageId?: string;
 }
 
 export type ParsedCommandArgs = Record<string, string | number | boolean | undefined>;
@@ -71,7 +76,7 @@ export interface CommandContext {
   subcommandName?: string;
   args: ParsedCommandArgs;
   rawPrefixArgs: readonly string[];
-  reply(payload: CommandReplyPayload): Promise<void>;
+  reply(payload: CommandReplyPayload): Promise<CommandReplyResult | void>;
 }
 
 export interface HybridSubcommandDefinition {

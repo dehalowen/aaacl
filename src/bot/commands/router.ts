@@ -21,6 +21,7 @@ import type {
   CommandContext,
   CommandOptionSpec,
   CommandReplyPayload,
+  CommandReplyResult,
   ParsedCommandArgs,
 } from './types.js';
 
@@ -64,7 +65,7 @@ export interface RoutedExecutionInput {
   subcommandName?: string;
   slashArgs?: ParsedCommandArgs;
   prefixTokens?: readonly string[];
-  reply: (payload: CommandReplyPayload) => Promise<void>;
+  reply: (payload: CommandReplyPayload) => Promise<CommandReplyResult | void>;
 }
 
 export interface RoutedExecutionResult {
@@ -205,8 +206,10 @@ export class HybridCommandRouter {
           : parsePrefixOptionTokens(optionSpecs, remainingPrefixTokens);
 
       // Force ephemeral on slash replies for sensitiveStaffOnly commands
-      const safeReply = async (payload: CommandReplyPayload): Promise<void> => {
-        await input.reply({
+      const safeReply = async (
+        payload: CommandReplyPayload,
+      ): Promise<CommandReplyResult | void> => {
+        return input.reply({
           ...payload,
           ephemeral:
             sensitiveStaffOnly && input.source === 'slash'
@@ -295,10 +298,18 @@ export class HybridCommandRouter {
       subcommandName = undefined;
     }
 
+    const memberRoles = interaction.member?.roles;
+    const roleIds = Array.isArray(memberRoles)
+      ? memberRoles
+      : memberRoles
+        ? Array.from(memberRoles.cache.keys())
+        : [];
+
     try {
       const choices = await command.autocomplete({
         guildId: interaction.guildId,
         actorDiscordId: interaction.user.id,
+        actorRoleIds: roleIds,
         commandName: command.name,
         subcommandName,
         focusedOptionName: focused.name,
@@ -343,11 +354,16 @@ export class HybridCommandRouter {
       }
     }
 
-    // Ephemeral-by-default player commands
+    // Ephemeral-by-default player commands (prevents errors or dispute details leaking into public chat)
     if (
-      ['verify', 'unlink', 'verification-status', '1vs1-cancel', 'ticket-create'].includes(
-        command.name,
-      )
+      [
+        'verify',
+        'unlink',
+        'verification-status',
+        '1vs1-cancel',
+        '1vs1-report',
+        'ticket-create',
+      ].includes(command.name)
     ) {
       shouldDeferEphemeral = true;
     }
@@ -408,12 +424,24 @@ export class HybridCommandRouter {
       reply: async (payload) => {
         if (interaction.deferred && !hasEditedDeferred) {
           hasEditedDeferred = true;
-          await interaction.editReply({
+          // If deferred non-ephemerally but an error/ephemeral response is returned,
+          // remove the public placeholder and follow up strictly ephemerally so public channels stay clean.
+          if (!shouldDeferEphemeral && payload.ephemeral) {
+            await interaction.deleteReply().catch(() => undefined);
+            const msg = await interaction.followUp({
+              content: payload.content,
+              embeds: payload.embeds,
+              components: payload.components,
+              flags: MessageFlags.Ephemeral,
+            });
+            return { messageId: msg?.id };
+          }
+          const msg = await interaction.editReply({
             content: payload.content ?? null,
             embeds: payload.embeds ?? [],
             components: payload.components ?? [],
           });
-          return;
+          return { messageId: msg?.id };
         }
 
         const followUpOptions = {
@@ -423,10 +451,14 @@ export class HybridCommandRouter {
           ...(payload.ephemeral ? { flags: MessageFlags.Ephemeral as const } : {}),
         };
         if (interaction.replied || interaction.deferred) {
-          await interaction.followUp(followUpOptions);
-        } else {
-          await interaction.reply(followUpOptions);
+          const msg = await interaction.followUp(followUpOptions);
+          return { messageId: msg?.id };
         }
+        const msg = await interaction.reply({
+          ...followUpOptions,
+          withResponse: false,
+        });
+        return { messageId: (msg as { id?: string } | undefined)?.id };
       },
     });
   }
@@ -488,12 +520,13 @@ export class HybridCommandRouter {
       commandName,
       prefixTokens: tokens,
       reply: async (payload) => {
-        await message.reply({
+        const sent = await message.reply({
           content: payload.content,
           embeds: payload.embeds,
           components: payload.components,
           allowedMentions: { repliedUser: false },
         });
+        return { messageId: sent?.id };
       },
     });
   }

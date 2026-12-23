@@ -108,6 +108,10 @@ import {
   provisionPrivateMatchThread,
 } from './modules/matches/match-discord.handlers.js';
 import {
+  buildSearchRequestButtons,
+  buildSearchRequestEmbed,
+} from './modules/matches/match-embeds.js';
+import {
   PrismaSmartQueueStore,
   SmartQueueService,
 } from './modules/matches/smart-queue.service.js';
@@ -479,6 +483,7 @@ async function bootstrap(): Promise<void> {
       resultsChannelId: config.resultsChannelId,
       clipsChannelId: config.clipsChannelId,
       requireModClipApproval: config.requireModClipApproval,
+      founderIds: config.founderIds.length > 0 ? config.founderIds : env.FOUNDER_IDS,
       moderatorRoleIds: config.moderatorRoleIds,
       confirmTimeoutMinutes: config.confirmTimeoutMinutes,
       leaverPenaltyTotalElo: config.leaverPenaltyTotalElo,
@@ -823,6 +828,43 @@ async function bootstrap(): Promise<void> {
           matchmakingService,
           logger,
         });
+      },
+      onOpenMatchCancelled: async (cancelled) => {
+        if (
+          !discordClient?.isReady() ||
+          !cancelled.searchChannelId ||
+          !cancelled.searchMessageId
+        ) {
+          return;
+        }
+        const ch = await discordClient.channels
+          .fetch(cancelled.searchChannelId)
+          .catch(() => null);
+        if (!ch || !ch.isTextBased() || !('messages' in ch)) return;
+        const msg = await ch.messages
+          .fetch(cancelled.searchMessageId)
+          .catch(() => null);
+        if (!msg) return;
+        const creatorStats = await matchmakingService
+          .getMatchPlayerCardStats(cancelled.guildId, cancelled.creatorDiscordId)
+          .catch(() => null);
+        await msg
+          .edit({
+            content: `match \`${cancelled.matchCode}\` was cancelled by the creator`,
+            ...(creatorStats
+              ? {
+                  embeds: [
+                    buildSearchRequestEmbed({
+                      match: cancelled,
+                      creator: creatorStats,
+                      statusLabel: 'cancelled',
+                    }),
+                  ],
+                }
+              : {}),
+            components: buildSearchRequestButtons(cancelled.matchCode, true),
+          })
+          .catch(() => undefined);
       },
       onModForceCancel: async (p) => {
         const cfg = await guildConfigService.ensureGuildConfig(p.guildId);

@@ -1,3 +1,4 @@
+import type { Match } from '@prisma/client';
 import type { HybridCommandDefinition } from '../types.js';
 import {
   buildMatchResultButtons,
@@ -15,6 +16,7 @@ export interface MatchCommandHooks {
     joined: MatchJoinedResult,
     channelId: string,
   ) => Promise<string | null>;
+  onOpenMatchCancelled?: (match: Match) => Promise<void>;
   onModForceCancel?: (params: {
     guildId: string;
     actorDiscordId: string;
@@ -93,9 +95,10 @@ export function createMatchCommands(
         abilityInput,
         matchMode,
         opponentAbilityInput,
+        channelId: ctx.channelId,
       });
 
-      await ctx.reply({
+      const sent = await ctx.reply({
         embeds: [
           buildSearchRequestEmbed({
             match: created.match,
@@ -104,6 +107,14 @@ export function createMatchCommands(
         ],
         components: buildSearchRequestButtons(created.match.matchCode, false),
       });
+
+      if (sent?.messageId) {
+        await matchmakingService.attachSearchMessage(
+          created.match.id,
+          ctx.channelId,
+          sent.messageId,
+        );
+      }
     },
   };
 
@@ -223,6 +234,10 @@ export function createMatchCommands(
         matchCode,
         actorDiscordId: ctx.actorDiscordId,
       });
+
+      if (hooks.onOpenMatchCancelled) {
+        await hooks.onOpenMatchCancelled(cancelled).catch(() => undefined);
+      }
 
       await ctx.reply({
         content: `cancelled open match \`${cancelled.matchCode}\``,
@@ -435,10 +450,11 @@ export function createMatchCommands(
     ],
     async autocomplete(ctx) {
       if (ctx.focusedOptionName === 'match_id') {
-        return matchmakingService.autocompleteActiveMatches(
+        return matchmakingService.autocompleteReportableMatches(
           ctx.guildId,
           ctx.actorDiscordId,
           ctx.focusedValue,
+          ctx.actorRoleIds,
         );
       }
       return [];
@@ -452,11 +468,13 @@ export function createMatchCommands(
         guildId: ctx.guildId,
         matchCode,
         reporterDiscordId: ctx.actorDiscordId,
+        reporterRoleIds: ctx.actorRoleIds,
         reason,
       });
 
       await ctx.reply({
         content: `match \`${reported.match.matchCode}\` frozen as disputed (30m timer paused, ticket \`${reported.ticket.ticketCode}\` created). keep ur medal/yt clips ready for a mod`,
+        ephemeral: true,
       });
     },
   };
