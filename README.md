@@ -52,3 +52,5 @@ npm test
 - [Staff & Zero-Trust Operations Manual](docs/STAFF_MANUAL.md)
 - [Free 24/7 Hosting Guide (TR + EN — Render + Supabase)](docs/FREE_24_7_HOSTING.md)
 - [Delivery & Test Report](docs/DELIVERY_AND_TEST_REPORT.md)
+
+.
